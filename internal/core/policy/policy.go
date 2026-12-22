@@ -1,0 +1,252 @@
+package policy
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+const (
+	BackupSchemaVersion       = 1
+	DeprecatedDODownloadMode  = uint32(100)
+	DODownloadModeHTTPOnly    = uint32(0)
+	DODownloadModeLANPeering  = uint32(1)
+)
+
+// Spec defines a single reversible Windows registry policy backed up before edits.
+type Spec struct {
+	ID          string `json:"id"`
+	Label       string `json:"label"`
+	Hive        string `json:"hive"`
+	Key         string `json:"key"`
+	ValueName   string `json:"value_name"`
+	SaveValue   uint32 `json:"save_value"`
+	Optional    bool   `json:"optional"`
+	Caveat      string `json:"caveat"`
+}
+
+// Catalog returns the Tier 1 reversible Windows 11 background suppression policies.
+// Ethernet DusmSvc and Wi-Fi netsh metering are handled via winapi.Metering because
+// they target per-adapter GUIDs and SSIDs dynamically.
+func Catalog() []Spec {
+	return []Spec{
+		{
+			ID:        "do_download_mode",
+			Label:     "Delivery Optimization",
+			Hive:      "HKLM",
+			Key:       `SOFTWARE\Policies\Microsoft\Windows\DeliveryOptimization`,
+			ValueName: "DODownloadMode",
+			SaveValue: DODownloadModeHTTPOnly,
+			Caveat:    "Use 0 (HTTP only) or 1 (LAN). Never set deprecated value 100.",
+		},
+		{
+			ID:        "store_auto_download",
+			Label:     "Store Updates",
+			Hive:      "HKLM",
+			Key:       `SOFTWARE\Policies\Microsoft\WindowsStore`,
+			ValueName: "AutoDownload",
+			SaveValue: 2,
+			Caveat:    "Stops silent Store and Xbox app updates; manual updates remain active.",
+		},
+		{
+			ID:        "onedrive_metered_pause",
+			Label:     "OneDrive Pause",
+			Hive:      "HKCU",
+			Key:       `Software\Microsoft\OneDrive`,
+			ValueName: "UserSettingMeteredNetworkEnabled",
+			SaveValue: 1,
+			Caveat:    "Takes effect once Ethernet or Wi-Fi is marked metered.",
+		},
+		{
+			ID:        "chrome_network_prediction",
+			Label:     "Chrome Preload",
+			Hive:      "HKLM",
+			Key:       `SOFTWARE\Policies\Google\Chrome`,
+			ValueName: "NetworkPredictionOptions",
+			SaveValue: 2,
+			Caveat:    "Value 2 disables speculative preconnect and prerendering.",
+		},
+		{
+			ID:        "edge_network_prediction",
+			Label:     "Edge Preload",
+			Hive:      "HKLM",
+			Key:       `SOFTWARE\Policies\Microsoft\Edge`,
+			ValueName: "NetworkPredictionOptions",
+			SaveValue: 2,
+			Caveat:    "Value 2 disables speculative preconnect and prerendering.",
+		},
+		{
+			ID:        "windows_telemetry",
+			Label:     "Windows Telemetry",
+			Hive:      "HKLM",
+			Key:       `SOFTWARE\Policies\Microsoft\Windows\DataCollection`,
+			ValueName: "AllowTelemetry",
+			SaveValue: 1,
+			Optional:  true,
+			Caveat:    "Home/Pro ignore 0 unless DiagTrack is disabled; affects Feedback tooling.",
+		},
+		{
+			ID:        "do_max_bg_kbps",
+			Label:     "DO Background Cap",
+			Hive:      "HKLM",
+			Key:       `SOFTWARE\Policies\Microsoft\Windows\DeliveryOptimization`,
+			ValueName: "DOMaxBackgroundDownloadBandwidth",
+			SaveValue: 250,
+			Optional:  true,
+			Caveat:    "Value is in KB/s (250 KB/s = 2 Mbps). 0 restores dynamic bandwidth.",
+		},
+		{
+			ID:        "do_max_fg_kbps",
+			Label:     "DO Foreground Cap",
+			Hive:      "HKLM",
+			Key:       `SOFTWARE\Policies\Microsoft\Windows\DeliveryOptimization`,
+			ValueName: "DOMaxForegroundDownloadBandwidth",
+			SaveValue: 1000,
+			Optional:  true,
+			Caveat:    "Value is in KB/s (1000 KB/s = 8 Mbps). 0 restores dynamic bandwidth.",
+		},
+	}
+}
+
+// Find looks up a policy specification by ID.
+func Find(id string) (Spec, bool) {
+	for _, s := range Catalog() {
+		if s.ID == id {
+			return s, true
+		}
+	}
+	return Spec{}, false
+}
+
+// ValidateValue rejects unsafe or deprecated values before touching the registry.
+func ValidateValue(id string, value uint32) error {
+	spec, ok := Find(id)
+	if !ok {
+		return fmt.Errorf("unknown policy %q", id)
+	}
+	if spec.ID == "do_download_mode" {
+		if value == DeprecatedDODownloadMode {
+			return fmt.Errorf("DODownloadMode=100 is deprecated in Windows 11 and refused")
+		}
+		if value != DODownloadModeHTTPOnly && value != DODownloadModeLANPeering {
+			return fmt.Errorf("DODownloadMode must be 0 or 1, got %d", value)
+		}
+	}
+	return nil
+}
+
+// BackupEntry captures the prior state of a single registry value.
+type BackupEntry struct {
+	PolicyID      string `json:"policy_id"`
+	Hive          string `json:"hive"`
+	Key           string `json:"key"`
+	ValueName     string `json:"value_name"`
+	Existed       bool   `json:"existed"`
+	PreviousValue uint32 `json:"previous_value,omitempty"`
+}
+
+// Backup stores a complete reversible snapshot written prior to applying changes.
+type Backup struct {
+	Version   int           `json:"version"`
+	CreatedAt time.Time     `json:"created_at"`
+	Entries   []BackupEntry `json:"entries"`
+}
+
+// SaveBackup writes a backup snapshot atomically via a temp file in the same directory.
+func SaveBackup(path string, b Backup) error {
+	if path == "" {
+		return fmt.Errorf("backup path must not be empty")
+	}
+	if b.Version == 0 {
+		b.Version = BackupSchemaVersion
+	}
+	if b.CreatedAt.IsZero() {
+		b.CreatedAt = time.Now().UTC()
+	}
+	if err := validateBackup(b); err != nil {
+		return err
+	}
+
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("create backup directory: %w", err)
+	}
+	data, err := json.MarshalIndent(b, "", "  ")
+	if err != nil {
+		return fmt.Errorf("marshal backup: %w", err)
+	}
+	data = append(data, '\n')
+
+	tmp, err := os.CreateTemp(dir, ".fibersaver-backup-*.tmp")
+	if err != nil {
+		return fmt.Errorf("create temp backup file: %w", err)
+	}
+	tmpPath := tmp.Name()
+	cleanup := func() { _ = os.Remove(tmpPath) }
+
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		cleanup()
+		return fmt.Errorf("write temp backup: %w", err)
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		cleanup()
+		return fmt.Errorf("sync temp backup: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		cleanup()
+		return fmt.Errorf("close temp backup: %w", err)
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		cleanup()
+		return fmt.Errorf("commit backup file: %w", err)
+	}
+	return nil
+}
+
+// LoadBackup reads and validates a backup snapshot from disk.
+func LoadBackup(path string) (Backup, error) {
+	if path == "" {
+		return Backup{}, fmt.Errorf("backup path must not be empty")
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return Backup{}, fmt.Errorf("read backup: %w", err)
+	}
+	var b Backup
+	if err := json.Unmarshal(data, &b); err != nil {
+		return Backup{}, fmt.Errorf("parse backup JSON: %w", err)
+	}
+	if err := validateBackup(b); err != nil {
+		return Backup{}, err
+	}
+	return b, nil
+}
+
+func validateBackup(b Backup) error {
+	if b.Version != BackupSchemaVersion {
+		return fmt.Errorf("unsupported backup schema version %d", b.Version)
+	}
+	if len(b.Entries) == 0 {
+		return fmt.Errorf("backup must contain at least one entry")
+	}
+	seen := make(map[string]struct{}, len(b.Entries))
+	for i, e := range b.Entries {
+		if e.PolicyID == "" || e.Hive == "" || e.Key == "" || e.ValueName == "" {
+			return fmt.Errorf("backup entry %d is missing required identifier fields", i)
+		}
+		if e.Hive != "HKLM" && e.Hive != "HKCU" {
+			return fmt.Errorf("backup entry %d has unsupported hive %q", i, e.Hive)
+		}
+		target := strings.ToUpper(e.Hive + `\` + e.Key + `\` + e.ValueName)
+		if _, dup := seen[target]; dup {
+			return fmt.Errorf("backup entry %d duplicates registry target %s", i, target)
+		}
+		seen[target] = struct{}{}
+	}
+	return nil
+}

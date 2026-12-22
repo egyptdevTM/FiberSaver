@@ -1,0 +1,292 @@
+//go:build windows
+
+package main
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"golang.org/x/sys/windows/svc"
+
+	"github.com/kokonata7000/FiberSaver/internal/core/config"
+	"github.com/kokonata7000/FiberSaver/internal/core/dnsfilter"
+	"github.com/kokonata7000/FiberSaver/internal/core/dnsproxy"
+	"github.com/kokonata7000/FiberSaver/internal/core/listfetch"
+	"github.com/kokonata7000/FiberSaver/internal/core/pacproxy"
+	"github.com/kokonata7000/FiberSaver/internal/ipc"
+	"github.com/kokonata7000/FiberSaver/internal/service"
+	"github.com/kokonata7000/FiberSaver/internal/store/sqlite"
+	"github.com/kokonata7000/FiberSaver/internal/winapi"
+)
+
+const windowsServiceName = "FiberSaver"
+
+func isRunningAsService() (bool, error) {
+	return svc.IsWindowsService()
+}
+
+func runAsWindowsService(cfg config.Config, pipeName string, interval time.Duration) error {
+	return svc.Run(windowsServiceName, &scmHandler{
+		cfg:      cfg,
+		pipeName: pipeName,
+		interval: interval,
+	})
+}
+
+type scmHandler struct {
+	cfg      config.Config
+	pipeName string
+	interval time.Duration
+}
+
+func (h *scmHandler) Execute(_ []string, r <-chan svc.ChangeRequest, changes chan<- svc.Status) (bool, uint32) {
+	const accepted = svc.AcceptStop | svc.AcceptShutdown
+	changes <- svc.Status{State: svc.StartPending}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	errCh := make(chan error, 1)
+	go func() { errCh <- runServiceLoop(ctx, h.cfg, h.pipeName, h.interval) }()
+
+	changes <- svc.Status{State: svc.Running, Accepts: accepted}
+
+	for {
+		select {
+		case err := <-errCh:
+			changes <- svc.Status{State: svc.StopPending}
+			if err != nil {
+				return true, 1
+			}
+			return false, 0
+
+		case c := <-r:
+			switch c.Cmd {
+			case svc.Interrogate:
+				changes <- c.CurrentStatus
+			case svc.Stop, svc.Shutdown:
+				changes <- svc.Status{State: svc.StopPending}
+				cancel()
+				<-errCh
+				return false, 0
+			}
+		}
+	}
+}
+
+func runServiceLoop(ctx context.Context, cfg config.Config, pipeName string, interval time.Duration) error {
+	st, err := sqlite.Open(ctx, cfg.DBPath())
+	if err != nil {
+		return fmt.Errorf("open sqlite %s: %w", cfg.DBPath(), err)
+	}
+	defer func() { _ = st.Close() }()
+
+	reg := winapi.NewWindowsRegistry()
+	meter := winapi.NewWindowsMetering(reg, winapi.NewWindowsServiceControl())
+	counters := winapi.NewWindowsCounters()
+	etw := winapi.NewKernelNetworkETW("")
+
+	wfp, wfpErr := winapi.OpenDynamicWFPSession("FiberSaver Service", "Crash-safe dynamic Tier 1 WFP session")
+	wfpActive := wfpErr == nil
+	if wfpActive {
+		defer func() { _ = wfp.Close() }()
+	}
+
+	eng := service.NewEngine(cfg, st, counters, meter, etw, interval, wfpActive)
+	if wfpActive {
+		eng.SetFirewall(wfp)
+		defer eng.ClearDynamicFilters()
+	}
+	if wfpErr != nil {
+		eng.SetError(fmt.Sprintf("WFP dynamic session unavailable: %v", wfpErr))
+	}
+	if hvci, hErr := winapi.HVCIEnabled(reg); hErr == nil {
+		eng.SetHVCI(hvci)
+	}
+	eng.SetDefender(winapi.ReadDefenderStatus(reg))
+	eng.SetDNSFactory(buildConfiguredDNSProxy)
+	eng.SetPACFactory(func(c config.Config) (*pacproxy.Server, error) {
+		winapi.ClearLocalPortConflicts(18881, false)
+		return pacproxy.New(pacproxy.Config{
+			ListenAddr: c.PACListenAddr,
+			CapMbps:    c.PACCapMbps,
+		})
+	})
+	if cfg.DNSEnabled {
+		if dnsSrv, dErr := buildConfiguredDNSProxy(cfg); dErr != nil {
+			eng.SetError(fmt.Sprintf("DNS proxy init failed: %v", dErr))
+		} else {
+			eng.SetDNSProxy(dnsSrv)
+		}
+	}
+	if cfg.PACEnabled {
+		if pacSrv, pErr := pacproxy.New(pacproxy.Config{
+			ListenAddr: cfg.PACListenAddr,
+			CapMbps:    cfg.PACCapMbps,
+		}); pErr != nil {
+			eng.SetError(fmt.Sprintf("PAC video pacer init failed: %v", pErr))
+		} else {
+			eng.SetPACProxy(pacSrv)
+		}
+	}
+
+	srv, err := ipc.NewPrivilegedServer(pipeName, eng.HandleIPCWithAuth)
+	if err != nil {
+		return err
+	}
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		eng.Run(ctx)
+	}()
+
+	err = srv.Serve(ctx, nil)
+	<-done
+	return err
+}
+
+func installWindowsService(dataDir string) error {
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	absExe, err := filepath.Abs(exe)
+	if err != nil {
+		return err
+	}
+	scPath := system32Exe("sc.exe")
+
+	binPath := fmt.Sprintf(`"%s" -service -data-dir "%s"`, absExe, dataDir)
+	out, err := exec.Command(scPath, "create", windowsServiceName,
+		"binPath=", binPath,
+		"start=", "auto",
+		"DisplayName=", "FiberSaver Bandwidth Saver",
+	).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("sc create failed: %s (%w)", strings.TrimSpace(string(out)), err)
+	}
+
+	_, _ = exec.Command(scPath, "description", windowsServiceName,
+		"Single-binary driverless Tier 1 bandwidth saver, ETW quota monitor, and local policy engine.").CombinedOutput()
+
+	// SCM crash policy: restart on crashes 1 and 2, invoke this same EXE with -recover on crash 3.
+	recoverCmd := fmt.Sprintf(`"%s" -recover -data-dir "%s"`, absExe, dataDir)
+	out, err = exec.Command(scPath, "failure", windowsServiceName,
+		"reset=", "86400",
+		"actions=", "restart/5000/restart/15000/run/1000",
+		"command=", recoverCmd,
+	).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("sc failure failed: %s (%w)", strings.TrimSpace(string(out)), err)
+	}
+	_, _ = exec.Command(scPath, "failureflag", windowsServiceName, "1").CombinedOutput()
+	return nil
+}
+
+func uninstallWindowsService() error {
+	scPath := system32Exe("sc.exe")
+	_ = exec.Command(scPath, "stop", windowsServiceName).Run()
+	out, err := exec.Command(scPath, "delete", windowsServiceName).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("sc delete failed: %s (%w)", strings.TrimSpace(string(out)), err)
+	}
+	return nil
+}
+
+func restartWindowsService() error {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	return winapi.NewWindowsServiceControl().Restart(ctx, windowsServiceName)
+}
+
+// ensureServiceRunning installs the SCM service (with crash-3 recovery) if missing
+// and starts it if stopped. Safe to call on every launch.
+func ensureServiceRunning(dataDir string) (string, error) {
+	scPath := system32Exe("sc.exe")
+	out, err := exec.Command(scPath, "query", windowsServiceName).CombinedOutput()
+	text := string(out)
+	if err != nil {
+		if strings.Contains(text, "1060") {
+			if err := installWindowsService(dataDir); err != nil {
+				return "", err
+			}
+			sOut, sErr := exec.Command(scPath, "start", windowsServiceName).CombinedOutput()
+			if sErr != nil && !strings.Contains(string(sOut), "1056") {
+				return "", fmt.Errorf("start installed service: %s (%w)", strings.TrimSpace(string(sOut)), sErr)
+			}
+			return "installed and started", nil
+		}
+		return "", fmt.Errorf("query service: %s (%w)", strings.TrimSpace(text), err)
+	}
+	if strings.Contains(strings.ToUpper(text), "RUNNING") {
+		return "already running", nil
+	}
+	sOut, sErr := exec.Command(scPath, "start", windowsServiceName).CombinedOutput()
+	if sErr != nil && !strings.Contains(string(sOut), "1056") {
+		return "", fmt.Errorf("start service: %s (%w)", strings.TrimSpace(string(sOut)), sErr)
+	}
+	return "started", nil
+}
+
+func buildConfiguredDNSProxy(cfg config.Config) (*dnsproxy.Proxy, error) {
+	flt := dnsfilter.New(true)
+	listPath := cfg.BlocklistPath()
+	if fh, err := os.Open(listPath); err == nil {
+		_, _, loadErr := flt.LoadAdblock(fh)
+		_ = fh.Close()
+		if loadErr != nil {
+			return nil, fmt.Errorf("parse blocklist %s: %w", listPath, loadErr)
+		}
+	} else if cfg.DNSBlocklistPreset != "" {
+		freeBytes, fErr := winapi.FreeDiskBytes(cfg.DataDir)
+		const minFetchFree = uint64(512 << 20)
+		if fErr == nil && freeBytes < minFetchFree {
+			// Skip multi-MB blocklist downloads on nearly-full drives.
+			goto startProxy
+		}
+		if presetURL, pErr := listfetch.PresetURL(cfg.DNSBlocklistPreset); pErr == nil {
+			go func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+				defer cancel()
+				if _, fErr := listfetch.New(20 * time.Second).Fetch(ctx, presetURL, listPath); fErr == nil {
+					if rfh, oErr := os.Open(listPath); oErr == nil {
+						_, _, _ = flt.LoadAdblock(rfh)
+						_ = rfh.Close()
+					}
+				}
+			}()
+		}
+	}
+
+startProxy:
+	upstreams := cfg.DNSUpstreams
+	if len(upstreams) == 0 {
+		upstreams = []string{"https://1.1.1.1/dns-query", "https://dns.quad9.net/dns-query"}
+	}
+	listen := strings.TrimSpace(cfg.DNSListenAddr)
+	if listen == "" {
+		listen = "127.0.0.1:53"
+	}
+	if strings.HasSuffix(listen, ":53") {
+		winapi.ClearLocalPortConflicts(53, true)
+	}
+	return dnsproxy.New(dnsproxy.Config{
+		ListenAddr: listen,
+		Upstreams:  upstreams,
+		Timeout:    3 * time.Second,
+	}, flt, dnsfilter.NewDomainCache())
+}
+
+func system32Exe(name string) string {
+	root := os.Getenv("SystemRoot")
+	if root == "" {
+		root = `C:\Windows`
+	}
+	return filepath.Join(root, "System32", name)
+}

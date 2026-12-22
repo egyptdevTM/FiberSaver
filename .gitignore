@@ -1,0 +1,30 @@
+# Build artifacts
+bin/
+dist/
+*.exe
+*.dll
+*.sys
+*.zip
+*.log
+
+# Local runtime state
+*.db
+*.db-wal
+*.db-shm
+backups/
+
+# Go test and coverage output
+coverage.out
+*.test
+
+# Editor and OS files
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini
+
+# Local research notes and generated context bundles
+FiberSaver_source_bundle.md
+first_research.md
+second_research.md
+fibersaver_blueprint_explorer.html

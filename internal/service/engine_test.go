@@ -1,0 +1,287 @@
+package service
+
+import (
+	"context"
+	"net"
+	"net/netip"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/kokonata7000/FiberSaver/internal/core/accounting"
+	"github.com/kokonata7000/FiberSaver/internal/core/config"
+	"github.com/kokonata7000/FiberSaver/internal/core/pacproxy"
+	"github.com/kokonata7000/FiberSaver/internal/ipc"
+	"github.com/kokonata7000/FiberSaver/internal/store/sqlite"
+	"github.com/kokonata7000/FiberSaver/internal/winapi"
+)
+
+type fakeCounters struct {
+	rx uint64
+	tx uint64
+}
+
+func (f *fakeCounters) ReadNICCounters(_ context.Context) ([]accounting.NICCounter, error) {
+	return []accounting.NICCounter{{InterfaceLUID: 1, InOctets: f.rx, OutOctets: f.tx}}, nil
+}
+
+func (f *fakeCounters) ListAdapterInfo(_ context.Context) ([]winapi.AdapterInfo, error) {
+	return []winapi.AdapterInfo{{
+		LUID:      1,
+		GUID:      "{11111111-1111-1111-1111-111111111111}",
+		Alias:     "Ethernet",
+		MediaKind: "ethernet",
+		Hardware:  true,
+		Up:        true,
+		InOctets:  f.rx,
+		OutOctets: f.tx,
+	}}, nil
+}
+
+func TestEngineReconcilesETWAndNICDeltas(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	cfg := config.Default(dir)
+	cfg.CapGB = 100
+	cfg.DNSBlocklistPreset = ""
+	st, err := sqlite.Open(ctx, filepath.Join(dir, "svc.db"))
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	defer func() { _ = st.Close() }()
+
+	fc := &fakeCounters{rx: 1_000_000, tx: 200_000}
+	eng := NewEngine(cfg, st, fc, nil, nil, time.Minute, true)
+
+	// Baseline snapshot.
+	resp := eng.HandleIPC(ipc.Request{Cmd: "snapshot"})
+	if !resp.OK || resp.Status == nil || resp.Status.UsedBytes != 0 {
+		t.Fatalf("unexpected baseline response: %+v", resp)
+	}
+
+	// Simulate ETW attributing 300 KB of the 500 KB NIC delta to PID 4242.
+	eng.reconciler.Record(accounting.PacketEvent{
+		Timestamp: time.Now().UTC(),
+		PID:       4242,
+		Remote:    netip.MustParseAddr("142.250.180.14"),
+		RxBytes:   250_000,
+		TxBytes:   50_000,
+	})
+	fc.rx += 400_000
+	fc.tx += 100_000
+
+	resp = eng.HandleIPC(ipc.Request{Cmd: "snapshot"})
+	if !resp.OK || resp.Status.UsedBytes != 500_000 {
+		t.Fatalf("expected 500000 used bytes, got %+v", resp.Status)
+	}
+
+	now := time.Now().UTC()
+	top, err := st.TopProcesses(ctx, now.Add(-time.Hour), now.Add(time.Hour), 5)
+	if err != nil {
+		t.Fatalf("TopProcesses: %v", err)
+	}
+	if len(top) != 2 || top[0].PID != 4242 || top[0].RxBytes != 250_000 || top[1].PID != 0 || top[1].RxBytes != 150_000 {
+		t.Fatalf("unexpected per-PID reconciliation: %+v", top)
+	}
+
+	val := true
+	denied := eng.HandleIPC(ipc.Request{Cmd: "pause_games", Value: &val})
+	if denied.OK {
+		t.Fatal("expected unprivileged pause_games call to be rejected")
+	}
+	resp = eng.HandleIPCWithAuth(ipc.Request{Cmd: "pause_games", Value: &val}, true)
+	if !resp.OK || !resp.Status.PauseForGames {
+		t.Fatalf("expected pause_for_games=true, got %+v", resp)
+	}
+
+	topResp := eng.HandleIPC(ipc.Request{Cmd: "top_processes"})
+	if !topResp.OK || len(topResp.TopProcesses) != 2 {
+		t.Fatalf("expected 2 top_processes entries, got %+v", topResp)
+	}
+	if topResp.TopProcesses[1].Name != "unattributed" {
+		t.Fatalf("expected PID 0 named unattributed, got %+v", topResp.TopProcesses[1])
+	}
+	if got := clampInt64(^uint64(0)); got != 9223372036854775807 {
+		t.Fatalf("clampInt64 overflow = %d", got)
+	}
+
+	eng.SetHVCI(true)
+	stResp := eng.HandleIPC(ipc.Request{Cmd: "status"})
+	if !stResp.OK || stResp.Status == nil || !stResp.Status.HVCIEnabled {
+		t.Fatalf("expected hvci_enabled=true, got %+v", stResp.Status)
+	}
+
+	// Verify low-disk pauses writes and high-RAM triggers trim.
+	trimmed := false
+	eng.healthProbe = func(_ string) SystemHealth {
+		return SystemHealth{
+			DataFreeBytes: 100 << 20, // < 256 MiB critical floor
+			HasDisk:       true,
+			RAMLoadPct:    93,
+			AvailPhysMB:   300,
+			HasRAM:        true,
+		}
+	}
+	eng.trimMem = func() { trimmed = true }
+	fc.rx += 999_000
+	lowResp := eng.HandleIPC(ipc.Request{Cmd: "snapshot"})
+	if !trimmed {
+		t.Fatal("expected TrimCurrentProcess callback under high RAM load")
+	}
+	if lowResp.Status.DiskWarning == "" {
+		t.Fatal("expected critical disk warning")
+	}
+	if lowResp.Status.UsedBytes != 500_000 {
+		t.Fatalf("expected writes paused at 500000 bytes, got %d", lowResp.Status.UsedBytes)
+	}
+
+	dnsOn := true
+	dnsDenied := eng.HandleIPC(ipc.Request{Cmd: "set_dns", Value: &dnsOn})
+	if dnsDenied.OK {
+		t.Fatal("expected unprivileged set_dns call to be rejected")
+	}
+	dnsResp := eng.HandleIPCWithAuth(ipc.Request{Cmd: "set_dns", Value: &dnsOn}, true)
+	if !dnsResp.OK {
+		t.Fatalf("expected set_dns OK, got %+v", dnsResp)
+	}
+	loadedCfg, err := config.Load(filepath.Join(dir, "config.json"))
+	if err != nil || !loadedCfg.DNSEnabled {
+		t.Fatalf("expected persisted dns_enabled=true, got cfg=%+v err=%v", loadedCfg, err)
+	}
+
+	// Verify set_pac is admin-gated and persisted cleanly.
+	pacOn := true
+	if eng.HandleIPC(ipc.Request{Cmd: "set_pac", Value: &pacOn}).OK {
+		t.Fatal("expected unprivileged set_pac call to be rejected")
+	}
+	pacResp := eng.HandleIPCWithAuth(ipc.Request{Cmd: "set_pac", Value: &pacOn}, true)
+	if !pacResp.OK {
+		t.Fatalf("expected set_pac OK, got %+v", pacResp)
+	}
+	loadedCfg, err = config.Load(filepath.Join(dir, "config.json"))
+	if err != nil || !loadedCfg.PACEnabled {
+		t.Fatalf("expected persisted pac_enabled=true, got cfg=%+v err=%v", loadedCfg, err)
+	}
+	if pacResp.Status == nil || pacResp.Status.Savings == nil {
+		t.Fatalf("expected real-time savings payload in status, got %+v", pacResp.Status)
+	}
+	eng.SetDefender(winapi.DefenderStatus{RealTimeEnabled: true, TamperProtection: true})
+	dResp := eng.HandleIPC(ipc.Request{Cmd: "status"})
+	if !dResp.OK || !dResp.Status.DefenderOK {
+		t.Fatalf("expected defender_ok=true, got %+v", dResp.Status)
+	}
+}
+
+func TestStartPACHonestBindStatusAndCollision(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	// Occupy a loopback port so we prove startPAC refuses to report pac_active=true on bind failure.
+	occ, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen occupied port: %v", err)
+	}
+	defer func() { _ = occ.Close() }()
+
+	dataDir := t.TempDir()
+	eng := NewEngine(config.Default(dataDir), nil, nil, nil, nil, time.Minute, false)
+	badPAC, err := pacproxy.New(pacproxy.Config{ListenAddr: occ.Addr().String(), CapMbps: 3.5})
+	if err != nil {
+		t.Fatalf("pacproxy.New bad: %v", err)
+	}
+	if err := eng.startPAC(ctx, badPAC); err == nil {
+		t.Fatal("expected startPAC to fail when port is already occupied")
+	}
+	if st := eng.HandleIPC(ipc.Request{Cmd: "status"}).Status; st.PACActive {
+		t.Fatal("pac_active must stay false after bind failure")
+	}
+
+	goodPAC, err := pacproxy.New(pacproxy.Config{ListenAddr: "127.0.0.1:0", CapMbps: 3.5})
+	if err != nil {
+		t.Fatalf("pacproxy.New good: %v", err)
+	}
+	if err := eng.startPAC(ctx, goodPAC); err != nil {
+		t.Fatalf("expected startPAC on ephemeral port to succeed: %v", err)
+	}
+	if st := eng.HandleIPC(ipc.Request{Cmd: "status"}).Status; !st.PACActive {
+		t.Fatal("expected pac_active=true once listener bound")
+	}
+	if eng.HandleIPC(ipc.Request{Cmd: "set_pac_cap", Mbps: 2.0}).OK {
+		t.Fatal("expected unprivileged set_pac_cap to be rejected")
+	}
+	capResp := eng.HandleIPCWithAuth(ipc.Request{Cmd: "set_pac_cap", Mbps: 2.0}, true)
+	if !capResp.OK || capResp.Status.Savings.VideoCapMbps != 2.0 {
+		t.Fatalf("expected live video cap updated to 2.0 Mbps, got %+v", capResp)
+	}
+	if eng.HandleIPCWithAuth(ipc.Request{Cmd: "set_pac_cap", Mbps: -1}, true).OK {
+		t.Fatal("expected negative set_pac_cap to be rejected")
+	}
+	if eng.HandleIPC(ipc.Request{Cmd: "set_cap_gb", CapGB: 500}).OK {
+		t.Fatal("expected unprivileged set_cap_gb to be rejected")
+	}
+	capGBResp := eng.HandleIPCWithAuth(ipc.Request{Cmd: "set_cap_gb", CapGB: 500}, true)
+	if !capGBResp.OK || capGBResp.Status.CapBytes != 500_000_000_000 {
+		t.Fatalf("expected CapBytes=500GB, got %+v", capGBResp)
+	}
+	if eng.HandleIPCWithAuth(ipc.Request{Cmd: "set_cap_gb", CapGB: 0}, true).OK {
+		t.Fatal("expected zero cap_gb to be rejected")
+	}
+	if eng.HandleIPC(ipc.Request{Cmd: "set_renewal_day", RenewalDay: 15}).OK {
+		t.Fatal("expected unprivileged set_renewal_day to be rejected")
+	}
+	if eng.HandleIPCWithAuth(ipc.Request{Cmd: "set_renewal_day", RenewalDay: 0}, true).OK {
+		t.Fatal("expected renewal_day=0 to be rejected")
+	}
+	if eng.HandleIPCWithAuth(ipc.Request{Cmd: "set_renewal_day", RenewalDay: 32}, true).OK {
+		t.Fatal("expected renewal_day=32 to be rejected")
+	}
+	renResp := eng.HandleIPCWithAuth(ipc.Request{Cmd: "set_renewal_day", RenewalDay: 15}, true)
+	if !renResp.OK || renResp.Status == nil || renResp.Status.RenewalDay != 15 {
+		t.Fatalf("expected RenewalDay=15, got %+v", renResp)
+	}
+	reloadedCfg, err := config.Load(filepath.Join(dataDir, "config.json"))
+	if err != nil || reloadedCfg.RenewalDay != 15 {
+		t.Fatalf("expected persisted RenewalDay=15, got (%v, %+v)", err, reloadedCfg.RenewalDay)
+	}
+}
+
+func TestEngineShutdownFlushesSavings(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	dir := t.TempDir()
+	cfg := config.Default(dir)
+	st, err := sqlite.Open(ctx, filepath.Join(dir, "flush.db"))
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	defer func() { _ = st.Close() }()
+
+	fc := &fakeCounters{rx: 1000, tx: 500}
+	eng := NewEngine(cfg, st, fc, nil, nil, time.Hour, false)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		eng.Run(ctx)
+	}()
+	time.Sleep(50 * time.Millisecond)
+
+	// Record LAN bytes right before shutdown and verify they persist via final flush.
+	eng.reconciler.Record(accounting.PacketEvent{
+		PID:     42,
+		Remote:  netip.MustParseAddr("192.168.1.5"),
+		RxBytes: 12345,
+	})
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("Engine.Run did not exit promptly")
+	}
+	raw, ok, err := st.GetMeta(context.Background(), metaSavingsCycle)
+	if err != nil || !ok || raw == "" {
+		t.Fatalf("expected persisted savings meta on shutdown, ok=%v err=%v", ok, err)
+	}
+	if !strings.Contains(raw, "12345") {
+		t.Fatalf("expected 12345 LAN excluded bytes flushed on shutdown, got %s", raw)
+	}
+}

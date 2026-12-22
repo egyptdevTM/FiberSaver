@@ -1,0 +1,1103 @@
+package service
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"math"
+	"os"
+	"path/filepath"
+	"runtime"
+	"runtime/debug"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/kokonata7000/FiberSaver/internal/core/accounting"
+	"github.com/kokonata7000/FiberSaver/internal/core/config"
+	"github.com/kokonata7000/FiberSaver/internal/core/dnsproxy"
+	"github.com/kokonata7000/FiberSaver/internal/core/ledger"
+	"github.com/kokonata7000/FiberSaver/internal/core/listfetch"
+	"github.com/kokonata7000/FiberSaver/internal/core/pacproxy"
+	"github.com/kokonata7000/FiberSaver/internal/core/savings"
+	"github.com/kokonata7000/FiberSaver/internal/ipc"
+	"github.com/kokonata7000/FiberSaver/internal/store/sqlite"
+	"github.com/kokonata7000/FiberSaver/internal/winapi"
+)
+
+const (
+	Version             = "0.9.0-dev"
+	metaLastNICCounters = "last_nic_counters"
+	metaSavingsCycle    = "savings_cycle_v1"
+
+	DiskWarnBytes     uint64 = 2 << 30
+	DiskCriticalBytes uint64 = 256 << 20
+	HighRAMLoadPct    uint32 = 90
+	LowAvailPhysMB    uint64 = 512
+)
+
+// SystemHealth holds sampled free disk space and RAM pressure metrics.
+type SystemHealth struct {
+	DataFreeBytes uint64
+	HasDisk       bool
+	RAMLoadPct    uint32
+	AvailPhysMB   uint64
+	HasRAM        bool
+}
+
+// Engine owns FiberSaver's background accounting loop, optional ETW per-PID
+// stream, SQLite WAL quota ledger, dynamic WFP state, and IPC status payload.
+type Engine struct {
+	cfg        config.Config
+	store      *sqlite.Store
+	counters   winapi.NetworkCounters
+	meter      winapi.Metering
+	etw        winapi.ETWStream
+	dns        *dnsproxy.Proxy
+	pac        *pacproxy.Server
+	dnsFactory func(config.Config) (*dnsproxy.Proxy, error)
+	pacFactory func(config.Config) (*pacproxy.Server, error)
+	wfp        winapi.FirewallController
+	savings    *savings.Tracker
+	reconciler *accounting.Reconciler
+	wfpActive  bool
+	hvciOn     bool
+	startedAt  time.Time
+	interval   time.Duration
+	healthProbe func(dataDir string) SystemHealth
+	trimMem     func()
+
+	mu               sync.Mutex
+	runCtx           context.Context
+	pauseForGames    bool
+	etwActive        bool
+	etwEventsLost    uint32
+	etwBuffersLost   uint32
+	dnsActive        bool
+	dnsCancel        context.CancelFunc
+	pacActive        bool
+	pacCancel        context.CancelFunc
+	defenderOK       bool
+	defenderWarn     string
+	antiCheatActive  []string
+	launchersActive  []string
+	loadedSavings    bool
+	activeFilterIDs  []uint64
+	lastSnapshotUnix int64
+	lastErr          string
+	lastUsedBytes    int64
+	lastAdapters     int
+	lastMetered      int
+	lastPruneDay     string
+	seededReconciler bool
+	dataFreeMB       uint64
+	diskWarning      string
+	ramLoadPct       uint32
+	availPhysMB      uint64
+}
+
+func NewEngine(
+	cfg config.Config,
+	store *sqlite.Store,
+	counters winapi.NetworkCounters,
+	meter winapi.Metering,
+	etw winapi.ETWStream,
+	interval time.Duration,
+	wfpActive bool,
+) *Engine {
+	if interval <= 0 {
+		interval = 60 * time.Second
+	}
+	now := time.Now().UTC()
+	win, _ := ledger.MonthlyCycle(now, cfg.RenewalDay)
+	return &Engine{
+		cfg:        cfg,
+		store:      store,
+		counters:   counters,
+		meter:      meter,
+		etw:        etw,
+		savings:    savings.NewTracker(win.Start.Format("2006-01-02")),
+		reconciler: accounting.NewReconciler(),
+		wfpActive: wfpActive,
+		startedAt: time.Now().UTC(),
+		interval:  interval,
+		healthProbe: func(dataDir string) SystemHealth {
+			var h SystemHealth
+			if free, err := winapi.FreeDiskBytes(dataDir); err == nil {
+				h.DataFreeBytes = free
+				h.HasDisk = true
+			}
+			if mem, err := winapi.ReadSystemMemory(); err == nil {
+				h.RAMLoadPct = mem.LoadPct
+				h.AvailPhysMB = mem.AvailPhysMB
+				h.HasRAM = true
+			}
+			return h
+		},
+		trimMem: winapi.TrimCurrentProcess,
+	}
+}
+
+// SetDNSProxy attaches an optional fail-open local DNS proxy started with Run.
+func (e *Engine) SetDNSProxy(p *dnsproxy.Proxy) {
+	e.mu.Lock()
+	e.dns = p
+	e.mu.Unlock()
+}
+
+// SetPACProxy attaches an optional Tier 1.5 video CDN PAC/CONNECT pacer started with Run.
+func (e *Engine) SetPACProxy(p *pacproxy.Server) {
+	e.mu.Lock()
+	e.pac = p
+	e.mu.Unlock()
+}
+
+// SetFirewall injects a dynamic WFP controller so Engine can apply and release
+// outbound filters when quota thresholds or Pause for Games change.
+func (e *Engine) SetFirewall(fw winapi.FirewallController) {
+	e.mu.Lock()
+	e.wfp = fw
+	if fw != nil {
+		e.wfpActive = true
+	}
+	e.mu.Unlock()
+}
+
+// ClearDynamicFilters removes any dynamic WFP filters currently tracked by Engine.
+func (e *Engine) ClearDynamicFilters() {
+	e.mu.Lock()
+	fw := e.wfp
+	ids := e.activeFilterIDs
+	e.activeFilterIDs = nil
+	e.mu.Unlock()
+	if fw == nil {
+		return
+	}
+	for _, id := range ids {
+		_ = fw.DeleteFilter(id)
+	}
+}
+
+// SetDNSFactory registers a builder enabling instant hot-toggle of the DNS proxy.
+func (e *Engine) SetDNSFactory(fn func(config.Config) (*dnsproxy.Proxy, error)) {
+	e.mu.Lock()
+	e.dnsFactory = fn
+	e.mu.Unlock()
+}
+
+// SetPACFactory registers a builder enabling instant hot-toggle of the Tier 1.5 PAC proxy.
+func (e *Engine) SetPACFactory(fn func(config.Config) (*pacproxy.Server, error)) {
+	e.mu.Lock()
+	e.pacFactory = fn
+	e.mu.Unlock()
+}
+
+// SetDefender records read-only Microsoft Defender Real-Time Protection state.
+func (e *Engine) SetDefender(st winapi.DefenderStatus) {
+	e.mu.Lock()
+	e.defenderOK = st.RealTimeEnabled
+	e.defenderWarn = st.Warning
+	e.mu.Unlock()
+}
+
+// SetHVCI records the Windows Memory Integrity pre-flight state for status reporting.
+func (e *Engine) SetHVCI(enabled bool) {
+	e.mu.Lock()
+	e.hvciOn = enabled
+	e.mu.Unlock()
+}
+
+// Run starts optional live ETW attribution and ticks GetIfTable2 reconciliation
+// into SQLite WAL until ctx is cancelled.
+func (e *Engine) Run(ctx context.Context) {
+	e.mu.Lock()
+	e.runCtx = ctx
+	dnsSrv := e.dns
+	pacSrv := e.pac
+	e.mu.Unlock()
+	if pacSrv != nil {
+		_ = e.startPAC(ctx, pacSrv)
+	}
+	if dnsSrv != nil {
+		_ = e.startDNS(ctx, dnsSrv)
+	}
+
+	if e.etw != nil {
+		go func() {
+			e.mu.Lock()
+			e.etwActive = true
+			e.mu.Unlock()
+			err := e.etw.Start(ctx, func(ev accounting.PacketEvent) {
+				// Reconciler uses its own tiny recMu so ETW bursts never contend with e.mu.
+				e.reconciler.Record(ev)
+			})
+			e.mu.Lock()
+			e.etwActive = false
+			if err != nil && ctx.Err() == nil {
+				e.lastErr = fmt.Sprintf("ETW unavailable (using NIC totals): %v", err)
+			}
+			e.mu.Unlock()
+		}()
+	}
+
+	e.takeSnapshot(ctx)
+	debug.FreeOSMemory()
+
+	ticker := time.NewTicker(e.interval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			// Persist final usage and live savings counters on graceful stop/restart.
+			shCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			e.takeSnapshot(shCtx)
+			cancel()
+			return
+		case <-ticker.C:
+			e.takeSnapshot(ctx)
+		}
+	}
+}
+
+// HandleIPC processes an IPC request assuming an unprivileged caller (fail closed).
+func (e *Engine) HandleIPC(req ipc.Request) ipc.Response {
+	return e.HandleIPCWithAuth(req, false)
+}
+
+// HandleIPCWithAuth processes one local Named Pipe request, requiring an
+// elevated SYSTEM or Administrators caller for state-mutating verbs.
+func (e *Engine) HandleIPCWithAuth(req ipc.Request, callerAdmin bool) ipc.Response {
+	switch req.Cmd {
+	case "status":
+		st := e.statusPayload()
+		return ipc.Response{OK: true, Status: &st}
+
+	case "snapshot":
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		e.takeSnapshot(ctx)
+		cancel()
+		st := e.statusPayload()
+		return ipc.Response{OK: true, Status: &st}
+
+	case "pause_games":
+		if !callerAdmin {
+			return ipc.Response{OK: false, Error: "administrator privileges required for pause_games"}
+		}
+		if req.Value == nil {
+			return ipc.Response{OK: false, Error: "pause_games requires boolean value"}
+		}
+		e.mu.Lock()
+		e.pauseForGames = *req.Value
+		pausedNow := e.pauseForGames
+		e.mu.Unlock()
+		if pausedNow {
+			e.ClearDynamicFilters()
+		}
+		st := e.statusPayload()
+		return ipc.Response{OK: true, Status: &st}
+
+	case "set_dns":
+		if !callerAdmin {
+			return ipc.Response{OK: false, Error: "administrator privileges required for set_dns"}
+		}
+		if req.Value == nil {
+			return ipc.Response{OK: false, Error: "set_dns requires boolean value"}
+		}
+		e.mu.Lock()
+		e.cfg.DNSEnabled = *req.Value
+		cfgCopy := e.cfg
+		runCtx := e.runCtx
+		dnsFac := e.dnsFactory
+		prevCancel := e.dnsCancel
+		e.dnsCancel = nil
+		e.mu.Unlock()
+		cfgPath := filepath.Join(e.cfg.DataDir, "config.json")
+		if err := config.Save(cfgPath, cfgCopy); err != nil {
+			return ipc.Response{OK: false, Error: fmt.Sprintf("save dns config: %v", err)}
+		}
+		if prevCancel != nil {
+			prevCancel()
+		}
+		if *req.Value && runCtx != nil && dnsFac != nil {
+			if srv, dErr := dnsFac(cfgCopy); dErr != nil {
+				e.SetError(fmt.Sprintf("DNS proxy start failed: %v", dErr))
+				return ipc.Response{OK: false, Error: fmt.Sprintf("start DNS proxy: %v", dErr)}
+			} else if sErr := e.startDNS(runCtx, srv); sErr != nil {
+				e.SetError(fmt.Sprintf("DNS proxy bind failed: %v", sErr))
+				return ipc.Response{OK: false, Error: fmt.Sprintf("DNS bind failed: %v", sErr)}
+			} else {
+				e.SetError("")
+			}
+		} else if !*req.Value {
+			e.mu.Lock()
+			e.dnsActive = false
+			e.dns = nil
+			e.lastErr = ""
+			e.mu.Unlock()
+		} else {
+			e.SetError("DNS preference saved; restart FiberSaver service to apply")
+		}
+		st := e.statusPayload()
+		return ipc.Response{OK: true, Status: &st}
+
+	case "set_pac":
+		if !callerAdmin {
+			return ipc.Response{OK: false, Error: "administrator privileges required for set_pac"}
+		}
+		if req.Value == nil {
+			return ipc.Response{OK: false, Error: "set_pac requires boolean value"}
+		}
+		e.mu.Lock()
+		e.cfg.PACEnabled = *req.Value
+		if e.cfg.PACListenAddr == "" {
+			e.cfg.PACListenAddr = pacproxy.DefaultListenAddr
+		}
+		if e.cfg.PACCapMbps <= 0 {
+			e.cfg.PACCapMbps = pacproxy.DefaultCapMbps
+		}
+		cfgCopy := e.cfg
+		runCtx := e.runCtx
+		pacFac := e.pacFactory
+		prevCancel := e.pacCancel
+		e.pacCancel = nil
+		e.mu.Unlock()
+		cfgPath := filepath.Join(e.cfg.DataDir, "config.json")
+		if err := config.Save(cfgPath, cfgCopy); err != nil {
+			return ipc.Response{OK: false, Error: fmt.Sprintf("save PAC config: %v", err)}
+		}
+		if prevCancel != nil {
+			prevCancel()
+		}
+		if *req.Value && runCtx != nil && pacFac != nil {
+			if srv, pErr := pacFac(cfgCopy); pErr != nil {
+				e.SetError(fmt.Sprintf("PAC pacer start failed: %v", pErr))
+				return ipc.Response{OK: false, Error: fmt.Sprintf("start PAC pacer: %v", pErr)}
+			} else if sErr := e.startPAC(runCtx, srv); sErr != nil {
+				e.SetError(fmt.Sprintf("PAC pacer bind failed: %v", sErr))
+				return ipc.Response{OK: false, Error: fmt.Sprintf("PAC bind failed: %v", sErr)}
+			} else {
+				e.SetError("")
+			}
+		} else if !*req.Value {
+			e.mu.Lock()
+			e.pacActive = false
+			e.pac = nil
+			e.lastErr = ""
+			e.mu.Unlock()
+		} else {
+			e.SetError("Video pacer preference saved; restart FiberSaver service to apply")
+		}
+		st := e.statusPayload()
+		return ipc.Response{OK: true, Status: &st}
+
+	case "set_pac_cap":
+		if !callerAdmin {
+			return ipc.Response{OK: false, Error: "administrator privileges required for set_pac_cap"}
+		}
+		if math.IsNaN(req.Mbps) || math.IsInf(req.Mbps, 0) || req.Mbps <= 0 || req.Mbps > 1000 {
+			return ipc.Response{OK: false, Error: "set_pac_cap requires mbps between 0 and 1000"}
+		}
+		e.mu.Lock()
+		e.cfg.PACCapMbps = req.Mbps
+		cfgCopy := e.cfg
+		pacSrv := e.pac
+		e.mu.Unlock()
+		if err := config.Save(filepath.Join(e.cfg.DataDir, "config.json"), cfgCopy); err != nil {
+			return ipc.Response{OK: false, Error: fmt.Sprintf("save PAC cap: %v", err)}
+		}
+		if pacSrv != nil {
+			_ = pacSrv.SetCapMbps(req.Mbps)
+		}
+		st := e.statusPayload()
+		return ipc.Response{OK: true, Status: &st}
+
+	case "set_cap_gb":
+		if !callerAdmin {
+			return ipc.Response{OK: false, Error: "administrator privileges required for set_cap_gb"}
+		}
+		if math.IsNaN(req.CapGB) || math.IsInf(req.CapGB, 0) || req.CapGB < 0.1 || req.CapGB > 100000 {
+			return ipc.Response{OK: false, Error: "set_cap_gb requires cap_gb between 0.1 and 100000"}
+		}
+		e.mu.Lock()
+		e.cfg.CapGB = req.CapGB
+		cfgCopy := e.cfg
+		pacSrv := e.pac
+		usedNow := e.lastUsedBytes
+		paused := e.pauseForGames
+		baseCap := e.cfg.PACCapMbps
+		e.mu.Unlock()
+		if err := config.Save(filepath.Join(e.cfg.DataDir, "config.json"), cfgCopy); err != nil {
+			return ipc.Response{OK: false, Error: fmt.Sprintf("save cap_gb: %v", err)}
+		}
+		if pacSrv != nil && baseCap > 0 && !paused {
+			targetCap := baseCap
+			pct := (float64(usedNow) / float64(cfgCopy.CapBytes())) * 100.0
+			if pct >= 90.0 && targetCap > 2.0 {
+				targetCap = 2.0
+			} else if pct >= 75.0 && targetCap > 2.5 {
+				targetCap = 2.5
+			}
+			_ = pacSrv.SetCapMbps(targetCap)
+		}
+		st := e.statusPayload()
+		return ipc.Response{OK: true, Status: &st}
+
+	case "set_renewal_day":
+		if !callerAdmin {
+			return ipc.Response{OK: false, Error: "administrator privileges required for set_renewal_day"}
+		}
+		if req.RenewalDay < 1 || req.RenewalDay > 31 {
+			return ipc.Response{OK: false, Error: "set_renewal_day requires renewal_day between 1 and 31"}
+		}
+		now := time.Now().UTC()
+		win, err := ledger.MonthlyCycle(now, req.RenewalDay)
+		if err != nil {
+			return ipc.Response{OK: false, Error: err.Error()}
+		}
+		e.mu.Lock()
+		e.cfg.RenewalDay = req.RenewalDay
+		cfgCopy := e.cfg
+		pacSrv := e.pac
+		paused := e.pauseForGames
+		baseCap := e.cfg.PACCapMbps
+		usedNow := e.lastUsedBytes
+		e.mu.Unlock()
+		if err := config.Save(filepath.Join(e.cfg.DataDir, "config.json"), cfgCopy); err != nil {
+			return ipc.Response{OK: false, Error: fmt.Sprintf("save renewal_day: %v", err)}
+		}
+		if e.store != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			total, tErr := e.store.TotalBetween(ctx, win.Start, win.End)
+			cancel()
+			if tErr == nil {
+				usedNow = total
+				e.mu.Lock()
+				e.lastUsedBytes = total
+				e.mu.Unlock()
+			}
+		}
+		if pacSrv != nil && baseCap > 0 && !paused {
+			targetCap := baseCap
+			pct := (float64(usedNow) / float64(cfgCopy.CapBytes())) * 100.0
+			if pct >= 90.0 && targetCap > 2.0 {
+				targetCap = 2.0
+			} else if pct >= 75.0 && targetCap > 2.5 {
+				targetCap = 2.5
+			}
+			_ = pacSrv.SetCapMbps(targetCap)
+		}
+		st := e.statusPayload()
+		return ipc.Response{OK: true, Status: &st}
+
+	case "top_processes":
+		now := time.Now().UTC()
+		e.mu.Lock()
+		renewalDay := e.cfg.RenewalDay
+		e.mu.Unlock()
+		win, err := ledger.MonthlyCycle(now, renewalDay)
+		if err != nil {
+			return ipc.Response{OK: false, Error: err.Error()}
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		rows, err := e.store.TopProcesses(ctx, win.Start, win.End, 10)
+		if err != nil {
+			return ipc.Response{OK: false, Error: err.Error()}
+		}
+		svcOwners := winapi.ServiceOwnersByPID()
+		out := make([]ipc.TopProcessEntry, 0, len(rows))
+		for _, r := range rows {
+			name := winapi.ProcessName(r.PID)
+			if name == "" {
+				name = fmt.Sprintf("pid %d", r.PID)
+			} else if strings.EqualFold(name, "svchost.exe") {
+				if svcName := svcOwners[r.PID]; svcName != "" && !strings.EqualFold(svcName, "svchost.exe") {
+					name = "svchost(" + svcName + ")"
+				}
+			}
+			out = append(out, ipc.TopProcessEntry{
+				PID:     r.PID,
+				Name:    name,
+				RxBytes: r.RxBytes,
+				TxBytes: r.TxBytes,
+			})
+		}
+		return ipc.Response{OK: true, TopProcesses: out}
+
+	default:
+		return ipc.Response{OK: false, Error: fmt.Sprintf("unknown command %q", req.Cmd)}
+	}
+}
+
+func (e *Engine) startDNS(parent context.Context, dnsSrv *dnsproxy.Proxy) error {
+	ctx, cancel := context.WithCancel(parent)
+	e.mu.Lock()
+	if e.dnsCancel != nil {
+		e.dnsCancel()
+	}
+	e.dns = dnsSrv
+	e.dnsCancel = cancel
+	e.dnsActive = false
+	e.mu.Unlock()
+
+	udpReady := make(chan string, 1)
+	tcpReady := make(chan string, 1)
+	errCh := make(chan error, 2)
+	go func() { errCh <- dnsSrv.Serve(ctx, udpReady) }()
+	go func() { errCh <- dnsSrv.ServeTCP(ctx, tcpReady) }()
+
+	timer := time.NewTimer(600 * time.Millisecond)
+	defer timer.Stop()
+	var uOK, tOK bool
+	var bindErr error
+	for !(uOK && tOK) {
+		select {
+		case <-udpReady:
+			uOK = true
+		case <-tcpReady:
+			tOK = true
+		case err := <-errCh:
+			if err != nil {
+				bindErr = err
+				cancel()
+				goto done
+			}
+		case <-timer.C:
+			goto done
+		}
+	}
+done:
+	e.mu.Lock()
+	if bindErr != nil {
+		if e.dns == dnsSrv {
+			e.dnsActive = false
+			e.dns = nil
+			e.dnsCancel = nil
+			e.lastErr = fmt.Sprintf("DNS proxy bind failed (port 53 in use?): %v", bindErr)
+		}
+		e.mu.Unlock()
+		return bindErr
+	}
+	e.dnsActive = uOK && tOK
+	e.mu.Unlock()
+
+	go func() {
+		uErr := <-errCh
+		tErr := <-errCh
+		e.mu.Lock()
+		if e.dns == dnsSrv {
+			e.dnsActive = false
+			if uErr != nil && ctx.Err() == nil {
+				e.lastErr = fmt.Sprintf("DNS UDP proxy error: %v", uErr)
+			} else if tErr != nil && ctx.Err() == nil {
+				e.lastErr = fmt.Sprintf("DNS TCP proxy error: %v", tErr)
+			}
+		}
+		e.mu.Unlock()
+	}()
+	return nil
+}
+
+func (e *Engine) startPAC(parent context.Context, pacSrv *pacproxy.Server) error {
+	ctx, cancel := context.WithCancel(parent)
+	e.mu.Lock()
+	if e.pacCancel != nil {
+		e.pacCancel()
+	}
+	e.pac = pacSrv
+	e.pacCancel = cancel
+	e.pacActive = false
+	e.mu.Unlock()
+
+	ready := make(chan string, 1)
+	errCh := make(chan error, 1)
+	go func() { errCh <- pacSrv.Serve(ctx, ready) }()
+
+	select {
+	case <-ready:
+		e.mu.Lock()
+		e.pacActive = true
+		e.mu.Unlock()
+	case err := <-errCh:
+		cancel()
+		e.mu.Lock()
+		if e.pac == pacSrv {
+			e.pacActive = false
+			e.pac = nil
+			e.pacCancel = nil
+			if err != nil {
+				e.lastErr = fmt.Sprintf("PAC video pacer bind failed: %v", err)
+			}
+		}
+		e.mu.Unlock()
+		return err
+	case <-time.After(600 * time.Millisecond):
+		e.mu.Lock()
+		e.pacActive = true
+		e.mu.Unlock()
+	}
+
+	go func() {
+		pErr := <-errCh
+		e.mu.Lock()
+		if e.pac == pacSrv {
+			e.pacActive = false
+			if pErr != nil && ctx.Err() == nil {
+				e.lastErr = fmt.Sprintf("PAC video pacer error: %v", pErr)
+			}
+		}
+		e.mu.Unlock()
+	}()
+	return nil
+}
+
+// SetError records a diagnostic message surfaced in status responses.
+func (e *Engine) SetError(msg string) {
+	e.mu.Lock()
+	e.lastErr = msg
+	e.mu.Unlock()
+}
+
+func (e *Engine) statusPayload() ipc.StatusPayload {
+	var ms runtime.MemStats
+	runtime.ReadMemStats(&ms)
+
+	now := time.Now().UTC()
+
+	e.mu.Lock()
+	renewalDay := e.cfg.RenewalDay
+	capBytes := e.cfg.CapBytes()
+	cutoffEnabled := e.cfg.CutoffEnabled
+	used := e.lastUsedBytes
+	paused := e.pauseForGames
+	active := e.lastAdapters
+	metered := e.lastMetered
+	lastSnap := e.lastSnapshotUnix
+	lastErr := e.lastErr
+	etwOn := e.etwActive
+	etwLost := e.etwEventsLost
+	etwBufLost := e.etwBuffersLost
+	dnsOn := e.dnsActive
+	dnsSrv := e.dns
+	pacOn := e.pacActive
+	pacSrv := e.pac
+	hvciOn := e.hvciOn
+	defOK := e.defenderOK
+	defWarn := e.defenderWarn
+	acActive := append([]string(nil), e.antiCheatActive...)
+	lActive := append([]string(nil), e.launchersActive...)
+	dataFreeMB := e.dataFreeMB
+	diskWarn := e.diskWarning
+	ramLoad := e.ramLoadPct
+	availPhys := e.availPhysMB
+	e.mu.Unlock()
+
+	var dnsQueries, dnsBlocked uint64
+	if dnsSrv != nil {
+		ds := dnsSrv.Stats()
+		dnsQueries = ds.Queries
+		dnsBlocked = ds.Blocked
+		e.savings.UpdateDNS(ds.Blocked)
+	}
+	if pacSrv != nil {
+		ps := pacSrv.Stats()
+		e.savings.UpdateVideo(ps.PacedBytes, ps.SavedEstBytes, ps.ActiveTunnels, ps.LiveMbps, ps.CapMbps)
+	}
+	browserWired := false
+	if pacOn {
+		browserWired = winapi.IsBrowserPACWired(winapi.NewWindowsRegistry())
+	}
+	savSnap := e.savings.Snapshot()
+	win, _ := ledger.MonthlyCycle(now, renewalDay)
+	var quotaSavedPct, effectiveAvoidedPct float64
+	if capBytes > 0 {
+		quotaSavedPct = (float64(savSnap.TotalSavedEstBytes) / float64(capBytes)) * 100.0
+	}
+	if denom := float64(used) + float64(savSnap.TotalSavedEstBytes); denom > 0 {
+		effectiveAvoidedPct = (float64(savSnap.TotalSavedEstBytes) / denom) * 100.0
+	}
+	savPayload := &ipc.SavingsPayload{
+		LANExcludedBytes:    savSnap.LANExcludedBytes,
+		DNSBlockedCount:     savSnap.DNSBlockedCount,
+		DNSSavedEstBytes:    savSnap.DNSSavedEstBytes,
+		VideoPacedBytes:     savSnap.VideoPacedBytes,
+		VideoSavedEstBytes:  savSnap.VideoSavedEstBytes,
+		TotalSavedEstBytes:  savSnap.TotalSavedEstBytes,
+		QuotaSavedPct:       quotaSavedPct,
+		EffectiveAvoidedPct: effectiveAvoidedPct,
+		ActiveVideoTunnels:  savSnap.ActiveVideoTunnels,
+		VideoLiveMbps:       savSnap.VideoLiveMbps,
+		VideoCapMbps:        savSnap.VideoCapMbps,
+	}
+
+	eval, err := ledger.Evaluate(used, capBytes, cutoffEnabled)
+	threshold := "unknown"
+	action := "none"
+	pct := 0.0
+	if err == nil {
+		threshold = eval.Threshold.String()
+		action = eval.Action
+		pct = eval.PercentUsed
+	}
+
+	return ipc.StatusPayload{
+		Version:          Version,
+		UptimeSeconds:    int64(time.Since(e.startedAt).Seconds()),
+		UsedBytes:        used,
+		CapBytes:         capBytes,
+		PercentUsed:      pct,
+		Threshold:        threshold,
+		Action:           action,
+		CycleStart:       win.Start.Format("2006-01-02"),
+		CycleEnd:         win.End.Format("2006-01-02"),
+		RenewalDay:       renewalDay,
+		AdaptersActive:   active,
+		AdaptersMetered:  metered,
+		WFPActive:        e.wfpActive,
+		ETWActive:        etwOn,
+		ETWEventsLost:    etwLost,
+		ETWBuffersLost:   etwBufLost,
+		DNSActive:        dnsOn,
+		DNSQueries:       dnsQueries,
+		DNSBlocked:       dnsBlocked,
+		PACActive:        pacOn,
+		BrowserPACWired:  browserWired,
+		Savings:          savPayload,
+		HVCIEnabled:      hvciOn,
+		DefenderOK:       defOK,
+		DefenderWarning:  defWarn,
+		AntiCheatActive:  acActive,
+		LaunchersActive:  lActive,
+		DataFreeMB:       dataFreeMB,
+		DiskWarning:      diskWarn,
+		RAMLoadPct:       ramLoad,
+		AvailPhysMB:      availPhys,
+		PauseForGames:    paused,
+		ServiceAllocMB:   float64(ms.Alloc) / (1024 * 1024),
+		ServiceSysMB:     float64(ms.Sys) / (1024 * 1024),
+		LastSnapshotUnix: lastSnap,
+		LastError:        lastErr,
+	}
+}
+
+func (e *Engine) takeSnapshot(ctx context.Context) {
+	now := time.Now().UTC()
+	if e.counters == nil || e.store == nil {
+		return
+	}
+
+	// Sample disk space and system RAM pressure before performing any writes.
+	pauseWrites := false
+	if e.healthProbe != nil {
+		h := e.healthProbe(e.cfg.DataDir)
+		warn := ""
+		if h.HasDisk {
+			switch {
+			case h.DataFreeBytes < DiskCriticalBytes:
+				warn = "critical disk space (<256 MB free): writes paused"
+				pauseWrites = true
+			case h.DataFreeBytes < DiskWarnBytes:
+				warn = "low disk space (<2 GB free)"
+			}
+		}
+		if h.HasRAM && (h.RAMLoadPct >= HighRAMLoadPct || h.AvailPhysMB < LowAvailPhysMB) {
+			if e.trimMem != nil {
+				e.trimMem()
+			}
+		}
+		e.mu.Lock()
+		if h.HasDisk {
+			e.dataFreeMB = h.DataFreeBytes / (1024 * 1024)
+			e.diskWarning = warn
+		}
+		if h.HasRAM {
+			e.ramLoadPct = h.RAMLoadPct
+			e.availPhysMB = h.AvailPhysMB
+		}
+		e.mu.Unlock()
+	}
+
+	infos, err := e.counters.ListAdapterInfo(ctx)
+	if err != nil {
+		e.SetError(fmt.Sprintf("list adapters: %v", err))
+		return
+	}
+	current := SelectCounters(infos, e.cfg.Adapters)
+
+	meteredCount := 0
+	meteredByGUID := make(map[string]bool)
+	if e.meter != nil {
+		if mList, mErr := e.meter.ListAdapters(ctx); mErr == nil {
+			for _, m := range mList {
+				if m.Metered {
+					meteredCount++
+					meteredByGUID[strings.ToUpper(m.ID)] = true
+				}
+			}
+		}
+		// Autonomously meter newly connected hardware Ethernet adapters (e.g., new USB tether).
+		if e.cfg.AutoMeterEthernet && !pauseWrites {
+			for _, a := range infos {
+				if a.Hardware && a.Up && a.MediaKind == "ethernet" && !meteredByGUID[strings.ToUpper(a.GUID)] {
+					if mErr := e.meter.SetEthernetMetered(ctx, a.GUID, true); mErr == nil {
+						meteredByGUID[strings.ToUpper(a.GUID)] = true
+						meteredCount++
+					}
+				}
+			}
+		}
+	}
+
+	if pauseWrites {
+		e.mu.Lock()
+		e.lastAdapters = len(current)
+		e.lastMetered = meteredCount
+		e.lastSnapshotUnix = now.Unix()
+		e.mu.Unlock()
+		return
+	}
+
+	prev, err := loadSavedCounters(ctx, e.store)
+	if err != nil {
+		e.SetError(fmt.Sprintf("load counter baseline: %v", err))
+		return
+	}
+
+	if e.etw != nil {
+		if qp, ok := e.etw.(winapi.ETWStatsProvider); ok {
+			if stats, qErr := qp.QueryStats(); qErr == nil {
+				e.mu.Lock()
+				e.etwEventsLost = stats.EventsLost
+				e.etwBuffersLost = stats.RealTimeBuffersLost
+				e.mu.Unlock()
+			}
+		}
+	}
+
+	e.mu.Lock()
+	needSeed := !e.seededReconciler
+	e.seededReconciler = true
+	e.mu.Unlock()
+	// Seed reconciler baseline on first run from persisted SQLite meta if available.
+	if needSeed && len(prev) > 0 {
+		savedList := make([]accounting.NICCounter, 0, len(prev))
+		for _, c := range prev {
+			savedList = append(savedList, c)
+		}
+		_, _ = e.reconciler.Flush(now, savedList)
+	}
+	snap, recErr := e.reconciler.Flush(now, current)
+	if recErr != nil {
+		e.SetError(fmt.Sprintf("reconcile counters: %v", recErr))
+		return
+	}
+
+	var rows []ledger.Row
+	for _, p := range snap.Processes {
+		rows = append(rows, ledger.Row{
+			BucketUnix: now.Unix(),
+			PID:        p.PID,
+			RxBytes:    clampInt64(p.RxBytes),
+			TxBytes:    clampInt64(p.TxBytes),
+		})
+	}
+	if snap.UnattributedRx > 0 || snap.UnattributedTx > 0 {
+		rows = append(rows, ledger.Row{
+			BucketUnix: now.Unix(),
+			PID:        0,
+			RxBytes:    clampInt64(snap.UnattributedRx),
+			TxBytes:    clampInt64(snap.UnattributedTx),
+		})
+	}
+	// Commit usage deltas before advancing the saved NIC baseline so transient
+	// write failures never silently drop a snapshot window.
+	if len(rows) > 0 {
+		if err := e.store.Add5m(ctx, rows); err != nil {
+			e.SetError(fmt.Sprintf("record usage: %v", err))
+			return
+		}
+	}
+	if err := saveCounters(ctx, e.store, current); err != nil {
+		e.SetError(fmt.Sprintf("save counter baseline: %v", err))
+		return
+	}
+
+	// Update and persist exact LAN-excluded bytes + cycle savings counters.
+	cycleKey := ""
+	if cWin, cErr := ledger.MonthlyCycle(now, e.cfg.RenewalDay); cErr == nil {
+		cycleKey = cWin.Start.Format("2006-01-02")
+	}
+	if cycleKey != "" {
+		e.mu.Lock()
+		needLoadSav := !e.loadedSavings
+		e.loadedSavings = true
+		dnsSrv := e.dns
+		pacSrv := e.pac
+		e.mu.Unlock()
+		if needLoadSav {
+			if raw, ok, gErr := e.store.GetMeta(ctx, metaSavingsCycle); gErr == nil && ok && raw != "" {
+				_ = e.savings.LoadJSON(raw, cycleKey)
+			}
+		}
+		e.savings.RollCycle(cycleKey)
+		e.savings.AddLANExcluded(snap.LANRxBytes, snap.LANTxBytes)
+		if dnsSrv != nil {
+			e.savings.UpdateDNS(dnsSrv.Stats().Blocked)
+		}
+		if pacSrv != nil {
+			ps := pacSrv.Stats()
+			e.savings.UpdateVideo(ps.PacedBytes, ps.SavedEstBytes, ps.ActiveTunnels, ps.LiveMbps, ps.CapMbps)
+		}
+		if rawSav, mErr := e.savings.SaveJSON(); mErr == nil {
+			_ = e.store.SetMeta(ctx, metaSavingsCycle, rawSav)
+		}
+	}
+
+	// Prune 90-day-old rollups and refresh blocklist via ETag at most once per UTC day.
+	dayKey := now.Format("2006-01-02")
+	e.mu.Lock()
+	shouldPrune := e.lastPruneDay != dayKey
+	e.mu.Unlock()
+	if shouldPrune {
+		if err := e.store.PruneOlderThan(ctx, ledger.PruneCutoff(now)); err == nil {
+			_ = e.store.Checkpoint(ctx)
+			e.mu.Lock()
+			e.lastPruneDay = dayKey
+			e.mu.Unlock()
+		}
+		pruneOldDiagnostics(e.cfg.DataDir, now.AddDate(0, 0, -7))
+		if e.cfg.DNSEnabled && e.cfg.DNSBlocklistPreset != "" && !pauseWrites {
+			if presetURL, uErr := listfetch.PresetURL(e.cfg.DNSBlocklistPreset); uErr == nil {
+				listPath := e.cfg.BlocklistPath()
+				go func() {
+					fCtx, fCancel := context.WithTimeout(context.Background(), 25*time.Second)
+					defer fCancel()
+					_, _ = listfetch.New(20 * time.Second).Fetch(fCtx, presetURL, listPath)
+				}()
+			}
+		}
+	}
+
+	win, err := ledger.MonthlyCycle(now, e.cfg.RenewalDay)
+	var total int64
+	if err == nil {
+		total, err = e.store.TotalBetween(ctx, win.Start, win.End)
+	}
+	if err != nil {
+		e.SetError(fmt.Sprintf("query cycle total: %v", err))
+		return
+	}
+
+	e.mu.Lock()
+	e.lastUsedBytes = total
+	e.lastAdapters = len(current)
+	e.lastMetered = meteredCount
+	e.lastSnapshotUnix = now.Unix()
+	e.lastErr = ""
+	pacSrv := e.pac
+	paused := e.pauseForGames
+	baseCap := e.cfg.PACCapMbps
+	e.mu.Unlock()
+
+	// Autonomous adaptive video cap based on monthly quota percentage.
+	if pacSrv != nil && baseCap > 0 {
+		targetCap := baseCap
+		if paused {
+			targetCap = 100.0
+		} else if capBytes := e.cfg.CapBytes(); capBytes > 0 {
+			pct := (float64(total) / float64(capBytes)) * 100.0
+			if pct >= 90.0 && targetCap > 2.0 {
+				targetCap = 2.0
+			} else if pct >= 75.0 && targetCap > 2.5 {
+				targetCap = 2.5
+			}
+		}
+		_ = pacSrv.SetCapMbps(targetCap)
+	}
+
+	// Refresh Defender and game/anti-cheat state silently (zero subprocess spawns).
+	e.SetDefender(winapi.ReadDefenderStatus(winapi.NewWindowsRegistry()))
+	gs := winapi.DetectGameStatus()
+	e.mu.Lock()
+	e.antiCheatActive = gs.AntiCheatRunning
+	e.launchersActive = gs.LaunchersRunning
+	e.mu.Unlock()
+}
+
+// SelectCounters returns cumulative counters for configured GUIDs, or active
+// hardware non-loopback non-tunnel adapters when allowGUIDs is empty.
+func SelectCounters(infos []winapi.AdapterInfo, allowGUIDs []string) []accounting.NICCounter {
+	allow := make(map[string]bool, len(allowGUIDs))
+	for _, g := range allowGUIDs {
+		if norm, err := winapi.NormalizeGUID(g); err == nil {
+			allow[norm] = true
+		}
+	}
+	var out []accounting.NICCounter
+	for _, a := range infos {
+		if len(allow) > 0 {
+			if !allow[strings.ToUpper(a.GUID)] {
+				continue
+			}
+		} else if !(a.Hardware && a.Up && a.MediaKind != "loopback" && a.MediaKind != "tunnel") {
+			continue
+		}
+		out = append(out, accounting.NICCounter{
+			InterfaceLUID: a.LUID,
+			InOctets:      a.InOctets,
+			OutOctets:     a.OutOctets,
+		})
+	}
+	return out
+}
+
+func clampInt64(v uint64) int64 {
+	if v > math.MaxInt64 {
+		return math.MaxInt64
+	}
+	return int64(v)
+}
+
+func loadSavedCounters(ctx context.Context, st *sqlite.Store) (map[uint64]accounting.NICCounter, error) {
+	raw, ok, err := st.GetMeta(ctx, metaLastNICCounters)
+	if err != nil || !ok || raw == "" {
+		return nil, err
+	}
+	var list []accounting.NICCounter
+	if err := json.Unmarshal([]byte(raw), &list); err != nil {
+		return nil, err
+	}
+	out := make(map[uint64]accounting.NICCounter, len(list))
+	for _, c := range list {
+		out[c.InterfaceLUID] = c
+	}
+	return out, nil
+}
+
+func pruneOldDiagnostics(dataDir string, cutoff time.Time) {
+	entries, err := os.ReadDir(dataDir)
+	if err != nil {
+		return
+	}
+	for _, ent := range entries {
+		if ent.IsDir() {
+			continue
+		}
+		name := ent.Name()
+		if !strings.HasPrefix(name, "diagnostics-") || !strings.HasSuffix(name, ".json") {
+			continue
+		}
+		if info, iErr := ent.Info(); iErr == nil && info.ModTime().Before(cutoff) {
+			_ = os.Remove(filepath.Join(dataDir, name))
+		}
+	}
+}
+
+func saveCounters(ctx context.Context, st *sqlite.Store, list []accounting.NICCounter) error {
+	raw, err := json.Marshal(list)
+	if err != nil {
+		return err
+	}
+	return st.SetMeta(ctx, metaLastNICCounters, string(raw))
+}

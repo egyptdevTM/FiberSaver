@@ -1,0 +1,260 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/kokonata7000/FiberSaver/internal/core/config"
+	"github.com/kokonata7000/FiberSaver/internal/core/listfetch"
+	"github.com/kokonata7000/FiberSaver/internal/core/pacproxy"
+	"github.com/kokonata7000/FiberSaver/internal/core/policy"
+	"github.com/kokonata7000/FiberSaver/internal/winapi"
+)
+
+func runSetup(args []string) int {
+	fs := flag.NewFlagSet("setup", flag.ContinueOnError)
+	profile := fs.String("profile", "balanced", "setup profile: basic, balanced, or strict")
+	dataDir := fs.String("data-dir", defaultDataDir(), "FiberSaver data directory")
+	capGB := fs.Float64("cap-gb", 0, "optional monthly quota cap in GB (preserves existing if 0)")
+	renewalDay := fs.Int("renewal-day", 0, "optional billing cycle renewal day 1-31 (preserves existing if 0)")
+	dryRun := fs.Bool("dry-run", false, "preview setup actions without modifying the system")
+	noList := fs.Bool("no-blocklist", false, "skip downloading DNS threat/ad blocklist")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+
+	prof := strings.ToLower(strings.TrimSpace(*profile))
+	if prof != "basic" && prof != "balanced" && prof != "strict" {
+		fmt.Fprintf(os.Stderr, "error: invalid -profile %q (use basic, balanced, or strict)\n", *profile)
+		return 2
+	}
+	if !*dryRun && !winapi.IsElevated() {
+		fmt.Fprintln(os.Stderr, "error: administrator privileges required for setup (or pass -dry-run)")
+		return 1
+	}
+
+	cfgPath := filepath.Join(*dataDir, "config.json")
+	cfg, err := config.Load(cfgPath)
+	if errors.Is(err, os.ErrNotExist) {
+		cfg = config.Default(*dataDir)
+	} else if err != nil {
+		fmt.Fprintf(os.Stderr, "error loading config: %v\n", err)
+		return 1
+	}
+
+	if *capGB > 0 {
+		cfg.CapGB = *capGB
+	}
+	if *renewalDay >= 1 && *renewalDay <= 31 {
+		cfg.RenewalDay = *renewalDay
+	}
+
+	var policyIDs []string
+	var preset string
+	switch prof {
+	case "basic":
+		policyIDs = []string{
+			"do_download_mode",
+			"store_auto_download",
+			"onedrive_metered_pause",
+			"chrome_network_prediction",
+			"edge_network_prediction",
+		}
+		preset = "hagezi-tif"
+		cfg.PACEnabled = false
+		cfg.CutoffEnabled = false
+	case "balanced":
+		policyIDs = []string{
+			"do_download_mode",
+			"store_auto_download",
+			"onedrive_metered_pause",
+			"chrome_network_prediction",
+			"edge_network_prediction",
+			"do_max_bg_kbps",
+			"do_max_fg_kbps",
+		}
+		preset = "hagezi-pro"
+		cfg.PACEnabled = true
+		cfg.PACListenAddr = pacproxy.DefaultListenAddr
+		cfg.PACCapMbps = 3.5 // 720p ABR preset
+		cfg.AutoMeterEthernet = true
+		cfg.CutoffEnabled = false
+	case "strict":
+		policyIDs = []string{
+			"do_download_mode",
+			"store_auto_download",
+			"onedrive_metered_pause",
+			"chrome_network_prediction",
+			"edge_network_prediction",
+			"do_max_bg_kbps",
+			"do_max_fg_kbps",
+			"windows_telemetry",
+		}
+		preset = "hagezi-pro"
+		cfg.PACEnabled = true
+		cfg.PACListenAddr = pacproxy.DefaultListenAddr
+		cfg.PACCapMbps = 2.0 // 480p ABR preset
+		cfg.AutoMeterEthernet = true
+		cfg.CutoffEnabled = true
+	}
+	cfg.DNSBlocklistPreset = preset
+
+	// Detect port 53 conflict before enabling local DNS (e.g., Acrylic DNS Proxy).
+	port53Free := isPort53Free()
+	if !port53Free {
+		cfg.DNSEnabled = false
+		fmt.Println("dns: port 53 already in use (keeping existing resolver untouched; set dns_listen_addr to 127.0.0.1:5353 if chaining)")
+	} else {
+		cfg.DNSEnabled = true
+		if cfg.DNSListenAddr == "" {
+			cfg.DNSListenAddr = "127.0.0.1:53"
+		}
+	}
+
+	fmt.Printf("FiberSaver setup: profile=%s cap=%.1fGB renewal_day=%d pac=%t (%.1f Mbps) dns=%t dry_run=%t\n",
+		prof, cfg.CapGB, cfg.RenewalDay, cfg.PACEnabled, cfg.PACCapMbps, cfg.DNSEnabled, *dryRun)
+
+	if *dryRun {
+		fmt.Println("policies:", strings.Join(policyIDs, ", "))
+		if !*noList {
+			fmt.Printf("blocklist: would fetch %s -> %s\n", preset, cfg.BlocklistPath())
+		}
+		if cfg.PACEnabled {
+			fmt.Printf("browsers: would wire Chrome/Edge ProxySettings -> http://%s/proxy.pac\n", cfg.PACListenAddr)
+			fmt.Printf("desktop apps: would wire WinINet AutoConfigURL -> http://%s/proxy.pac\n", cfg.PACListenAddr)
+		}
+		fmt.Println("undo: FiberSaver.exe -recover -revert-policies")
+		return 0
+	}
+
+	if err := config.Save(cfgPath, cfg); err != nil {
+		fmt.Fprintf(os.Stderr, "error saving config: %v\n", err)
+		return 1
+	}
+
+	reg, meter, counters, err := openPlatform()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "error: %v\n", err)
+		return 1
+	}
+	eng, err := policy.NewEngine(reg)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "error: %v\n", err)
+		return 1
+	}
+	specs, err := policy.SelectSpecs(policyIDs, true)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "error: %v\n", err)
+		return 1
+	}
+	_, changes, err := eng.Apply(specs, nil, cfg.BackupPath(), false)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "policy error: %v\n", err)
+		return 1
+	}
+	appliedCount := 0
+	for _, c := range changes {
+		if c.Action == "set" {
+			appliedCount++
+		}
+	}
+	fmt.Printf("policies: applied %d change(s) (original backup preserved at %s)\n", appliedCount, cfg.BackupPath())
+
+	// Optionally fetch malware/ad DNS blocklist if enough free disk space exists.
+	if !*noList {
+		freeBytes, fErr := winapi.FreeDiskBytes(cfg.DataDir)
+		if fErr == nil && freeBytes < (512<<20) {
+			fmt.Println("blocklist: skipped download (<512 MB free disk space)")
+		} else if listURL, uErr := listfetch.PresetURL(preset); uErr == nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			res, dErr := listfetch.New(25*time.Second).Fetch(ctx, listURL, cfg.BlocklistPath())
+			cancel()
+			if dErr != nil {
+				fmt.Printf("blocklist: warning fetching %s: %v\n", preset, dErr)
+			} else if res.NotModified {
+				fmt.Printf("blocklist: %s up to date (%d bytes)\n", preset, res.Bytes)
+			} else {
+				fmt.Printf("blocklist: fetched %s (%d bytes)\n", preset, res.Bytes)
+			}
+		}
+	}
+
+	// Wire Chrome/Edge ProxySettings for Tier 1.5 Video Pacer (reversible with backup).
+	if cfg.PACEnabled {
+		if wr, ok := reg.(winapi.StringRegistry); ok {
+			bBackup := filepath.Join(cfg.DataDir, "backups", "browser-proxy-backup.json")
+			if winapi.IsBrowserPACWired(wr) {
+				fmt.Println("browsers: Chrome/Edge already wired to loopback /proxy.pac")
+			} else if _, bErr := winapi.ApplyBrowserPAC(wr, "http://"+cfg.PACListenAddr+"/proxy.pac", bBackup); bErr != nil {
+				fmt.Printf("browsers: warning wiring ProxySettings: %v\n", bErr)
+			} else {
+				fmt.Printf("browsers: wired Chrome/Edge ProxySettings (backup: %s)\n", bBackup)
+			}
+			wBackup := filepath.Join(cfg.DataDir, "backups", "wininet-proxy-backup.json")
+			if winapi.IsSystemWinINetPACWired(wr) {
+				fmt.Println("desktop apps: WinINet AutoConfigURL already wired to loopback /proxy.pac")
+			} else if wErr := winapi.ApplySystemWinINetPAC(wr, "http://"+cfg.PACListenAddr+"/proxy.pac", wBackup); wErr != nil {
+				fmt.Printf("desktop apps: warning wiring WinINet PAC: %v\n", wErr)
+			} else {
+				if nErr := winapi.NotifyWinINetChanged(); nErr != nil {
+					fmt.Printf("desktop apps: WinINet refresh warning: %v\n", nErr)
+				}
+				fmt.Printf("desktop apps: wired WinINet AutoConfigURL (backup: %s)\n", wBackup)
+			}
+		}
+	}
+
+	// Best-effort metering on active hardware Ethernet adapter(s) for balanced/strict.
+	if prof != "basic" {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		if infos, iErr := counters.ListAdapterInfo(ctx); iErr == nil {
+			for _, a := range infos {
+				if a.Hardware && a.Up && a.MediaKind == "ethernet" {
+					if mErr := meter.SetEthernetMetered(ctx, a.GUID, true); mErr != nil {
+						fmt.Printf("metering: warning on %s: %v\n", a.Alias, mErr)
+					} else {
+						fmt.Printf("metering: marked %s (%s) as metered\n", a.Alias, a.GUID)
+					}
+				}
+			}
+		}
+		cancel()
+	}
+
+	if svcState, sErr := ensureServiceRunning(*dataDir); sErr != nil {
+		fmt.Printf("service: warning: %v\n", sErr)
+	} else {
+		fmt.Printf("service: %s\n", svcState)
+		if svcState == "already running" {
+			if rErr := restartWindowsService(); rErr != nil {
+				fmt.Printf("service: restart warning: %v\n", rErr)
+			} else {
+				fmt.Println("service: restarted to load updated config")
+			}
+		}
+	}
+
+	fmt.Println("undo anytime: FiberSaver.exe -recover -revert-policies")
+	return 0
+}
+
+func isPort53Free() bool {
+	pc, err := net.ListenPacket("udp4", "127.0.0.1:53")
+	if err != nil {
+		return false
+	}
+	_ = pc.Close()
+	ln, err := net.Listen("tcp4", "127.0.0.1:53")
+	if err != nil {
+		return false
+	}
+	_ = ln.Close()
+	return true
+}

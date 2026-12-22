@@ -1,0 +1,71 @@
+package savings
+
+import (
+	"strings"
+	"testing"
+)
+
+func TestTrackerPersistenceAndRollover(t *testing.T) {
+	tr := NewTracker("2026-12-01")
+	tr.AddLANExcluded(500_000, 100_000)
+	tr.UpdateDNS(10)
+	tr.UpdateVideo(2_000_000, 6_000_000, 1, 3.4, 3.5)
+
+	snap := tr.Snapshot()
+	if snap.LANExcludedBytes != 600_000 {
+		t.Fatalf("LANExcludedBytes = %d, want 600000", snap.LANExcludedBytes)
+	}
+	if snap.DNSBlockedCount != 10 {
+		t.Fatalf("DNSBlockedCount = %d, want 10", snap.DNSBlockedCount)
+	}
+	wantDNSEst := uint64(10) * DefaultDNSQueryEstBytes
+	if snap.DNSSavedEstBytes != wantDNSEst {
+		t.Fatalf("DNSSavedEstBytes = %d, want %d", snap.DNSSavedEstBytes, wantDNSEst)
+	}
+	if snap.TotalSavedEstBytes != wantDNSEst+6_000_000 {
+		t.Fatalf("TotalSavedEstBytes = %d, want %d", snap.TotalSavedEstBytes, wantDNSEst+6_000_000)
+	}
+	txt := FormatCompact(snap)
+	if !strings.Contains(txt, "3.4/3.5M") {
+		t.Fatalf("expected live video rate in compact summary, got %q", txt)
+	}
+
+	raw, err := tr.SaveJSON()
+	if err != nil {
+		t.Fatalf("SaveJSON: %v", err)
+	}
+
+	// Reload into a fresh tracker simulating service restart inside same cycle.
+	tr2 := NewTracker("2026-12-01")
+	if err := tr2.LoadJSON(raw, "2026-12-01"); err != nil {
+		t.Fatalf("LoadJSON: %v", err)
+	}
+	tr2.UpdateDNS(5)
+	snap2 := tr2.Snapshot()
+	if snap2.DNSBlockedCount != 15 || snap2.VideoSavedEstBytes != 6_000_000 || snap2.LANExcludedBytes != 600_000 {
+		t.Fatalf("unexpected reloaded snapshot: %+v", snap2)
+	}
+
+	// Advance billing cycle: totals must reset cleanly.
+	tr2.RollCycle("2027-01-01")
+	snap3 := tr2.Snapshot()
+	if snap3.DNSBlockedCount != 0 || snap3.VideoSavedEstBytes != 0 || snap3.LANExcludedBytes != 0 {
+		t.Fatalf("expected zero totals after cycle rollover, got %+v", snap3)
+	}
+}
+
+func TestLoadJSONDifferentCycleStartsClean(t *testing.T) {
+	tr := NewTracker("2026-12-01")
+	tr.UpdateDNS(42)
+	raw, err := tr.SaveJSON()
+	if err != nil {
+		t.Fatalf("SaveJSON: %v", err)
+	}
+	tr2 := NewTracker("2027-01-01")
+	if err := tr2.LoadJSON(raw, "2027-01-01"); err != nil {
+		t.Fatalf("LoadJSON: %v", err)
+	}
+	if got := tr2.Snapshot().DNSBlockedCount; got != 0 {
+		t.Fatalf("expected 0 after loading stale cycle, got %d", got)
+	}
+}

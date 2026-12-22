@@ -1,0 +1,491 @@
+package dnsproxy
+
+import (
+	"context"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/netip"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	"github.com/kokonata7000/FiberSaver/internal/core/dnsfilter"
+)
+
+const (
+	dnsHeaderLen     = 12
+	maxDNSPacket     = 4096
+	maxPtrHops       = 16
+	maxConcurrentDNS = 64
+
+	rcodeNoError  = 0
+	rcodeServFail = 2
+	rcodeNXDomain = 3
+
+	qtypeA    uint16 = 1
+	qtypeAAAA uint16 = 28
+	qclassIN  uint16 = 1
+)
+
+// Stats holds live proxy counters for diagnostics and CLI status output.
+type Stats struct {
+	Queries   uint64
+	Forwarded uint64
+	Blocked   uint64
+	Canary    uint64
+	LANBypass uint64
+	Errors    uint64
+}
+
+// Config configures the local fail-open UDP/TCP DNS proxy.
+// Upstreams accept either host:port (UDP with TC=1 TCP retry) or https://... (RFC 8484 DoH).
+type Config struct {
+	ListenAddr   string
+	Upstreams    []string // Primary/fallback upstream resolvers
+	LANUpstreams []string // DHCP/router resolvers used for .local and .home.arpa
+	Timeout      time.Duration
+	allowTestDoH bool // Unit tests only.
+}
+
+// Proxy listens on UDP, applies dnsfilter suffix-tree rules, answers blocked
+// and canary queries with NXDOMAIN, forwards LAN suffixes to LAN resolvers, and
+// caches A/AAAA answers for Tier 2 ECH fallback.
+type Proxy struct {
+	cfg       Config
+	filter    *dnsfilter.Filter
+	cache     *dnsfilter.DomainCache
+	dialer    net.Dialer
+	dohClient *http.Client
+	sem       chan struct{}
+
+	queries   atomic.Uint64
+	forwarded atomic.Uint64
+	blocked   atomic.Uint64
+	canary    atomic.Uint64
+	lanBypass atomic.Uint64
+	errCount  atomic.Uint64
+}
+
+func New(cfg Config, filter *dnsfilter.Filter, cache *dnsfilter.DomainCache) (*Proxy, error) {
+	if strings.TrimSpace(cfg.ListenAddr) == "" {
+		return nil, fmt.Errorf("listen address must not be empty")
+	}
+	if len(cfg.Upstreams) == 0 {
+		return nil, fmt.Errorf("at least one upstream resolver is required")
+	}
+	if cfg.Timeout <= 0 {
+		cfg.Timeout = 2 * time.Second
+	}
+	if filter == nil {
+		filter = dnsfilter.New(true)
+	}
+	if cache == nil {
+		cache = dnsfilter.NewDomainCache()
+	}
+	if len(cfg.LANUpstreams) == 0 {
+		cfg.LANUpstreams = cfg.Upstreams
+	}
+	p := &Proxy{
+		cfg:    cfg,
+		filter: filter,
+		cache:  cache,
+		dialer: net.Dialer{Timeout: cfg.Timeout},
+		sem:    make(chan struct{}, maxConcurrentDNS),
+	}
+	p.dohClient = p.newDoHClient()
+	return p, nil
+}
+
+func (p *Proxy) Stats() Stats {
+	return Stats{
+		Queries:   p.queries.Load(),
+		Forwarded: p.forwarded.Load(),
+		Blocked:   p.blocked.Load(),
+		Canary:    p.canary.Load(),
+		LANBypass: p.lanBypass.Load(),
+		Errors:    p.errCount.Load(),
+	}
+}
+
+// Serve binds ListenAddr, signals the bound address via ready (if non-nil),
+// and handles queries until ctx is cancelled.
+func (p *Proxy) Serve(ctx context.Context, ready chan<- string) error {
+	pc, err := net.ListenPacket("udp", p.cfg.ListenAddr)
+	if err != nil {
+		return fmt.Errorf("listen UDP %s: %w", p.cfg.ListenAddr, err)
+	}
+	defer func() { _ = pc.Close() }()
+
+	if ready != nil {
+		ready <- pc.LocalAddr().String()
+	}
+
+	go func() {
+		<-ctx.Done()
+		_ = pc.Close()
+	}()
+
+	buf := make([]byte, maxDNSPacket)
+	for {
+		n, addr, err := pc.ReadFrom(buf)
+		if err != nil {
+			if ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
+				return nil
+			}
+			p.errCount.Add(1)
+			continue
+		}
+		pkt := make([]byte, n)
+		copy(pkt, buf[:n])
+		select {
+		case p.sem <- struct{}{}:
+			go func() {
+				defer func() { <-p.sem }()
+				p.handlePacket(ctx, pc, addr, pkt)
+			}()
+		default:
+			p.errCount.Add(1)
+		}
+	}
+}
+
+// ServeTCP accepts RFC 1035 length-prefixed DNS-over-TCP queries on ListenAddr
+// (used by clients when responses truncate over UDP or for large DNSSEC answers).
+func (p *Proxy) ServeTCP(ctx context.Context, ready chan<- string) error {
+	ln, err := net.Listen("tcp", p.cfg.ListenAddr)
+	if err != nil {
+		return fmt.Errorf("listen TCP %s: %w", p.cfg.ListenAddr, err)
+	}
+	defer func() { _ = ln.Close() }()
+
+	if ready != nil {
+		ready <- ln.Addr().String()
+	}
+
+	go func() {
+		<-ctx.Done()
+		_ = ln.Close()
+	}()
+
+	for {
+		conn, err := ln.Accept()
+		if err != nil {
+			if ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
+				return nil
+			}
+			p.errCount.Add(1)
+			continue
+		}
+		select {
+		case p.sem <- struct{}{}:
+			go func() {
+				defer func() { <-p.sem }()
+				p.handleTCPConn(ctx, conn)
+			}()
+		default:
+			p.errCount.Add(1)
+			_ = conn.Close()
+		}
+	}
+}
+
+func (p *Proxy) handleTCPConn(ctx context.Context, conn net.Conn) {
+	defer func() { _ = conn.Close() }()
+	_ = conn.SetDeadline(time.Now().Add(p.cfg.Timeout))
+
+	var lenBuf [2]byte
+	if _, err := io.ReadFull(conn, lenBuf[:]); err != nil {
+		p.errCount.Add(1)
+		return
+	}
+	msgLen := int(binary.BigEndian.Uint16(lenBuf[:]))
+	if msgLen == 0 || msgLen > maxDNSPacket {
+		p.errCount.Add(1)
+		return
+	}
+	req := make([]byte, msgLen)
+	if _, err := io.ReadFull(conn, req); err != nil {
+		p.errCount.Add(1)
+		return
+	}
+	p.queries.Add(1)
+	resp := p.ProcessQuery(ctx, req)
+	if len(resp) == 0 || len(resp) > 65535 {
+		p.errCount.Add(1)
+		return
+	}
+	// Combine 2-byte length prefix + response into a single write to avoid Nagle delay.
+	frame := make([]byte, 2+len(resp))
+	binary.BigEndian.PutUint16(frame[:2], uint16(len(resp)))
+	copy(frame[2:], resp)
+	if _, err := conn.Write(frame); err != nil {
+		p.errCount.Add(1)
+	}
+}
+
+func (p *Proxy) handlePacket(ctx context.Context, pc net.PacketConn, client net.Addr, req []byte) {
+	p.queries.Add(1)
+	resp := p.ProcessQuery(ctx, req)
+	if len(resp) == 0 {
+		p.errCount.Add(1)
+		return
+	}
+	_, err := pc.WriteTo(resp, client)
+	if err != nil {
+		p.errCount.Add(1)
+	}
+}
+
+// ProcessQuery evaluates one raw DNS wire query and returns the wire response.
+func (p *Proxy) ProcessQuery(ctx context.Context, req []byte) []byte {
+	domain, qEnd, err := ParseQuestionName(req)
+	if err != nil {
+		p.errCount.Add(1)
+		return buildErrorResponse(req, dnsHeaderLen, rcodeServFail)
+	}
+
+	action := p.filter.Check(domain)
+	switch action {
+	case dnsfilter.ActionBlockCanary:
+		p.canary.Add(1)
+		p.blocked.Add(1)
+		return buildErrorResponse(req, qEnd, rcodeNXDomain)
+	case dnsfilter.ActionBlockList:
+		p.blocked.Add(1)
+		return buildErrorResponse(req, qEnd, rcodeNXDomain)
+	case dnsfilter.ActionBypassLAN:
+		p.lanBypass.Add(1)
+		return p.forwardFailOpen(ctx, req, qEnd, domain, p.cfg.LANUpstreams)
+	default:
+		p.forwarded.Add(1)
+		return p.forwardFailOpen(ctx, req, qEnd, domain, p.cfg.Upstreams)
+	}
+}
+
+func (p *Proxy) forwardFailOpen(ctx context.Context, req []byte, qEnd int, domain string, upstreams []string) []byte {
+	for _, upstream := range upstreams {
+		var resp []byte
+		var err error
+		if isDoHUpstream(upstream) {
+			resp, err = p.exchangeDoH(ctx, upstream, req)
+		} else {
+			resp, err = p.exchangeUDP(ctx, upstream, req)
+			if err == nil && len(resp) >= dnsHeaderLen && (resp[2]&0x02) != 0 {
+				// Retry over TCP if upstream truncated the UDP answer (TC bit set).
+				if tcpResp, tErr := p.exchangeTCP(ctx, upstream, req); tErr == nil && len(tcpResp) >= dnsHeaderLen {
+					resp = tcpResp
+				}
+			}
+		}
+		if err != nil || len(resp) < dnsHeaderLen {
+			continue
+		}
+		p.recordAnswers(resp, domain, time.Now().UTC())
+		return resp
+	}
+	p.errCount.Add(1)
+	return buildErrorResponse(req, qEnd, rcodeServFail)
+}
+
+func (p *Proxy) exchangeUDP(ctx context.Context, upstream string, req []byte) ([]byte, error) {
+	conn, err := p.dialer.DialContext(ctx, "udp", upstream)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = conn.Close() }()
+
+	if err := conn.SetDeadline(time.Now().Add(p.cfg.Timeout)); err != nil {
+		return nil, err
+	}
+	if _, err := conn.Write(req); err != nil {
+		return nil, err
+	}
+	resp := make([]byte, maxDNSPacket)
+	n, err := conn.Read(resp)
+	if err != nil {
+		return nil, err
+	}
+	if n < dnsHeaderLen || len(req) < 2 || resp[0] != req[0] || resp[1] != req[1] || (resp[2]&0x80) == 0 {
+		return nil, fmt.Errorf("invalid or mismatched DNS UDP response from %s", upstream)
+	}
+	return resp[:n], nil
+}
+
+func (p *Proxy) exchangeTCP(ctx context.Context, upstream string, req []byte) ([]byte, error) {
+	if len(req) == 0 || len(req) > 65535 {
+		return nil, fmt.Errorf("invalid DNS TCP request length %d", len(req))
+	}
+	conn, err := p.dialer.DialContext(ctx, "tcp", upstream)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = conn.Close() }()
+
+	if err := conn.SetDeadline(time.Now().Add(p.cfg.Timeout)); err != nil {
+		return nil, err
+	}
+	frame := make([]byte, 2+len(req))
+	binary.BigEndian.PutUint16(frame[:2], uint16(len(req)))
+	copy(frame[2:], req)
+	if _, err := conn.Write(frame); err != nil {
+		return nil, err
+	}
+	var lenBuf [2]byte
+	if _, err := io.ReadFull(conn, lenBuf[:]); err != nil {
+		return nil, err
+	}
+	respLen := int(binary.BigEndian.Uint16(lenBuf[:]))
+	if respLen < dnsHeaderLen || respLen > 65535 {
+		return nil, fmt.Errorf("invalid DNS TCP response length %d", respLen)
+	}
+	resp := make([]byte, respLen)
+	if _, err := io.ReadFull(conn, resp); err != nil {
+		return nil, err
+	}
+	if len(req) < 2 || resp[0] != req[0] || resp[1] != req[1] || (resp[2]&0x80) == 0 {
+		return nil, fmt.Errorf("invalid or mismatched DNS TCP response from %s", upstream)
+	}
+	return resp, nil
+}
+
+func (p *Proxy) recordAnswers(resp []byte, queryDomain string, now time.Time) {
+	if len(resp) < dnsHeaderLen {
+		return
+	}
+	rcode := resp[3] & 0x0F
+	if rcode != rcodeNoError {
+		return
+	}
+	qdCount := int(binary.BigEndian.Uint16(resp[4:6]))
+	anCount := int(binary.BigEndian.Uint16(resp[6:8]))
+	if anCount == 0 {
+		return
+	}
+	off := dnsHeaderLen
+	for i := 0; i < qdCount; i++ {
+		_, next, err := readName(resp, off)
+		if err != nil || next+4 > len(resp) {
+			return
+		}
+		off = next + 4
+	}
+	for i := 0; i < anCount; i++ {
+		_, next, err := readName(resp, off)
+		if err != nil || next+10 > len(resp) {
+			return
+		}
+		rtype := binary.BigEndian.Uint16(resp[next : next+2])
+		rclass := binary.BigEndian.Uint16(resp[next+2 : next+4])
+		ttl := time.Duration(binary.BigEndian.Uint32(resp[next+4:next+8])) * time.Second
+		rdLen := int(binary.BigEndian.Uint16(resp[next+8 : next+10]))
+		rdataStart := next + 10
+		rdataEnd := rdataStart + rdLen
+		if rdataEnd > len(resp) {
+			return
+		}
+		if rclass == qclassIN && ttl > 0 {
+			if rtype == qtypeA && rdLen == 4 {
+				var b4 [4]byte
+				copy(b4[:], resp[rdataStart:rdataEnd])
+				p.cache.Put(netip.AddrFrom4(b4), queryDomain, ttl, now)
+			} else if rtype == qtypeAAAA && rdLen == 16 {
+				var b16 [16]byte
+				copy(b16[:], resp[rdataStart:rdataEnd])
+				p.cache.Put(netip.AddrFrom16(b16), queryDomain, ttl, now)
+			}
+		}
+		off = rdataEnd
+	}
+}
+
+// ParseQuestionName extracts the first QNAME and the byte offset immediately
+// following its QTYPE/QCLASS fields.
+func ParseQuestionName(pkt []byte) (string, int, error) {
+	if len(pkt) < dnsHeaderLen+5 {
+		return "", 0, fmt.Errorf("dns packet too short: %d bytes", len(pkt))
+	}
+	qdCount := binary.BigEndian.Uint16(pkt[4:6])
+	if qdCount == 0 {
+		return "", 0, fmt.Errorf("dns packet has zero questions")
+	}
+	name, next, err := readName(pkt, dnsHeaderLen)
+	if err != nil {
+		return "", 0, err
+	}
+	if next+4 > len(pkt) {
+		return "", 0, fmt.Errorf("truncated dns question trailer")
+	}
+	return name, next + 4, nil
+}
+
+func readName(pkt []byte, offset int) (string, int, error) {
+	var labels []string
+	cur := offset
+	next := offset
+	jumped := false
+
+	for hops := 0; hops < maxPtrHops; hops++ {
+		if cur >= len(pkt) {
+			return "", 0, fmt.Errorf("truncated dns name")
+		}
+		length := int(pkt[cur])
+		if length == 0 {
+			if !jumped {
+				next = cur + 1
+			}
+			return strings.Join(labels, "."), next, nil
+		}
+		if length&0xC0 == 0xC0 {
+			if cur+1 >= len(pkt) {
+				return "", 0, fmt.Errorf("truncated dns compression pointer")
+			}
+			ptr := ((length & 0x3F) << 8) | int(pkt[cur+1])
+			// Reject self/forward compression pointers (RFC 1035 pointers refer backwards).
+			if ptr >= cur || ptr >= len(pkt) {
+				return "", 0, fmt.Errorf("dns compression pointer out of bounds")
+			}
+			if !jumped {
+				next = cur + 2
+				jumped = true
+			}
+			cur = ptr
+			continue
+		}
+		if length&0xC0 != 0 {
+			return "", 0, fmt.Errorf("invalid dns label prefix 0x%02x", length)
+		}
+		cur++
+		if cur+length > len(pkt) {
+			return "", 0, fmt.Errorf("truncated dns label")
+		}
+		labels = append(labels, string(pkt[cur:cur+length]))
+		cur += length
+	}
+	return "", 0, fmt.Errorf("dns compression pointer loop detected")
+}
+
+func buildErrorResponse(req []byte, questionEnd int, rcode byte) []byte {
+	if len(req) < dnsHeaderLen {
+		return nil
+	}
+	if questionEnd > len(req) || questionEnd < dnsHeaderLen {
+		questionEnd = dnsHeaderLen
+	}
+	resp := make([]byte, questionEnd)
+	copy(resp, req[:questionEnd])
+	// Preserve transaction ID and RD flag; set QR=1 (response), RA=1, and rcode.
+	rd := req[2] & 0x01
+	resp[2] = 0x80 | rd
+	resp[3] = 0x80 | (rcode & 0x0F)
+	if questionEnd == dnsHeaderLen {
+		resp[4], resp[5] = 0, 0
+	}
+	resp[6], resp[7] = 0, 0
+	resp[8], resp[9] = 0, 0
+	resp[10], resp[11] = 0, 0
+	return resp
+}

@@ -1,0 +1,60 @@
+# FiberSaver
+
+Single-binary, driverless, HVCI-safe Tier 1 + Tier 1.5 Windows bandwidth saver built with Go 1.27 (`CGO_ENABLED=0`, zero WebView2/Electron/GPU overhead, `requireAdministrator` manifest with Common Controls v6 and Per-Monitor v2 DPI).
+
+One executable (`FiberSaver.exe`) provides every mode:
+- **Double-click (no args):** Native Win32 system tray icon and double-buffered antialiased status UI (`CreateDIBSection` + ClearType Segoe UI, live light/dark + `WM_SETTINGCHANGE` + `WM_DPICHANGED`) with hero savings card, quota progress bar, inline custom Cap GB and Renewal Day editors, DNS/PAC/Pause toggle pills, `480p`/`720p`/`1080p` segmented selector, live Top Apps with category pills and bars, `Open Dashboard`, `Restart`, `Hide` (frees DIB buffer), plus full tray context menu (`Revert Policies`, `Uninstall Service`).
+- **`-show`:** Launch tray and open the status window immediately.
+- **Windows SCM launch / `-service`:** Elevated background service (`GOMEMLIMIT=20MiB`, `GOGC=25`) running live `Microsoft-Windows-Kernel-Network` ETW per-PID accounting (8 MB ring, `recMu` isolated), `GetIfTable2` reconciliation clamped to physical NIC deltas, LAN exclusion, SQLite WAL rollups (90-day auto-prune + 7-day diagnostic prune), graceful shutdown flush, adaptive Tier 1.5 video pacing, optional Ethernet auto-metering, dynamic WFP session (`FWPM_SESSION_FLAG_DYNAMIC`), Defender RTP health monitoring, and SDDL-locked Named Pipe IPC (`\\.\pipe\FiberSaverService` with `FILE_FLAG_FIRST_PIPE_INSTANCE`, `PIPE_REJECT_REMOTE_CLIENTS`, and `ImpersonateNamedPipeClient`).
+- **`-console`:** Run the same service loop interactively in the foreground.
+- **`-install` / `-restart` / `-uninstall [-revert-policies]`:** Register, restart, or remove the `FiberSaver` Windows SCM service, with crash-3 recovery wired to `FiberSaver.exe -recover`.
+- **`-recover [-dry-run] [-revert-policies]`:** Fast `advapi32` NRPT cleanup (no PowerShell), DHCP restoration only on saved adapters, and reversible policy + browser `ProxySettings` + WinINet `AutoConfigURL` revert (with instant `InternetSetOptionW` refresh).
+- **CLI subcommands:**
+  - `setup [-profile basic|balanced|strict] [-cap-gb N] [-renewal-day D] [-dry-run]`
+  - `apps status` (live per-app protection layers across system background, browsers, cloud sync, desktop apps, and games)
+  - `games status` (driverless anti-cheat guard status and safe launcher rate-cap hints)
+  - `dashboard [-pipe path]` (embedded on-demand localhost HTTP/1.1 dashboard, 0 MB idle, 256-bit token, English + Arabic RTL)
+  - `pac serve|apply-browsers|revert-browsers` (Tier 1.5 driverless video CDN PAC/CONNECT pacer + Chrome/Edge `ProxySettings` + WinINet `AutoConfigURL` with `InternetSetOptionW` refresh)
+  - `dns check|list-fetch|serve` (presets: `hagezi-pro`, `hagezi-tif`, `oisd-big`; pointer-free sorted `domainIndex` keeping live service heap ~6.2 to 6.4 MB; UDP + `TC=1` TCP retry + RFC 8484 DoH upstreams)
+  - `usage snapshot|status|prune|reset -yes`
+  - `policy list|plan|apply|revert|validate|backup-verify` (merges backups to preserve original pre-FiberSaver values)
+  - `meter status|ethernet|wifi`
+  - `security check` (Defender RTP, HVCI, PE `WIN_CERTIFICATE` CVE-2013-3900 padding check, Authenticode)
+  - `update check|verify` (SHA-256 + Authenticode + PE padding check)
+  - `adapters [-all]`, `wfp check`, `diag [-out path]`, `selftest`, `bucket calc`, `quota eval`, `config init|show|set-cap|set-renewal`, `version`
+
+## Layout
+- `cmd/fibersaver/`: Unified entry point building `FiberSaver.exe` (`-H=windowsgui` with `AttachConsole`).
+- `internal/dashboard/`: Embedded zero-dependency localhost dashboard (`ui.html` + token/Host/Origin guards).
+- `internal/service/`: Background engine (ETW + `GetIfTable2`, adaptive PAC cap, hot-toggle DNS/PAC, SQLite WAL, shutdown flush, daily prune).
+- `internal/ipc/`: JSON protocol and hardened Windows Named Pipe transport.
+- `internal/core/`: OS-agnostic logic across 16 packages (`accounting`, `appcover`, `bucket`, `config`, `dnsfilter`, `dnsproxy`, `etwparse`, `games`, `ledger`, `listfetch`, `pacproxy`, `policy`, `savings`, `selftest`, `sni`, `updater`; 21 total tested `internal/` packages including `dashboard`, `ipc`, `service`, `store/sqlite`, `winapi`).
+- `internal/store/sqlite/`: Pure-Go SQLite WAL (`modernc.org/sqlite`) rollup store.
+- `internal/winapi/`: Win32 adapters (`GetIfTable2`, `GetExtendedTcpTable` service ownership, ETW, dynamic WFP + sublayer, 64-bit registry, `DusmSvc` / `netsh` metering, Chrome/Edge `ProxySettings` + WinINet `AutoConfigURL` with `InternetSetOptionW` refresh, anti-cheat/launcher detection, safe port-conflict killer, Defender read-only check, Authenticode + PE padding) with compile-time `amd64` ABI assertions.
+- `docs/`: `win32_contracts.md`, `tier15_pac_spec.md`.
+
+## Build & Quick Start
+```powershell
+go test ./internal/...
+go build -trimpath -ldflags="-H=windowsgui -s -w" -o bin/FiberSaver.exe ./cmd/fibersaver
+
+# Preview and apply reversible balanced setup (elevated)
+.\bin\FiberSaver.exe setup -profile balanced -dry-run
+.\bin\FiberSaver.exe setup -profile balanced
+
+# Undo all policy, browser proxy, and NRPT changes anytime
+.\bin\FiberSaver.exe -recover -revert-policies
+```
+
+## Security & Scope Note
+FiberSaver complements (does not replace) Microsoft Defender antivirus. It uses zero third-party kernel drivers in Tier 1/1.5, zero TLS MITM decryption, zero custom root certificates, and zero telemetry.
+
+## Code Signing Policy
+Free code signing will be applied via SignPath Foundation once public beta approval is complete (current development builds are unsigned).
+
+- **Attribution (once active):** Free code signing provided by SignPath.io, certificate by SignPath Foundation.
+- **Privacy notice:** This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it.
+- **Roles:** Authors, Reviewers, and Approvers are managed on the repository with MFA enforced on both GitHub and SignPath.
+
+## License
+Apache License 2.0 ([LICENSE](LICENSE)).

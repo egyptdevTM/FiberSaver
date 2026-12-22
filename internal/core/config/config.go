@@ -1,0 +1,173 @@
+package config
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"math"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+const (
+	SchemaVersion = 1
+	DefaultCapGB  = 250.0
+	DefaultDay    = 1
+)
+
+// Config holds reusable, machine-independent FiberSaver settings.
+// Leave Adapters empty to auto-detect active non-loopback WAN adapters.
+type Config struct {
+	Version                 int      `json:"version"`
+	DataDir                 string   `json:"data_dir"`
+	CapGB                   float64  `json:"cap_gb"`
+	RenewalDay              int      `json:"renewal_day"`
+	CutoffEnabled           bool     `json:"cutoff_enabled"`
+	Adapters                []string `json:"adapters,omitempty"`
+	IncludeOptionalPolicies bool     `json:"include_optional_policies"`
+	AutoApplyDefaults       bool     `json:"auto_apply_defaults"`
+	DNSEnabled              bool     `json:"dns_enabled,omitempty"`
+	DNSListenAddr           string   `json:"dns_listen_addr,omitempty"`
+	DNSUpstreams            []string `json:"dns_upstreams,omitempty"`
+	DNSBlocklistPreset      string   `json:"dns_blocklist_preset,omitempty"`
+	PACEnabled              bool     `json:"pac_enabled,omitempty"`
+	PACListenAddr           string   `json:"pac_listen_addr,omitempty"`
+	PACCapMbps              float64  `json:"pac_cap_mbps,omitempty"`
+	AutoMeterEthernet       bool     `json:"auto_meter_ethernet,omitempty"`
+}
+
+// Default returns a valid baseline configuration rooted at dataDir.
+// AutoApplyDefaults stays false so registry policies change only after explicit opt-in.
+func Default(dataDir string) Config {
+	return Config{
+		Version:            SchemaVersion,
+		DataDir:            dataDir,
+		CapGB:              DefaultCapGB,
+		RenewalDay:         DefaultDay,
+		AutoApplyDefaults:  false,
+		DNSListenAddr:      "127.0.0.1:53",
+		DNSUpstreams:       []string{"1.1.1.1:53", "9.9.9.9:53"},
+		DNSBlocklistPreset: "hagezi-pro",
+		PACListenAddr:      "127.0.0.1:18881",
+		PACCapMbps:         3.5,
+	}
+}
+
+func (c Config) BlocklistPath() string {
+	return filepath.Join(c.DataDir, "lists", "blocklist.txt")
+}
+
+func (c Config) BackupPath() string {
+	return filepath.Join(c.DataDir, "backups", "policy-backup.json")
+}
+
+func (c Config) DBPath() string {
+	return filepath.Join(c.DataDir, "fibersaver.db")
+}
+
+func (c Config) CapBytes() int64 {
+	return int64(c.CapGB * 1_000_000_000)
+}
+
+func (c Config) Validate() error {
+	if c.Version != SchemaVersion {
+		return fmt.Errorf("unsupported config version %d (expected %d)", c.Version, SchemaVersion)
+	}
+	if strings.TrimSpace(c.DataDir) == "" {
+		return fmt.Errorf("data_dir must not be empty")
+	}
+	if math.IsNaN(c.CapGB) || math.IsInf(c.CapGB, 0) || c.CapGB <= 0 {
+		return fmt.Errorf("cap_gb must be a finite positive number, got %v", c.CapGB)
+	}
+	if c.RenewalDay < 1 || c.RenewalDay > 31 {
+		return fmt.Errorf("renewal_day must be between 1 and 31, got %d", c.RenewalDay)
+	}
+	for i, a := range c.Adapters {
+		if strings.TrimSpace(a) == "" {
+			return fmt.Errorf("adapters[%d] must not be empty", i)
+		}
+	}
+	if c.DNSEnabled && strings.TrimSpace(c.DNSListenAddr) == "" {
+		return fmt.Errorf("dns_listen_addr must not be empty when dns_enabled is true")
+	}
+	if c.PACEnabled {
+		if strings.TrimSpace(c.PACListenAddr) == "" {
+			return fmt.Errorf("pac_listen_addr must not be empty when pac_enabled is true")
+		}
+		if math.IsNaN(c.PACCapMbps) || math.IsInf(c.PACCapMbps, 0) || c.PACCapMbps <= 0 {
+			return fmt.Errorf("pac_cap_mbps must be a finite positive number, got %v", c.PACCapMbps)
+		}
+	}
+	return nil
+}
+
+// Load reads and validates a JSON config file.
+func Load(path string) (Config, error) {
+	if strings.TrimSpace(path) == "" {
+		return Config{}, fmt.Errorf("config path must not be empty")
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return Config{}, fmt.Errorf("read config: %w", err)
+	}
+	// Strip UTF-8 BOM written by Windows PowerShell 5.1 / Notepad so service startup never breaks.
+	raw = bytes.TrimPrefix(raw, []byte{0xEF, 0xBB, 0xBF})
+	var c Config
+	if err := json.Unmarshal(raw, &c); err != nil {
+		return Config{}, fmt.Errorf("parse config JSON: %w", err)
+	}
+	if err := c.Validate(); err != nil {
+		return Config{}, err
+	}
+	return c, nil
+}
+
+// Save writes cfg atomically via a temp file in the destination directory.
+func Save(path string, cfg Config) error {
+	if strings.TrimSpace(path) == "" {
+		return fmt.Errorf("config path must not be empty")
+	}
+	if cfg.Version == 0 {
+		cfg.Version = SchemaVersion
+	}
+	if err := cfg.Validate(); err != nil {
+		return err
+	}
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("create config directory: %w", err)
+	}
+	data, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		return fmt.Errorf("marshal config: %w", err)
+	}
+	data = append(data, '\n')
+
+	tmp, err := os.CreateTemp(dir, ".fibersaver-config-*.tmp")
+	if err != nil {
+		return fmt.Errorf("create temp config: %w", err)
+	}
+	tmpPath := tmp.Name()
+	cleanup := func() { _ = os.Remove(tmpPath) }
+
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		cleanup()
+		return fmt.Errorf("write temp config: %w", err)
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		cleanup()
+		return fmt.Errorf("sync temp config: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		cleanup()
+		return fmt.Errorf("close temp config: %w", err)
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		cleanup()
+		return fmt.Errorf("commit config: %w", err)
+	}
+	return nil
+}

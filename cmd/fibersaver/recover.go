@@ -1,0 +1,119 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/kokonata7000/FiberSaver/internal/core/policy"
+	"github.com/kokonata7000/FiberSaver/internal/winapi"
+)
+
+// DNSBackup records adapters modified by FiberSaver so recovery restores DHCP
+// only on adapters we actually changed (never clobbering user static DNS).
+type DNSBackup struct {
+	Version  int      `json:"version"`
+	Adapters []string `json:"adapters"`
+}
+
+func runRecover(dataDir string, dryRun, revertPolicies bool) int {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	fmt.Printf("FiberSaver recover: starting (dry-run=%t, data-dir=%s)\n", dryRun, dataDir)
+	var failed bool
+
+	if err := purgeNRPTRules(ctx, dryRun); err != nil {
+		fmt.Fprintf(os.Stderr, "error: purge NRPT rules: %v\n", err)
+		failed = true
+	}
+
+	dnsBackupPath := filepath.Join(dataDir, "backups", "dns-backup.json")
+	if err := restoreSavedDNS(ctx, dnsBackupPath, dryRun); err != nil {
+		fmt.Fprintf(os.Stderr, "error: restore DHCP DNS: %v\n", err)
+		failed = true
+	}
+
+	if revertPolicies {
+		policyBackupPath := filepath.Join(dataDir, "backups", "policy-backup.json")
+		if err := revertSavedPolicies(policyBackupPath, dryRun); err != nil {
+			fmt.Fprintf(os.Stderr, "error: revert policies: %v\n", err)
+			failed = true
+		}
+		browserBackupPath := filepath.Join(dataDir, "backups", "browser-proxy-backup.json")
+		if _, statErr := os.Stat(browserBackupPath); statErr == nil && !dryRun {
+			reg := winapi.NewWindowsRegistry()
+			if n, rErr := winapi.RevertBrowserPAC(reg, browserBackupPath); rErr != nil {
+				fmt.Fprintf(os.Stderr, "error: revert browser proxy: %v\n", rErr)
+				failed = true
+			} else {
+				fmt.Printf("browser proxy: reverted %d entries\n", n)
+			}
+		}
+		winINetBackupPath := filepath.Join(dataDir, "backups", "wininet-proxy-backup.json")
+		if _, statErr := os.Stat(winINetBackupPath); statErr == nil && !dryRun {
+			reg := winapi.NewWindowsRegistry()
+			if n, rErr := winapi.RevertSystemWinINetPAC(reg, winINetBackupPath); rErr != nil {
+				fmt.Fprintf(os.Stderr, "error: revert WinINet PAC: %v\n", rErr)
+				failed = true
+			} else {
+				if nErr := winapi.NotifyWinINetChanged(); nErr != nil {
+					fmt.Fprintf(os.Stderr, "warning: WinINet refresh: %v\n", nErr)
+				}
+				fmt.Printf("wininet proxy: reverted %d entry\n", n)
+			}
+		}
+	}
+
+	if failed {
+		return 1
+	}
+	fmt.Println("FiberSaver recover: complete")
+	return 0
+}
+
+func restoreSavedDNS(ctx context.Context, path string, dryRun bool) error {
+	raw, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		fmt.Printf("dns: no backup at %s (skipping DHCP reset)\n", path)
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read %s: %w", path, err)
+	}
+	var b DNSBackup
+	if err := json.Unmarshal(raw, &b); err != nil {
+		return fmt.Errorf("parse %s: %w", path, err)
+	}
+	for _, alias := range b.Adapters {
+		if err := resetAdapterDHCP(ctx, alias, dryRun); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func revertSavedPolicies(path string, dryRun bool) error {
+	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+		fmt.Printf("policy: no backup at %s (skipping)\n", path)
+		return nil
+	}
+	reg, _, _, err := openPlatform()
+	if err != nil {
+		return err
+	}
+	eng, err := policy.NewEngine(reg)
+	if err != nil {
+		return err
+	}
+	changes, err := eng.Revert(path, dryRun)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("policy: processed %d backup entries (dry-run=%t)\n", len(changes), dryRun)
+	return nil
+}

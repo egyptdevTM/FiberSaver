@@ -1,0 +1,117 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+
+jobs:
+  build-windows:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go 1.27
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Vet and race test
+        run: |
+          go vet ./...
+          $env:CGO_ENABLED = "0"
+          go test -count=1 ./internal/...
+          $env:CGO_ENABLED = "1"
+          go test -race -count=1 ./internal/core/... ./internal/service
+
+      - name: Build single unified FiberSaver.exe
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          New-Item -ItemType Directory -Force -Path bin, dist | Out-Null
+          go build -trimpath -ldflags="-H=windowsgui -s -w" -o bin/FiberSaver.exe ./cmd/fibersaver
+
+      - name: Verify embedded requireAdministrator manifest
+        run: |
+          Add-Type -TypeDefinition @"
+          using System;
+          using System.Runtime.InteropServices;
+          using System.Text;
+          public static class MR {
+            [DllImport("kernel32.dll", CharSet=CharSet.Unicode)] static extern IntPtr LoadLibraryExW(string p, IntPtr h, uint f);
+            [DllImport("kernel32.dll")] static extern bool FreeLibrary(IntPtr h);
+            [DllImport("kernel32.dll")] static extern IntPtr FindResourceW(IntPtr h, IntPtr n, IntPtr t);
+            [DllImport("kernel32.dll")] static extern IntPtr LoadResource(IntPtr h, IntPtr r);
+            [DllImport("kernel32.dll")] static extern IntPtr LockResource(IntPtr g);
+            [DllImport("kernel32.dll")] static extern uint SizeofResource(IntPtr h, IntPtr r);
+            public static string Read(string p) {
+              IntPtr m = LoadLibraryExW(p, IntPtr.Zero, 2);
+              try {
+                IntPtr r = FindResourceW(m, (IntPtr)1, (IntPtr)24);
+                uint s = SizeofResource(m, r);
+                byte[] b = new byte[s];
+                Marshal.Copy(LockResource(LoadResource(m, r)), b, 0, (int)s);
+                return Encoding.UTF8.GetString(b);
+              } finally { FreeLibrary(m); }
+            }
+          }
+          "@
+          $m = [MR]::Read((Resolve-Path 'bin\FiberSaver.exe').Path)
+          if (-not $m.Contains('requireAdministrator')) { throw "Missing requireAdministrator manifest" }
+
+      # SignPath Foundation nested signing step goes here BEFORE Inno Setup packaging:
+      # 1. Sign bin\FiberSaver.exe with RFC 3161 SHA-256 timestamp.
+      # 2. Run signtool verify /pa /all bin\FiberSaver.exe.
+
+      - name: Package Portable ZIP
+        run: |
+          $ver = "${{ github.ref_name }}".TrimStart("v")
+          Compress-Archive -Path bin\FiberSaver.exe, LICENSE, README.md -DestinationPath "dist\FiberSaver-$ver-win-x64-portable.zip" -Force
+
+      - name: Package Inno Setup 7 installer (if available)
+        run: |
+          $ver = "${{ github.ref_name }}".TrimStart("v")
+          $iscc = Get-Command iscc -ErrorAction SilentlyContinue
+          if ($iscc) {
+            iscc "/DMyAppVersion=$ver" packaging\FiberSaver.iss
+          } else {
+            Write-Host "ISCC not installed on runner; skipping installer step."
+          }
+
+      - name: Generate SHA256SUMS.txt and CGNAT-safe latest.json
+        run: |
+          $ver = "${{ github.ref_name }}".TrimStart("v")
+          $assets = Get-ChildItem dist -File | Sort-Object Name
+          $lines = foreach ($a in $assets) {
+            $h = (Get-FileHash $a.FullName -Algorithm SHA256).Hash.ToLower()
+            "$h  $($a.Name)"
+          }
+          $lines | Set-Content -Encoding ASCII dist\SHA256SUMS.txt
+          $primary = $assets | Where-Object { $_.Name -like "*installer.exe" } | Select-Object -First 1
+          if (-not $primary) { $primary = $assets | Select-Object -First 1 }
+          $sha = (Get-FileHash $primary.FullName -Algorithm SHA256).Hash.ToLower()
+          $manifest = @{
+            version = $ver
+            asset_name = $primary.Name
+            download_url = "https://github.com/${{ github.repository }}/releases/latest/download/$($primary.Name)"
+            sha256 = $sha
+          } | ConvertTo-Json
+          $manifest | Set-Content -Encoding UTF8 dist\latest.json
+
+      - name: Attest SLSA Level 3 build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: dist/*
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*

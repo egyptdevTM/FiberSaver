@@ -1,0 +1,106 @@
+package ipc
+
+import "time"
+
+const (
+	DefaultPipeName = `\\.\pipe\FiberSaverService`
+	MaxMessageBytes = 64 * 1024
+)
+
+// Request is a single JSON message sent from the tray or CLI to fibersaver-svc.
+type Request struct {
+	Cmd        string  `json:"cmd"`
+	Value      *bool   `json:"value,omitempty"`
+	Mbps       float64 `json:"mbps,omitempty"`
+	CapGB      float64 `json:"cap_gb,omitempty"`
+	RenewalDay int     `json:"renewal_day,omitempty"`
+}
+
+// TopProcessEntry summarizes billing-cycle usage for one process (PID 0 = unattributed).
+type TopProcessEntry struct {
+	PID     uint32 `json:"pid"`
+	Name    string `json:"name"`
+	RxBytes int64  `json:"rx_bytes"`
+	TxBytes int64  `json:"tx_bytes"`
+}
+
+// Response is returned by fibersaver-svc for every IPC request.
+type Response struct {
+	OK           bool              `json:"ok"`
+	Error        string            `json:"error,omitempty"`
+	Status       *StatusPayload    `json:"status,omitempty"`
+	TopProcesses []TopProcessEntry `json:"top_processes,omitempty"`
+}
+
+// SavingsPayload exposes real-time exact counters and conservative estimated savings.
+type SavingsPayload struct {
+	LANExcludedBytes    uint64  `json:"lan_excluded_bytes"`
+	DNSBlockedCount     uint64  `json:"dns_blocked_count"`
+	DNSSavedEstBytes    uint64  `json:"dns_saved_est_bytes"`
+	VideoPacedBytes     uint64  `json:"video_paced_bytes"`
+	VideoSavedEstBytes  uint64  `json:"video_saved_est_bytes"`
+	TotalSavedEstBytes  uint64  `json:"total_saved_est_bytes"`
+	QuotaSavedPct       float64 `json:"quota_saved_pct"`
+	EffectiveAvoidedPct float64 `json:"effective_avoided_pct"`
+	ActiveVideoTunnels  int64   `json:"active_video_tunnels"`
+	VideoLiveMbps       float64 `json:"video_live_mbps"`
+	VideoCapMbps        float64 `json:"video_cap_mbps"`
+}
+
+// StatusPayload reports live service metrics, quota usage, and toggle state.
+type StatusPayload struct {
+	Version          string          `json:"version"`
+	UptimeSeconds    int64           `json:"uptime_seconds"`
+	UsedBytes        int64           `json:"used_bytes"`
+	CapBytes         int64           `json:"cap_bytes"`
+	PercentUsed      float64         `json:"percent_used"`
+	Threshold        string          `json:"threshold"`
+	Action           string          `json:"action"`
+	CycleStart       string          `json:"cycle_start"`
+	CycleEnd         string          `json:"cycle_end"`
+	RenewalDay       int             `json:"renewal_day,omitempty"`
+	AdaptersActive   int             `json:"adapters_active"`
+	AdaptersMetered  int             `json:"adapters_metered"`
+	WFPActive        bool            `json:"wfp_active"`
+	ETWActive        bool            `json:"etw_active"`
+	ETWEventsLost    uint32          `json:"etw_events_lost,omitempty"`
+	ETWBuffersLost   uint32          `json:"etw_buffers_lost,omitempty"`
+	DNSActive        bool            `json:"dns_active"`
+	DNSQueries       uint64          `json:"dns_queries"`
+	DNSBlocked       uint64          `json:"dns_blocked"`
+	PACActive        bool            `json:"pac_active"`
+	BrowserPACWired  bool            `json:"browser_pac_wired"`
+	Savings          *SavingsPayload `json:"savings,omitempty"`
+	HVCIEnabled      bool            `json:"hvci_enabled"`
+	DefenderOK       bool            `json:"defender_ok"`
+	DefenderWarning  string          `json:"defender_warning,omitempty"`
+	AntiCheatActive  []string        `json:"anticheat_active,omitempty"`
+	LaunchersActive  []string        `json:"launchers_active,omitempty"`
+	DataFreeMB       uint64  `json:"data_free_mb"`
+	DiskWarning      string  `json:"disk_warning,omitempty"`
+	RAMLoadPct       uint32  `json:"ram_load_pct"`
+	AvailPhysMB      uint64  `json:"avail_phys_mb"`
+	PauseForGames    bool    `json:"pause_for_games"`
+	ServiceAllocMB   float64 `json:"service_alloc_mb"`
+	ServiceSysMB     float64 `json:"service_sys_mb"`
+	LastSnapshotUnix int64   `json:"last_snapshot_unix"`
+	LastError        string  `json:"last_error,omitempty"`
+}
+
+// FormatUptime formats seconds as a compact human-readable duration.
+func FormatUptime(seconds int64) string {
+	if seconds < 0 {
+		seconds = 0
+	}
+	d := time.Duration(seconds) * time.Second
+	h := int(d.Hours())
+	m := int(d.Minutes()) % 60
+	s := int(d.Seconds()) % 60
+	if h > 0 {
+		return d.Truncate(time.Minute).String()
+	}
+	if m > 0 {
+		return (time.Duration(m)*time.Minute + time.Duration(s)*time.Second).String()
+	}
+	return (time.Duration(s) * time.Second).String()
+}
