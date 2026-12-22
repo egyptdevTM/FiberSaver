@@ -28,3 +28,6 @@ FiberSaver_source_bundle.md
 first_research.md
 second_research.md
 fibersaver_blueprint_explorer.html
+
+# Local secrets (never commit)
+.env.local
