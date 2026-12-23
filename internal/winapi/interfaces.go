@@ -92,3 +92,10 @@ type FirewallController interface {
 type QUICBlocker interface {
 	BlockQUIC() ([]uint64, error)
 }
+
+// DoTBlocker is optionally implemented by FirewallController to block outbound
+// private DNS-over-TLS (TCP/853) inside a dynamic WFP session when FiberSaver's
+// local encrypted DoH proxy is active, preventing ISP-blackholed fallback leaks.
+type DoTBlocker interface {
+	BlockDoT() ([]uint64, error)
+}

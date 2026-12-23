@@ -38,7 +38,16 @@ jobs:
           CGO_ENABLED: "1"
         run: go test -race -count=1 ./internal/...
 
-      - name: Build single unified FiberSaver.exe (zero cgo)
+      - name: Build single unified FiberSaver.exe (win-x64, zero cgo)
         env:
           CGO_ENABLED: "0"
+          GOOS: windows
+          GOARCH: amd64
         run: go build -trimpath -ldflags="-H=windowsgui -s -w" -o bin/FiberSaver.exe ./cmd/fibersaver
+
+      - name: Build single unified FiberSaver-arm64.exe (win-arm64, zero cgo)
+        env:
+          CGO_ENABLED: "0"
+          GOOS: windows
+          GOARCH: arm64
+        run: go build -trimpath -ldflags="-H=windowsgui -s -w" -o bin/FiberSaver-arm64.exe ./cmd/fibersaver

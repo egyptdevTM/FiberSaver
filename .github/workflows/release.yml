@@ -32,12 +32,15 @@ jobs:
           $env:CGO_ENABLED = "1"
           go test -race -count=1 ./internal/core/... ./internal/service
 
-      - name: Build single unified FiberSaver.exe
+      - name: Build single unified FiberSaver.exe (x64 + arm64)
         env:
           CGO_ENABLED: "0"
         run: |
           New-Item -ItemType Directory -Force -Path bin, dist | Out-Null
+          $env:GOARCH = "amd64"
           go build -trimpath -ldflags="-H=windowsgui -s -w" -o bin/FiberSaver.exe ./cmd/fibersaver
+          $env:GOARCH = "arm64"
+          go build -trimpath -ldflags="-H=windowsgui -s -w" -o bin/FiberSaver-arm64.exe ./cmd/fibersaver
 
       - name: Verify embedded requireAdministrator manifest
         run: |
@@ -71,10 +74,11 @@ jobs:
       # 1. Sign bin\FiberSaver.exe with RFC 3161 SHA-256 timestamp.
       # 2. Run signtool verify /pa /all bin\FiberSaver.exe.
 
-      - name: Package Portable ZIP
+      - name: Package Portable ZIPs (x64 + arm64)
         run: |
           $ver = "${{ github.ref_name }}".TrimStart("v")
           Compress-Archive -Path bin\FiberSaver.exe, LICENSE, README.md -DestinationPath "dist\FiberSaver-$ver-win-x64-portable.zip" -Force
+          Compress-Archive -Path bin\FiberSaver-arm64.exe, LICENSE, README.md -DestinationPath "dist\FiberSaver-$ver-win-arm64-portable.zip" -Force
 
       - name: Package Inno Setup 7 installer (if available)
         run: |

@@ -266,9 +266,10 @@ func buildConfiguredDNSProxy(cfg config.Config) (*dnsproxy.Proxy, error) {
 	}
 
 startProxy:
+	cfg.UpgradeLegacyUpstreams()
 	upstreams := cfg.DNSUpstreams
 	if len(upstreams) == 0 {
-		upstreams = []string{"https://1.1.1.1/dns-query", "https://dns.quad9.net/dns-query"}
+		upstreams = config.Default(cfg.DataDir).DNSUpstreams
 	}
 	listen := strings.TrimSpace(cfg.DNSListenAddr)
 	if listen == "" {

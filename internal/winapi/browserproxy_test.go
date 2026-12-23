@@ -62,8 +62,8 @@ func TestBrowserPACApplyRevertAndValidation(t *testing.T) {
 	}
 
 	n, err := RevertBrowserPAC(reg, backup)
-	if err != nil || n != 2 {
-		t.Fatalf("RevertBrowserPAC = (%d, %v), want (2, nil)", n, err)
+	if err != nil || n != 3 {
+		t.Fatalf("RevertBrowserPAC = (%d, %v), want (3, nil)", n, err)
 	}
 	if got := reg.vals[chromeKey]; got != `{"ProxyMode":"direct"}` {
 		t.Fatalf("Chrome value not restored: got %q", got)
@@ -73,6 +73,20 @@ func TestBrowserPACApplyRevertAndValidation(t *testing.T) {
 	}
 	if IsBrowserPACWired(reg) {
 		t.Fatal("expected IsBrowserPACWired=false after RevertBrowserPAC")
+	}
+
+	dohBackup := filepath.Join(t.TempDir(), "browser-doh-backup.json")
+	if _, err := ApplyBrowserDoHOff(reg, dohBackup); err != nil {
+		t.Fatalf("ApplyBrowserDoHOff: %v", err)
+	}
+	if !IsBrowserDoHOff(reg) {
+		t.Fatal("expected IsBrowserDoHOff=true after ApplyBrowserDoHOff")
+	}
+	if dn, err := RevertBrowserDoHOff(reg, dohBackup); err != nil || dn != 3 {
+		t.Fatalf("RevertBrowserDoHOff = (%d, %v), want (3, nil)", dn, err)
+	}
+	if IsBrowserDoHOff(reg) {
+		t.Fatal("expected IsBrowserDoHOff=false after RevertBrowserDoHOff")
 	}
 
 	winBackup := filepath.Join(t.TempDir(), "wininet-proxy-backup.json")

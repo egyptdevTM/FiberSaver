@@ -27,7 +27,7 @@ import (
 )
 
 const (
-	Version             = "0.9.5"
+	Version             = "0.10.0"
 	metaLastNICCounters = "last_nic_counters"
 	metaSavingsCycle    = "savings_cycle_v1"
 
@@ -86,6 +86,7 @@ type Engine struct {
 	loadedSavings    bool
 	activeFilterIDs  []uint64
 	quicFilterIDs    []uint64
+	dotFilterIDs     []uint64
 	quicGuardActive  bool
 	lastAdapterSig   string
 	pathMTU          int
@@ -177,8 +178,10 @@ func (e *Engine) ClearDynamicFilters() {
 	fw := e.wfp
 	ids := append([]uint64(nil), e.activeFilterIDs...)
 	ids = append(ids, e.quicFilterIDs...)
+	ids = append(ids, e.dotFilterIDs...)
 	e.activeFilterIDs = nil
 	e.quicFilterIDs = nil
+	e.dotFilterIDs = nil
 	e.quicGuardActive = false
 	e.mu.Unlock()
 	if fw == nil {
@@ -251,6 +254,59 @@ func (e *Engine) syncQUICGuard() {
 	}
 	e.quicFilterIDs = ids
 	e.quicGuardActive = true
+	e.mu.Unlock()
+}
+
+// syncDoTGuard blocks outbound private DNS-over-TLS (TCP/853) inside the dynamic
+// WFP session while FiberSaver's local encrypted DoH proxy is active so apps cannot
+// silently leak to an ISP-blackholed resolver. Drops immediately on pause or crash.
+func (e *Engine) syncDoTGuard() {
+	e.mu.Lock()
+	want := e.dnsActive && !e.pauseForGames
+	fw := e.wfp
+	existing := e.dotFilterIDs
+	if want && len(existing) > 0 {
+		e.mu.Unlock()
+		return
+	}
+	if !want && len(existing) == 0 {
+		e.mu.Unlock()
+		return
+	}
+	if !want {
+		e.dotFilterIDs = nil
+		e.mu.Unlock()
+		if fw != nil {
+			for _, id := range existing {
+				_ = fw.DeleteFilter(id)
+			}
+		}
+		return
+	}
+	e.mu.Unlock()
+
+	if fw == nil {
+		return
+	}
+	db, ok := fw.(winapi.DoTBlocker)
+	if !ok {
+		return
+	}
+	ids, err := db.BlockDoT()
+	if err != nil {
+		e.SetError(fmt.Sprintf("DoT guard WFP filter failed: %v", err))
+		return
+	}
+	e.mu.Lock()
+	stillWant := e.dnsActive && !e.pauseForGames
+	if !stillWant {
+		e.mu.Unlock()
+		for _, id := range ids {
+			_ = fw.DeleteFilter(id)
+		}
+		return
+	}
+	e.dotFilterIDs = ids
 	e.mu.Unlock()
 }
 
@@ -349,6 +405,7 @@ func (e *Engine) Run(ctx context.Context) {
 		_ = e.startDNS(ctx, dnsSrv)
 	}
 	e.syncQUICGuard()
+	e.syncDoTGuard()
 
 	if e.etw != nil {
 		go func() {
@@ -441,6 +498,7 @@ func (e *Engine) HandleIPCWithAuth(req ipc.Request, callerAdmin bool) ipc.Respon
 			_ = pacSrv.SetCapMbps(targetCap)
 		}
 		e.syncQUICGuard()
+		e.syncDoTGuard()
 		st := e.statusPayload()
 		return ipc.Response{OK: true, Status: &st}
 
@@ -472,6 +530,7 @@ func (e *Engine) HandleIPCWithAuth(req ipc.Request, callerAdmin bool) ipc.Respon
 			return ipc.Response{OK: false, Error: "set_dns requires boolean value"}
 		}
 		e.mu.Lock()
+		prevEnabled := e.cfg.DNSEnabled
 		e.cfg.DNSEnabled = *req.Value
 		cfgCopy := e.cfg
 		runCtx := e.runCtx
@@ -481,16 +540,29 @@ func (e *Engine) HandleIPCWithAuth(req ipc.Request, callerAdmin bool) ipc.Respon
 		e.mu.Unlock()
 		cfgPath := filepath.Join(e.cfg.DataDir, "config.json")
 		if err := config.Save(cfgPath, cfgCopy); err != nil {
+			e.mu.Lock()
+			e.cfg.DNSEnabled = prevEnabled
+			e.mu.Unlock()
 			return ipc.Response{OK: false, Error: fmt.Sprintf("save dns config: %v", err)}
 		}
 		if prevCancel != nil {
 			prevCancel()
 		}
 		if *req.Value && runCtx != nil && dnsFac != nil {
+			rollback := func() {
+				e.mu.Lock()
+				e.cfg.DNSEnabled = prevEnabled
+				rbCfg := e.cfg
+				e.mu.Unlock()
+				_ = config.Save(cfgPath, rbCfg)
+				e.syncDoTGuard()
+			}
 			if srv, dErr := dnsFac(cfgCopy); dErr != nil {
+				rollback()
 				e.SetError(fmt.Sprintf("DNS proxy start failed: %v", dErr))
 				return ipc.Response{OK: false, Error: fmt.Sprintf("start DNS proxy: %v", dErr)}
 			} else if sErr := e.startDNS(runCtx, srv); sErr != nil {
+				rollback()
 				e.SetError(fmt.Sprintf("DNS proxy bind failed: %v", sErr))
 				return ipc.Response{OK: false, Error: fmt.Sprintf("DNS bind failed: %v", sErr)}
 			} else {
@@ -505,6 +577,7 @@ func (e *Engine) HandleIPCWithAuth(req ipc.Request, callerAdmin bool) ipc.Respon
 		} else {
 			e.SetError("DNS preference saved; restart FiberSaver service to apply")
 		}
+		e.syncDoTGuard()
 		st := e.statusPayload()
 		return ipc.Response{OK: true, Status: &st}
 
@@ -516,6 +589,7 @@ func (e *Engine) HandleIPCWithAuth(req ipc.Request, callerAdmin bool) ipc.Respon
 			return ipc.Response{OK: false, Error: "set_pac requires boolean value"}
 		}
 		e.mu.Lock()
+		prevEnabled := e.cfg.PACEnabled
 		e.cfg.PACEnabled = *req.Value
 		if e.cfg.PACListenAddr == "" {
 			e.cfg.PACListenAddr = pacproxy.DefaultListenAddr
@@ -531,16 +605,28 @@ func (e *Engine) HandleIPCWithAuth(req ipc.Request, callerAdmin bool) ipc.Respon
 		e.mu.Unlock()
 		cfgPath := filepath.Join(e.cfg.DataDir, "config.json")
 		if err := config.Save(cfgPath, cfgCopy); err != nil {
+			e.mu.Lock()
+			e.cfg.PACEnabled = prevEnabled
+			e.mu.Unlock()
 			return ipc.Response{OK: false, Error: fmt.Sprintf("save PAC config: %v", err)}
 		}
 		if prevCancel != nil {
 			prevCancel()
 		}
 		if *req.Value && runCtx != nil && pacFac != nil {
+			rollback := func() {
+				e.mu.Lock()
+				e.cfg.PACEnabled = prevEnabled
+				rbCfg := e.cfg
+				e.mu.Unlock()
+				_ = config.Save(cfgPath, rbCfg)
+			}
 			if srv, pErr := pacFac(cfgCopy); pErr != nil {
+				rollback()
 				e.SetError(fmt.Sprintf("PAC pacer start failed: %v", pErr))
 				return ipc.Response{OK: false, Error: fmt.Sprintf("start PAC pacer: %v", pErr)}
 			} else if sErr := e.startPAC(runCtx, srv); sErr != nil {
+				rollback()
 				e.SetError(fmt.Sprintf("PAC pacer bind failed: %v", sErr))
 				return ipc.Response{OK: false, Error: fmt.Sprintf("PAC bind failed: %v", sErr)}
 			} else {
@@ -1203,6 +1289,7 @@ func (e *Engine) takeSnapshot(ctx context.Context) {
 	}
 
 	e.syncQUICGuard()
+	e.syncDoTGuard()
 
 	// Automatically probe and heal PPPoE/FTTH MTU mismatches whenever the active
 	// hardware link changes (e.g., switching from USB tether to WE fiber).

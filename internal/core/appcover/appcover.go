@@ -34,13 +34,20 @@ var categoryTable = map[string]Category{
 	"braveupdate.exe":      CatSystemBG,
 
 	// Web browsers
-	"chrome.exe":  CatBrowser,
-	"msedge.exe":  CatBrowser,
-	"firefox.exe": CatBrowser,
-	"brave.exe":   CatBrowser,
-	"opera.exe":   CatBrowser,
-	"vivaldi.exe": CatBrowser,
-	"arc.exe":     CatBrowser,
+	"chrome.exe":    CatBrowser,
+	"msedge.exe":    CatBrowser,
+	"firefox.exe":   CatBrowser,
+	"brave.exe":     CatBrowser,
+	"opera.exe":     CatBrowser,
+	"vivaldi.exe":   CatBrowser,
+	"arc.exe":       CatBrowser,
+	"librewolf.exe": CatBrowser,
+	"waterfox.exe":  CatBrowser,
+	"floorp.exe":    CatBrowser,
+	"zen.exe":       CatBrowser,
+	"helium.exe":    CatBrowser,
+	"thorium.exe":   CatBrowser,
+	"tor.exe":       CatBrowser,
 
 	// Cloud sync clients
 	"onedrive.exe":        CatCloudSync,

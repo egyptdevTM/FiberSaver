@@ -73,4 +73,15 @@ func TestValidateRejectsBadValues(t *testing.T) {
 	if err := infCap.Validate(); err == nil {
 		t.Fatal("expected error for +Inf cap_gb")
 	}
+
+	legacy := Default(dir)
+	legacy.DNSUpstreams = []string{"1.1.1.1:53", "9.9.9.9:53"}
+	if !legacy.UpgradeLegacyUpstreams() || legacy.DNSUpstreams[0] != "https://8.8.8.8/dns-query" {
+		t.Fatalf("expected legacy upstreams migrated, got %v", legacy.DNSUpstreams)
+	}
+	custom := Default(dir)
+	custom.DNSUpstreams = []string{"https://dns.quad9.net/dns-query"}
+	if custom.UpgradeLegacyUpstreams() {
+		t.Fatal("custom upstreams must never be overwritten")
+	}
 }

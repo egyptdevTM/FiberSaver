@@ -1,4 +1,4 @@
-//go:build windows && amd64
+//go:build windows && (amd64 || arm64)
 
 package winapi
 
@@ -122,6 +122,16 @@ func (s *WFPSession) BlockQUIC() ([]uint64, error) {
 		return nil, err
 	}
 	return s.BlockRemotePort(FiberSaverSublayerKey, "FiberSaver Block QUIC UDP/443", 17, 443)
+}
+
+// BlockDoT ensures FiberSaver's dynamic sublayer exists and blocks outbound
+// IPv4+IPv6 TCP/853 (DNS-over-TLS) while FiberSaver's local encrypted DoH proxy
+// is active so apps cannot leak to an alternate ISP-blackholed resolver.
+func (s *WFPSession) BlockDoT() ([]uint64, error) {
+	if err := s.AddSublayer(FiberSaverSublayerKey, "FiberSaver", "FiberSaver dynamic bandwidth and QUIC guard filters", 0); err != nil {
+		return nil, err
+	}
+	return s.BlockRemotePort(FiberSaverSublayerKey, "FiberSaver Block DoT TCP/853", 6, 853)
 }
 
 // BlockRemotePort adds dynamic outbound IPv4+IPv6 block filters for protocol (TCP=6, UDP=17)

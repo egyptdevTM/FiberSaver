@@ -41,6 +41,67 @@ type browserProxyTarget struct {
 var browserProxyTargets = []browserProxyTarget{
 	{name: "chrome", key: `SOFTWARE\Policies\Google\Chrome`},
 	{name: "edge", key: `SOFTWARE\Policies\Microsoft\Edge`},
+	{name: "brave", key: `SOFTWARE\Policies\BraveSoftware\Brave`},
+}
+
+// ApplyBrowserDoHOff writes DnsOverHttpsMode="off" (REG_SZ) for Chrome, Edge, and
+// Brave so built-in browser Secure DNS cannot bypass FiberSaver's encrypted 8.8.8.8
+// DoH proxy (127.0.0.1:53) or re-introduce ISP-blackholed Cloudflare IPs.
+func ApplyBrowserDoHOff(reg StringRegistry, backupPath string) (BrowserProxyBackup, error) {
+	if reg == nil {
+		return BrowserProxyBackup{}, fmt.Errorf("registry store must not be nil")
+	}
+	if strings.TrimSpace(backupPath) == "" {
+		return BrowserProxyBackup{}, fmt.Errorf("backup path must not be empty")
+	}
+	if _, err := os.Stat(backupPath); err == nil {
+		return BrowserProxyBackup{}, fmt.Errorf("backup %s already exists (revert first to preserve original DoH settings)", backupPath)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return BrowserProxyBackup{}, err
+	}
+	b := BrowserProxyBackup{Version: 1}
+	for _, t := range browserProxyTargets {
+		prev, existed, rErr := reg.ReadString("HKLM", t.key, "DnsOverHttpsMode")
+		if rErr != nil {
+			return BrowserProxyBackup{}, fmt.Errorf("read %s DnsOverHttpsMode: %w", t.name, rErr)
+		}
+		b.Entries = append(b.Entries, BrowserProxyBackupEntry{
+			Browser:       t.name,
+			Hive:          "HKLM",
+			Key:           t.key,
+			ValueName:     "DnsOverHttpsMode",
+			Existed:       existed,
+			PreviousValue: prev,
+		})
+	}
+	if err := saveBrowserBackupAtomic(backupPath, b); err != nil {
+		return BrowserProxyBackup{}, err
+	}
+	for _, t := range browserProxyTargets {
+		if err := reg.WriteString("HKLM", t.key, "DnsOverHttpsMode", "off"); err != nil {
+			return BrowserProxyBackup{}, fmt.Errorf("write %s DnsOverHttpsMode: %w", t.name, err)
+		}
+	}
+	return b, nil
+}
+
+// RevertBrowserDoHOff restores or deletes Chrome/Edge/Brave DnsOverHttpsMode.
+func RevertBrowserDoHOff(reg StringRegistry, backupPath string) (int, error) {
+	return RevertBrowserPAC(reg, backupPath)
+}
+
+// IsBrowserDoHOff reports whether all Chromium targets disable built-in DoH override.
+func IsBrowserDoHOff(reg StringRegistry) bool {
+	if reg == nil {
+		return false
+	}
+	for _, t := range browserProxyTargets {
+		val, ok, err := reg.ReadString("HKLM", t.key, "DnsOverHttpsMode")
+		if err != nil || !ok || !strings.EqualFold(strings.TrimSpace(val), "off") {
+			return false
+		}
+	}
+	return true
 }
 
 const winINetSettingsKey = `Software\Microsoft\Windows\CurrentVersion\Internet Settings`

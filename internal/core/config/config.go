@@ -44,6 +44,21 @@ func (c Config) AutoFixQUICEnabled() bool {
 	return c.AutoFixQUIC == nil || *c.AutoFixQUIC
 }
 
+// UpgradeLegacyUpstreams migrates pre-v0.9.5 unencrypted legacy defaults
+// (1.1.1.1:53 / 9.9.9.9:53) to IP-literal Google DoH without overwriting
+// any custom upstream list configured by the user.
+func (c *Config) UpgradeLegacyUpstreams() bool {
+	isLegacy := len(c.DNSUpstreams) == 0 ||
+		(len(c.DNSUpstreams) == 2 &&
+			strings.TrimSpace(c.DNSUpstreams[0]) == "1.1.1.1:53" &&
+			strings.TrimSpace(c.DNSUpstreams[1]) == "9.9.9.9:53")
+	if !isLegacy {
+		return false
+	}
+	c.DNSUpstreams = Default(c.DataDir).DNSUpstreams
+	return true
+}
+
 // Default returns a valid baseline configuration rooted at dataDir.
 // AutoApplyDefaults stays false so registry policies change only after explicit opt-in.
 func Default(dataDir string) Config {

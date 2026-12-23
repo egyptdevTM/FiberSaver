@@ -128,6 +128,36 @@ func Catalog() []Spec {
 			Optional:  true,
 			Caveat:    "Value 0 disables QUIC/HTTP3 UDP/443 to prevent ERR_QUIC_PROTOCOL_ERROR on PPPoE/CGNAT fiber.",
 		},
+		{
+			ID:        "brave_network_prediction",
+			Label:     "Brave Preload",
+			Hive:      "HKLM",
+			Key:       `SOFTWARE\Policies\BraveSoftware\Brave`,
+			ValueName: "NetworkPredictionOptions",
+			SaveValue: 2,
+			Optional:  true,
+			Caveat:    "Value 2 disables speculative preconnect and prerendering in Brave.",
+		},
+		{
+			ID:        "brave_quic_allowed",
+			Label:     "Brave QUIC",
+			Hive:      "HKLM",
+			Key:       `SOFTWARE\Policies\BraveSoftware\Brave`,
+			ValueName: "QuicAllowed",
+			SaveValue: 0,
+			Optional:  true,
+			Caveat:    "Value 0 disables QUIC/HTTP3 UDP/443 in Brave.",
+		},
+		{
+			ID:        "firefox_doh_disabled",
+			Label:     "Firefox DoH Off",
+			Hive:      "HKLM",
+			Key:       `SOFTWARE\Policies\Mozilla\Firefox\DNSOverHTTPS`,
+			ValueName: "Enabled",
+			SaveValue: 0,
+			Optional:  true,
+			Caveat:    "Value 0 disables Firefox built-in DoH override so DNS uses FiberSaver's encrypted upstream.",
+		},
 	}
 }
 
@@ -155,7 +185,7 @@ func ValidateValue(id string, value uint32) error {
 			return fmt.Errorf("DODownloadMode must be 0 or 1, got %d", value)
 		}
 	}
-	if spec.ID == "chrome_quic_allowed" || spec.ID == "edge_quic_allowed" {
+	if spec.ID == "chrome_quic_allowed" || spec.ID == "edge_quic_allowed" || spec.ID == "brave_quic_allowed" || spec.ID == "firefox_doh_disabled" {
 		if value != 0 && value != 1 {
 			return fmt.Errorf("%s must be 0 or 1, got %d", spec.ID, value)
 		}

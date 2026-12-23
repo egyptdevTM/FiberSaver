@@ -76,6 +76,16 @@ func runRecover(dataDir string, dryRun, revertPolicies bool) int {
 				fmt.Printf("mtu: restored %d adapter(s)\n", n)
 			}
 		}
+		dohBackupPath := filepath.Join(dataDir, "backups", "browser-doh-backup.json")
+		if _, statErr := os.Stat(dohBackupPath); statErr == nil && !dryRun {
+			reg := winapi.NewWindowsRegistry()
+			if n, dErr := winapi.RevertBrowserDoHOff(reg, dohBackupPath); dErr != nil {
+				fmt.Fprintf(os.Stderr, "error: revert browser DoH: %v\n", dErr)
+				failed = true
+			} else {
+				fmt.Printf("browser DoH: reverted %d entries\n", n)
+			}
+		}
 	}
 
 	if failed {

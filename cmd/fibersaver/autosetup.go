@@ -77,6 +77,11 @@ func runSetup(args []string) int {
 			"onedrive_metered_pause",
 			"chrome_network_prediction",
 			"edge_network_prediction",
+			"brave_network_prediction",
+			"chrome_quic_allowed",
+			"edge_quic_allowed",
+			"brave_quic_allowed",
+			"firefox_doh_disabled",
 			"do_max_bg_kbps",
 			"do_max_fg_kbps",
 		}
@@ -93,6 +98,11 @@ func runSetup(args []string) int {
 			"onedrive_metered_pause",
 			"chrome_network_prediction",
 			"edge_network_prediction",
+			"brave_network_prediction",
+			"chrome_quic_allowed",
+			"edge_quic_allowed",
+			"brave_quic_allowed",
+			"firefox_doh_disabled",
 			"do_max_bg_kbps",
 			"do_max_fg_kbps",
 			"windows_telemetry",
@@ -207,6 +217,14 @@ func runSetup(args []string) int {
 					fmt.Printf("desktop apps: WinINet refresh warning: %v\n", nErr)
 				}
 				fmt.Printf("desktop apps: wired WinINet AutoConfigURL (backup: %s)\n", wBackup)
+			}
+			dBackup := filepath.Join(cfg.DataDir, "backups", "browser-doh-backup.json")
+			if winapi.IsBrowserDoHOff(wr) {
+				fmt.Println("browsers: Chrome/Edge/Brave DoH override already disabled")
+			} else if _, dErr := winapi.ApplyBrowserDoHOff(wr, dBackup); dErr != nil {
+				fmt.Printf("browsers: warning disabling DoH override: %v\n", dErr)
+			} else {
+				fmt.Printf("browsers: disabled built-in DoH override (backup: %s)\n", dBackup)
 			}
 		}
 	}

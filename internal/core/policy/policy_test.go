@@ -42,6 +42,9 @@ func TestCatalogContainsCoreDefaults(t *testing.T) {
 		"do_max_fg_kbps",
 		"chrome_quic_allowed",
 		"edge_quic_allowed",
+		"brave_network_prediction",
+		"brave_quic_allowed",
+		"firefox_doh_disabled",
 	}
 	for _, id := range required {
 		if _, ok := Find(id); !ok {

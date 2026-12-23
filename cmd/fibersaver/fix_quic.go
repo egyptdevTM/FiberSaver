@@ -15,7 +15,7 @@ import (
 	"github.com/egyptdevTM/FiberSaver/internal/winapi"
 )
 
-var quicPolicyIDs = []string{"chrome_quic_allowed", "edge_quic_allowed"}
+var quicPolicyIDs = []string{"chrome_quic_allowed", "edge_quic_allowed", "brave_quic_allowed", "firefox_doh_disabled"}
 
 func runFix(args []string) int {
 	if len(args) == 0 || args[0] != "quic" {
@@ -156,9 +156,8 @@ func runFixQUICApply(args []string) int {
 		return 1
 	}
 	if !*dryRun {
-		fmt.Printf("ok: disabled QUIC/HTTP3 for Chrome & Edge (restart open browsers; backup preserved at %s)\n", backupPath)
+		fmt.Printf("ok: disabled QUIC/HTTP3 (Chrome/Edge/Brave) and Firefox DoH override (backup preserved at %s)\n", backupPath)
 	}
-	fmt.Println("note: Firefox users can set network.http.http3.enable = false in about:config.")
 
 	if !*applyMTU {
 		fmt.Println("hint: pass -apply-mtu to also probe and fix PPPoE/fiber MTU mismatch (e.g. 1492).")
@@ -284,8 +283,10 @@ func revertQUICPoliciesOnly(backupPath string, dryRun bool) error {
 		return err
 	}
 	target := map[string]bool{
-		"chrome_quic_allowed": true,
-		"edge_quic_allowed":   true,
+		"chrome_quic_allowed":  true,
+		"edge_quic_allowed":    true,
+		"brave_quic_allowed":   true,
+		"firefox_doh_disabled": true,
 	}
 	var keep, revert []policy.BackupEntry
 	for _, e := range b.Entries {

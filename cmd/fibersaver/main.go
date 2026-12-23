@@ -1262,6 +1262,14 @@ func runPAC(args []string) int {
 			}
 			fmt.Printf("ok: applied system-wide WinINet AutoConfigURL (backup at %s)\n", wBackup)
 		}
+		dBackup := filepath.Join(*dataDir, "backups", "browser-doh-backup.json")
+		if winapi.IsBrowserDoHOff(reg) {
+			fmt.Println("ok: Chrome/Edge/Brave built-in DoH override already disabled")
+		} else if _, err := winapi.ApplyBrowserDoHOff(reg, dBackup); err != nil {
+			fmt.Fprintf(os.Stderr, "warning: browser DoH override: %v\n", err)
+		} else {
+			fmt.Printf("ok: disabled Chrome/Edge/Brave built-in DoH override (backup at %s)\n", dBackup)
+		}
 		return 0
 
 	case "revert-browsers":
@@ -1301,6 +1309,15 @@ func runPAC(args []string) int {
 					fmt.Fprintf(os.Stderr, "warning: WinINet refresh: %v\n", nErr)
 				}
 				fmt.Printf("ok: reverted %d WinINet AutoConfigURL entry\n", wn)
+			}
+		}
+		dBackup := filepath.Join(*dataDir, "backups", "browser-doh-backup.json")
+		if _, sErr := os.Stat(dBackup); sErr == nil {
+			if dn, dErr := winapi.RevertBrowserDoHOff(reg, dBackup); dErr != nil {
+				fmt.Fprintf(os.Stderr, "warning: revert browser DoH: %v\n", dErr)
+				failed = true
+			} else {
+				fmt.Printf("ok: reverted %d browser DoH entries\n", dn)
 			}
 		}
 		if failed {
