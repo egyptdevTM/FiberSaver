@@ -1,6 +1,7 @@
 package policy
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -227,17 +228,18 @@ func (e *Engine) Revert(backupPath string, dryRun bool) ([]Change, error) {
 	if dryRun {
 		return changes, nil
 	}
+	var errs []error
 	for _, ch := range changes {
 		switch ch.Action {
 		case "set":
 			if err := e.reg.WriteDWORD(ch.Hive, ch.Key, ch.ValueName, ch.After); err != nil {
-				return changes, fmt.Errorf("restore %s: %w", ch.PolicyID, err)
+				errs = append(errs, fmt.Errorf("restore %s: %w", ch.PolicyID, err))
 			}
 		case "delete":
 			if err := e.reg.DeleteValue(ch.Hive, ch.Key, ch.ValueName); err != nil {
-				return changes, fmt.Errorf("delete %s: %w", ch.PolicyID, err)
+				errs = append(errs, fmt.Errorf("delete %s: %w", ch.PolicyID, err))
 			}
 		}
 	}
-	return changes, nil
+	return changes, errors.Join(errs...)
 }

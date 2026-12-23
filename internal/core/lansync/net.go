@@ -51,7 +51,11 @@ func ServeUDP(ctx context.Context, port int, token string, agg *Aggregator) erro
 			continue
 		}
 		na, ok := netip.AddrFromSlice(udpAddr.IP)
-		if !ok || !IsLocalPeer(na) {
+		if !ok {
+			continue
+		}
+		na = na.Unmap()
+		if !IsLocalPeer(na) {
 			continue
 		}
 		pkt, err := DecodeAndVerify(buf[:n], na, token, time.Now().UTC())

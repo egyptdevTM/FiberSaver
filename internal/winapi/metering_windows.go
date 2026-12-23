@@ -64,7 +64,12 @@ func (s *WindowsServiceControl) Restart(ctx context.Context, serviceName string)
 
 func isSCStateStopped(output string) bool {
 	for _, line := range strings.Split(output, "\n") {
-		if strings.Contains(line, ": 1 ") || strings.HasSuffix(strings.TrimSpace(line), ": 1") {
+		upper := strings.ToUpper(strings.TrimSpace(line))
+		// Ignore TYPE (e.g., "TYPE : 1 KERNEL_DRIVER") and exit-code lines that may contain ": 1".
+		if upper == "" || strings.Contains(upper, "TYPE") || strings.Contains(upper, "EXIT_CODE") || strings.Contains(upper, "(0X") {
+			continue
+		}
+		if strings.Contains(upper, ": 1 ") || strings.HasSuffix(upper, ": 1") {
 			return true
 		}
 	}

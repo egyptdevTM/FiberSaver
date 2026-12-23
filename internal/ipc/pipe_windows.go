@@ -147,8 +147,17 @@ func (s *Server) Serve(ctx context.Context, ready chan<- struct{}) error {
 	}
 }
 
+var ipcBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, MaxMessageBytes)
+		return &b
+	},
+}
+
 func (s *Server) serveConn(h windows.Handle) {
-	buf := make([]byte, MaxMessageBytes)
+	bp := ipcBufPool.Get().(*[]byte)
+	buf := *bp
+	defer ipcBufPool.Put(bp)
 	var n uint32
 	if err := windows.ReadFile(h, buf, &n, nil); err != nil || n == 0 {
 		return
@@ -266,7 +275,9 @@ func Call(ctx context.Context, pipeName string, req Request) (Response, error) {
 	if err := windows.WriteFile(h, data, &written, nil); err != nil {
 		return Response{}, fmt.Errorf("write pipe: %w", err)
 	}
-	buf := make([]byte, MaxMessageBytes)
+	bp := ipcBufPool.Get().(*[]byte)
+	buf := *bp
+	defer ipcBufPool.Put(bp)
 	var read uint32
 	if err := windows.ReadFile(h, buf, &read, nil); err != nil {
 		return Response{}, fmt.Errorf("read pipe: %w", err)

@@ -48,18 +48,21 @@ type Snapshot struct {
 // Tracker aggregates real-time exact counters and conservative estimated savings
 // across service snapshots and restarts without inventing unmeasured byte totals.
 type Tracker struct {
-	mu                sync.Mutex
-	cycleStart        string
-	lanExcludedBytes  uint64
-	dnsBlockedBase    uint64
-	dnsBlockedLive    uint64
-	videoPacedBase    uint64
-	videoPacedLive    uint64
-	videoSavedBase    uint64
-	videoSavedLive    uint64
-	activeVideo       int64
-	videoLiveMbps     float64
-	videoCapMbps      float64
+	mu               sync.Mutex
+	cycleStart       string
+	lanExcludedBytes uint64
+	dnsBlockedBase   uint64
+	dnsBlockedOffset uint64
+	dnsBlockedLive   uint64
+	videoPacedBase   uint64
+	videoPacedOffset uint64
+	videoPacedLive   uint64
+	videoSavedBase   uint64
+	videoSavedOffset uint64
+	videoSavedLive   uint64
+	activeVideo      int64
+	videoLiveMbps    float64
+	videoCapMbps     float64
 }
 
 func NewTracker(cycleStart string) *Tracker {
@@ -76,6 +79,16 @@ func (t *Tracker) LoadJSON(raw string, currentCycleStart string) error {
 	defer t.mu.Unlock()
 	if s.CycleStart != currentCycleStart {
 		t.cycleStart = currentCycleStart
+		t.lanExcludedBytes = 0
+		t.dnsBlockedBase = 0
+		t.dnsBlockedOffset += t.dnsBlockedLive
+		t.dnsBlockedLive = 0
+		t.videoPacedBase = 0
+		t.videoPacedOffset += t.videoPacedLive
+		t.videoPacedLive = 0
+		t.videoSavedBase = 0
+		t.videoSavedOffset += t.videoSavedLive
+		t.videoSavedLive = 0
 		return nil
 	}
 	t.cycleStart = s.CycleStart
@@ -104,7 +117,8 @@ func (t *Tracker) SaveJSON() (string, error) {
 	return string(b), nil
 }
 
-// RollCycle resets counters cleanly when the billing cycle advances.
+// RollCycle resets counters cleanly when the billing cycle advances while
+// keeping offsets so monotonic process-lifetime stats never bleed into the new cycle.
 func (t *Tracker) RollCycle(currentCycleStart string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -114,10 +128,13 @@ func (t *Tracker) RollCycle(currentCycleStart string) {
 	t.cycleStart = currentCycleStart
 	t.lanExcludedBytes = 0
 	t.dnsBlockedBase = 0
+	t.dnsBlockedOffset += t.dnsBlockedLive
 	t.dnsBlockedLive = 0
 	t.videoPacedBase = 0
+	t.videoPacedOffset += t.videoPacedLive
 	t.videoPacedLive = 0
 	t.videoSavedBase = 0
+	t.videoSavedOffset += t.videoSavedLive
 	t.videoSavedLive = 0
 }
 
@@ -134,15 +151,28 @@ func (t *Tracker) AddLANExcluded(rxBytes, txBytes uint64) {
 // UpdateDNS sets the current process's monotonic blocked DNS query count.
 func (t *Tracker) UpdateDNS(blocked uint64) {
 	t.mu.Lock()
-	t.dnsBlockedLive = blocked
+	if blocked < t.dnsBlockedOffset {
+		// Proxy restarted and reset its monotonic counter; preserve cycle total in base.
+		t.dnsBlockedBase += t.dnsBlockedLive
+		t.dnsBlockedOffset = 0
+	}
+	t.dnsBlockedLive = blocked - t.dnsBlockedOffset
 	t.mu.Unlock()
 }
 
 // UpdateVideo sets the current process's monotonic Tier 1.5 video pacing counters.
 func (t *Tracker) UpdateVideo(pacedBytes, savedEstBytes uint64, activeTunnels int64, liveMbps, capMbps float64) {
 	t.mu.Lock()
-	t.videoPacedLive = pacedBytes
-	t.videoSavedLive = savedEstBytes
+	if pacedBytes < t.videoPacedOffset {
+		t.videoPacedBase += t.videoPacedLive
+		t.videoPacedOffset = 0
+	}
+	if savedEstBytes < t.videoSavedOffset {
+		t.videoSavedBase += t.videoSavedLive
+		t.videoSavedOffset = 0
+	}
+	t.videoPacedLive = pacedBytes - t.videoPacedOffset
+	t.videoSavedLive = savedEstBytes - t.videoSavedOffset
 	t.activeVideo = activeTunnels
 	t.videoLiveMbps = liveMbps
 	t.videoCapMbps = capMbps

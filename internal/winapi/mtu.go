@@ -61,8 +61,8 @@ func ValidateProbeHost(host string) (string, error) {
 		}
 		return addr.String(), nil
 	}
-	if len(h) > 253 {
-		return "", fmt.Errorf("probe host too long")
+	if len(h) > 253 || strings.HasPrefix(h, "-") || strings.Contains(h, "..") {
+		return "", fmt.Errorf("invalid probe host %q", host)
 	}
 	for _, r := range h {
 		ok := (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '.' || r == '-'

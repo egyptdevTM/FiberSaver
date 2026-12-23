@@ -306,14 +306,20 @@ func (e *KernelNetworkETW) Start(ctx context.Context, onEvent func(accounting.Pa
 	}
 	defer func() { _, _, _ = procCloseTrace.Call(traceHandle) }()
 
+	var wg sync.WaitGroup
 	done := make(chan struct{})
-	defer close(done)
+	wg.Add(1)
 	go func() {
+		defer wg.Done()
 		select {
 		case <-ctx.Done():
 			stopSession()
 		case <-done:
 		}
+	}()
+	defer func() {
+		close(done)
+		wg.Wait()
 	}()
 
 	runtime.LockOSThread()

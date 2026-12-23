@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"os"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -148,9 +149,28 @@ func (p *Proxy) Stats() Stats {
 // SetExtraBlocked updates runtime-only blocked domains (e.g. Study Mode) live without restart.
 func (p *Proxy) SetExtraBlocked(domains []string) {
 	p.filter.SetExtraBlocked(domains)
+	p.ClearResponseCache()
+}
+
+// ClearResponseCache drops cached DNS answers (used after live blocklist updates).
+func (p *Proxy) ClearResponseCache() {
 	if p.respCache != nil {
 		p.respCache.clear()
 	}
+}
+
+// ReloadBlocklist atomically swaps in rules from path and clears cached answers.
+func (p *Proxy) ReloadBlocklist(path string) error {
+	fh, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = fh.Close() }()
+	if _, _, err := p.filter.LoadAdblock(fh); err != nil {
+		return err
+	}
+	p.ClearResponseCache()
+	return nil
 }
 
 // Serve binds ListenAddr, signals the bound address via ready (if non-nil),
@@ -178,6 +198,10 @@ func (p *Proxy) Serve(ctx context.Context, ready chan<- string) error {
 			if ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
 				return nil
 			}
+			p.errCount.Add(1)
+			continue
+		}
+		if p.cfg.AllowLANOnly && !isLocalClientAddr(addr) {
 			p.errCount.Add(1)
 			continue
 		}
@@ -321,7 +345,9 @@ func (p *Proxy) ProcessQuery(ctx context.Context, req []byte) []byte {
 		}
 		p.forwarded.Add(1)
 		resp := p.forwardFailOpen(ctx, req, qEnd, domain, p.cfg.Upstreams)
-		if p.respCache != nil && len(resp) >= dnsHeaderLen && resp[3]&0x0F == 0 {
+		// Never cache truncated (TC=1), non-response (QR=0), or error replies.
+		if p.respCache != nil && len(resp) >= dnsHeaderLen &&
+			(resp[2]&0x80) != 0 && (resp[2]&0x02) == 0 && (resp[3]&0x0F) == 0 {
 			p.respCache.put(domain, qtype, resp, parseMinAnswerTTL(resp), now)
 		}
 		return resp
@@ -506,8 +532,8 @@ func readName(pkt []byte, offset int) (string, int, error) {
 				return "", 0, fmt.Errorf("truncated dns compression pointer")
 			}
 			ptr := ((length & 0x3F) << 8) | int(pkt[cur+1])
-			// Reject self/forward compression pointers (RFC 1035 pointers refer backwards).
-			if ptr >= cur || ptr >= len(pkt) {
+			// Reject header/self/forward compression pointers (RFC 1035 pointers refer backwards past header).
+			if ptr < dnsHeaderLen || ptr >= cur || ptr >= len(pkt) {
 				return "", 0, fmt.Errorf("dns compression pointer out of bounds")
 			}
 			if !jumped {

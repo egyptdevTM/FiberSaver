@@ -3,6 +3,7 @@ package updater
 import (
 	"context"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -126,7 +127,7 @@ func VerifySHA256(r io.Reader, expectedHex string) error {
 		return fmt.Errorf("hash download: %w", err)
 	}
 	got := hex.EncodeToString(h.Sum(nil))
-	if got != want {
+	if subtle.ConstantTimeCompare([]byte(got), []byte(want)) != 1 {
 		return fmt.Errorf("SHA-256 mismatch: got %s, want %s", got, want)
 	}
 	return nil
@@ -162,9 +163,18 @@ func IsNewerVersion(current, candidate string) (bool, error) {
 		}
 	}
 	// Release beats pre-release of the same core version (e.g., 0.5.0 > 0.5.0-dev).
-	curPre := strings.Contains(current, "-")
-	candPre := strings.Contains(candidate, "-")
+	// Ignore hyphens that appear only inside +build metadata.
+	curPre := hasPreRelease(current)
+	candPre := hasPreRelease(candidate)
 	return curPre && !candPre, nil
+}
+
+func hasPreRelease(v string) bool {
+	s := strings.TrimSpace(v)
+	if i := strings.IndexByte(s, '+'); i >= 0 {
+		s = s[:i]
+	}
+	return strings.ContainsRune(s, '-')
 }
 
 func parseCoreSemver(v string) ([3]int, error) {

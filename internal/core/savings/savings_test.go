@@ -46,11 +46,19 @@ func TestTrackerPersistenceAndRollover(t *testing.T) {
 		t.Fatalf("unexpected reloaded snapshot: %+v", snap2)
 	}
 
-	// Advance billing cycle: totals must reset cleanly.
+	// Advance billing cycle: totals must reset cleanly and ignore pre-rollover monotonic counts.
 	tr2.RollCycle("2027-01-01")
 	snap3 := tr2.Snapshot()
 	if snap3.DNSBlockedCount != 0 || snap3.VideoSavedEstBytes != 0 || snap3.LANExcludedBytes != 0 {
 		t.Fatalf("expected zero totals after cycle rollover, got %+v", snap3)
+	}
+	tr2.UpdateDNS(5)
+	if got := tr2.Snapshot().DNSBlockedCount; got != 0 {
+		t.Fatalf("pre-rollover DNS count bled into new cycle: got %d, want 0", got)
+	}
+	tr2.UpdateDNS(8)
+	if got := tr2.Snapshot().DNSBlockedCount; got != 3 {
+		t.Fatalf("expected only post-rollover DNS delta 3, got %d", got)
 	}
 }
 

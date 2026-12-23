@@ -36,6 +36,9 @@ func TestBrowserPACApplyRevertAndValidation(t *testing.T) {
 	if _, err := BuildProxySettingsJSON("http://127.0.0.1:18881/other"); err == nil {
 		t.Fatal("unexpected PAC path must be rejected")
 	}
+	if _, err := BuildProxySettingsJSON("http://127.0.0.1:0/proxy.pac"); err == nil {
+		t.Fatal("port 0 PAC URL must be rejected")
+	}
 
 	reg := newFakeStringReg()
 	chromeKey := `HKLM\SOFTWARE\Policies\Google\Chrome\ProxySettings`

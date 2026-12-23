@@ -2,13 +2,17 @@ package tier2
 
 import (
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/hex"
 	"fmt"
+	"math"
 	"os"
 	"strings"
 
 	"github.com/egyptdevTM/FiberSaver/internal/core/bucket"
 )
+
+const maxWinDivertDLLBytes = 16 << 20 // WinDivert.dll is ~40 KB; refuse oversized files.
 
 // GateInput captures every invariant required before opt-in WinDivert 2.2.2 may load.
 type GateInput struct {
@@ -46,13 +50,20 @@ func Evaluate(in GateInput) Decision {
 	if len(exp) != 64 || strings.TrimSpace(in.DLLPath) == "" {
 		return Decision{Allowed: false, Reason: "Missing pinned WinDivert SHA-256 or DLL path."}
 	}
+	fi, err := os.Stat(in.DLLPath)
+	if err != nil {
+		return Decision{Allowed: false, Reason: fmt.Sprintf("Cannot stat WinDivert DLL: %v", err)}
+	}
+	if !fi.Mode().IsRegular() || fi.Size() <= 0 || fi.Size() > maxWinDivertDLLBytes {
+		return Decision{Allowed: false, Reason: "WinDivert DLL must be a regular file under 16 MB."}
+	}
 	raw, err := os.ReadFile(in.DLLPath)
 	if err != nil {
 		return Decision{Allowed: false, Reason: fmt.Sprintf("Cannot read WinDivert DLL: %v", err)}
 	}
 	sum := sha256.Sum256(raw)
 	actual := hex.EncodeToString(sum[:])
-	if actual != exp {
+	if subtle.ConstantTimeCompare([]byte(actual), []byte(exp)) != 1 {
 		return Decision{Allowed: false, Reason: "WinDivert SHA-256 mismatch; refusing to load."}
 	}
 	mtu := in.MTU
@@ -60,8 +71,11 @@ func Evaluate(in GateInput) Decision {
 		mtu = 1500
 	}
 	rate := in.RateMbps
-	if rate <= 0 {
+	if math.IsNaN(rate) || math.IsInf(rate, 0) || rate <= 0 {
 		rate = 2.0
+	}
+	if rate > 10000 {
+		rate = 10000
 	}
 	qBytes, err := bucket.QueueBytes(int64(rate*1_000_000), mtu)
 	if err != nil {

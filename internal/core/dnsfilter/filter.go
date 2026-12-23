@@ -177,7 +177,8 @@ func (f *Filter) LoadAdblock(r io.Reader) (blockedCount, allowCount int, err err
 			}
 			continue
 		}
-		if strings.HasPrefix(line, "0.0.0.0 ") || strings.HasPrefix(line, "127.0.0.1 ") {
+		if strings.HasPrefix(line, "0.0.0.0 ") || strings.HasPrefix(line, "0.0.0.0\t") ||
+			strings.HasPrefix(line, "127.0.0.1 ") || strings.HasPrefix(line, "127.0.0.1\t") {
 			fields := strings.Fields(line)
 			if len(fields) >= 2 {
 				if dom := normalizeDomain(fields[1]); dom != "" && dom != "localhost" {
@@ -255,8 +256,7 @@ func extractAdblockDomain(s string) string {
 
 func normalizeDomain(s string) string {
 	s = strings.ToLower(strings.TrimSpace(s))
-	s = strings.TrimSuffix(s, ".")
-	s = strings.TrimPrefix(s, ".")
+	s = strings.Trim(s, ".")
 	if s == "" || !strings.Contains(s, ".") {
 		return ""
 	}
@@ -279,6 +279,8 @@ func NewDomainCache() *DomainCache {
 	return &DomainCache{entries: make(map[netip.Addr]cacheEntry)}
 }
 
+const maxDomainCacheEntries = 4096
+
 func (c *DomainCache) Put(ip netip.Addr, domain string, ttl time.Duration, now time.Time) {
 	if !ip.IsValid() || ttl <= 0 {
 		return
@@ -288,6 +290,19 @@ func (c *DomainCache) Put(ip netip.Addr, domain string, ttl time.Duration, now t
 		return
 	}
 	c.mu.Lock()
+	if len(c.entries) >= maxDomainCacheEntries {
+		for k, e := range c.entries {
+			if !now.Before(e.expiresAt) {
+				delete(c.entries, k)
+			}
+		}
+		if len(c.entries) >= maxDomainCacheEntries {
+			for k := range c.entries {
+				delete(c.entries, k)
+				break
+			}
+		}
+	}
 	c.entries[ip.Unmap()] = cacheEntry{domain: dom, expiresAt: now.Add(ttl)}
 	c.mu.Unlock()
 }

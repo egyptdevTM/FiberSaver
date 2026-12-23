@@ -32,3 +32,6 @@ fibersaver_blueprint_explorer.html
 
 # Local secrets (never commit)
 .env.local
+
+# Private local agentic workflows (never commit)
+.agents/

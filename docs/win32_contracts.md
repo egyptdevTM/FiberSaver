@@ -157,5 +157,12 @@ Source: Microsoft Learn (`FWPM_FILTER0`, `FWPM_FILTER_CONDITION0`, `FWPM_ACTION0
 - `FWPM_FILTER0`: **200 bytes** on `amd64` (`LayerKey` @ 64, `SubLayerKey` @ 80, `Weight` @ 96, `NumFilterConditions` @ 112, `FilterCondition` @ 120, `Action` @ 128, union `Context` [16B, align 8] @ 152, `FilterID` @ 176, `EffectiveWeight` @ 184).
 - Layer/condition GUIDs: `FWPM_LAYER_ALE_AUTH_CONNECT_V4` (`{c38d57d1-05a7-4c33-904f-7fbceee60e82}`), `FWPM_LAYER_ALE_AUTH_CONNECT_V6` (`{4a72393b-319f-44bc-84c3-ba54dcb3b6b4}`), `FWPM_CONDITION_ALE_APP_ID` (`{d78e1e87-8644-4ea5-9437-d809ecefc971}`).
 
+## Verified Extended TCP/UDP Owner Tables (`iphlpapi.dll`, Windows 11)
+Verified live via `GetExtendedTcpTable(TCP_TABLE_OWNER_MODULE_ALL=8)` and `GetExtendedUdpTable(UDP_TABLE_OWNER_PID=1)`.
+- `MIB_TCPTABLE_OWNER_MODULE`: `dwNumEntries` @ `0`, 4-byte padding, `table[0]` @ **`8`** (8-byte alignment for `LARGE_INTEGER CreateTimestamp`), row size `160`, `dwState` @ `+0` (`2` = `LISTEN`), `dwLocalPort` @ `+8` (BE `uint16`), `dwOwningPid` @ `+20`.
+- `MIB_TCP6TABLE_OWNER_MODULE`: `dwNumEntries` @ `0`, 4-byte padding, `table[0]` @ **`8`**, row size `192`, `dwLocalPort` @ `+20` (BE `uint16`), `dwState` @ `+48` (`2` = `LISTEN`), `dwOwningPid` @ `+52`.
+- `MIB_UDPTABLE_OWNER_PID`: `dwNumEntries` @ `0`, `table[0]` @ `4`, row size `12`, `dwLocalPort` @ `+4` (BE `uint16`), `dwOwningPid` @ `+8`.
+- `MIB_UDP6TABLE_OWNER_PID`: `dwNumEntries` @ `0`, `table[0]` @ `4`, row size `28`, `dwLocalPort` @ `+20` (BE `uint16`), `dwOwningPid` @ `+24`.
+
 ## Pending Tier 2 Contract (v1.0)
 - WinDivert 2.2.2 (`windivert.h`): add exact `WINDIVERT_ADDRESS` bitfield layout and SHA-256 verification constants before implementing Tier 2 opt-in loading.

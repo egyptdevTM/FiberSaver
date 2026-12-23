@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"math"
 	"net"
 	"os"
 	"path/filepath"
@@ -51,10 +52,18 @@ func runSetup(args []string) int {
 		return 1
 	}
 
-	if *capGB > 0 {
+	if *capGB != 0 {
+		if math.IsNaN(*capGB) || math.IsInf(*capGB, 0) || *capGB < 0.1 || *capGB > 100000 {
+			fmt.Fprintln(os.Stderr, "error: -cap-gb must be between 0.1 and 100000")
+			return 2
+		}
 		cfg.CapGB = *capGB
 	}
-	if *renewalDay >= 1 && *renewalDay <= 31 {
+	if *renewalDay != 0 {
+		if *renewalDay < 1 || *renewalDay > 31 {
+			fmt.Fprintln(os.Stderr, "error: -renewal-day must be between 1 and 31")
+			return 2
+		}
 		cfg.RenewalDay = *renewalDay
 	}
 

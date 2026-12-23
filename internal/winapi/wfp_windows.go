@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"unsafe"
 
@@ -183,6 +184,7 @@ const (
 // WFPSession manages a dynamic user-mode Base Filtering Engine session.
 // Any filters added inside a dynamic session vanish automatically on Close or crash.
 type WFPSession struct {
+	mu     sync.Mutex
 	handle uintptr
 }
 
@@ -221,7 +223,7 @@ func OpenDynamicWFPSession(name, description string) (*WFPSession, error) {
 // BlockAppOutbound adds dynamic outbound ALE block filters for exePath across
 // both IPv4 and IPv6 and returns the assigned BFE filter IDs.
 func (s *WFPSession) BlockAppOutbound(name, exePath string) ([]uint64, error) {
-	if s == nil || s.handle == 0 {
+	if s == nil {
 		return nil, fmt.Errorf("WFP session is not open")
 	}
 	if strings.TrimSpace(name) == "" {
@@ -255,6 +257,12 @@ func (s *WFPSession) BlockAppOutbound(name, exePath string) ([]uint64, error) {
 		},
 	}
 
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.handle == 0 {
+		return nil, fmt.Errorf("WFP session is not open")
+	}
+
 	var ids []uint64
 	for _, layer := range []windows.GUID{layerALEAuthConnectV4, layerALEAuthConnectV6} {
 		filter := FwpmFilter0{
@@ -274,7 +282,7 @@ func (s *WFPSession) BlockAppOutbound(name, exePath string) ([]uint64, error) {
 		)
 		if r1 != 0 {
 			for _, prev := range ids {
-				_ = s.DeleteFilter(prev)
+				_ = s.deleteFilterLocked(prev)
 			}
 			return nil, fmt.Errorf("FwpmFilterAdd0 failed: %w", syscall.Errno(r1))
 		}
@@ -283,8 +291,8 @@ func (s *WFPSession) BlockAppOutbound(name, exePath string) ([]uint64, error) {
 	return ids, nil
 }
 
-func (s *WFPSession) DeleteFilter(filterID uint64) error {
-	if s == nil || s.handle == 0 {
+func (s *WFPSession) deleteFilterLocked(filterID uint64) error {
+	if s.handle == 0 {
 		return fmt.Errorf("WFP session is not open")
 	}
 	r1, _, _ := procFwpmFilterDeleteById0.Call(s.handle, uintptr(filterID))
@@ -294,15 +302,31 @@ func (s *WFPSession) DeleteFilter(filterID uint64) error {
 	return nil
 }
 
+func (s *WFPSession) DeleteFilter(filterID uint64) error {
+	if s == nil {
+		return fmt.Errorf("WFP session is not open")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.deleteFilterLocked(filterID)
+}
+
 func (s *WFPSession) Handle() uintptr {
 	if s == nil {
 		return 0
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	return s.handle
 }
 
 func (s *WFPSession) Close() error {
-	if s == nil || s.handle == 0 {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.handle == 0 {
 		return nil
 	}
 	r1, _, _ := procFwpmEngineClose.Call(s.handle)

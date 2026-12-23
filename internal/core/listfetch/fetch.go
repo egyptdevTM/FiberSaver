@@ -98,8 +98,8 @@ func (f *Fetcher) Fetch(ctx context.Context, rawURL, destPath string) (Result, e
 	if err != nil {
 		return Result{}, fmt.Errorf("build request: %w", err)
 	}
-	req.Header.Set("User-Agent", "FiberSaver/0.1 (Windows; +https://github.com)")
-	if hasPrev {
+	req.Header.Set("User-Agent", "FiberSaver/0.14.0 (Windows; +https://github.com/egyptdevTM/FiberSaver)")
+	if hasPrev && prevMeta.URL == parsed.String() {
 		if prevMeta.ETag != "" {
 			req.Header.Set("If-None-Match", prevMeta.ETag)
 		}

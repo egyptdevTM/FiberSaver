@@ -23,6 +23,16 @@ const (
 	tcpTableOwnerModuleAll uint32 = 8
 	tcpipOwnerModuleBasic  uint32 = 0
 	errInsufficientBuffer         = 122
+
+	// Both MIB_TCPTABLE_OWNER_MODULE and MIB_TCP6TABLE_OWNER_MODULE align
+	// table[0] to byte offset 8 because each row embeds an 8-byte aligned
+	// LARGE_INTEGER CreateTimestamp field (verified live on Windows 11).
+	tcpTableHeaderSize = 8
+	tcpRow4Size        = 160
+	tcpRow6Size        = 192
+	tcpRow6StateOffset = 48
+	tcpRow6PIDOffset   = 52
+	mibTCPStateListen  = 2
 )
 
 // mibTCPRowOwnerModule mirrors MIB_TCPROW_OWNER_MODULE (160 bytes on amd64).
@@ -70,16 +80,15 @@ func ServiceOwnersByPID() map[uint32]string {
 
 func collectTCPv4Owners(out map[uint32]string) {
 	buf := fetchExtendedTCPTable(afInet)
-	if len(buf) < 4 {
+	if len(buf) < tcpTableHeaderSize {
 		return
 	}
 	count := int(binary.LittleEndian.Uint32(buf[:4]))
-	rowSize := int(unsafe.Sizeof(mibTCPRowOwnerModule{}))
-	if 4+count*rowSize > len(buf) {
+	if count <= 0 || count > (len(buf)-tcpTableHeaderSize)/tcpRow4Size {
 		return
 	}
 	for i := 0; i < count; i++ {
-		off := 4 + i*rowSize
+		off := tcpTableHeaderSize + i*tcpRow4Size
 		row := (*mibTCPRowOwnerModule)(unsafe.Pointer(&buf[off]))
 		if row.OwningPid == 0 {
 			continue
@@ -95,20 +104,17 @@ func collectTCPv4Owners(out map[uint32]string) {
 
 func collectTCPv6Owners(out map[uint32]string) {
 	buf := fetchExtendedTCPTable(afInet6)
-	if len(buf) < 4 {
+	if len(buf) < tcpTableHeaderSize {
 		return
 	}
 	count := int(binary.LittleEndian.Uint32(buf[:4]))
-	// MIB_TCP6ROW_OWNER_MODULE is 192 bytes on amd64; OwningPid is at offset 52.
-	// Use byte-offset reading safely to avoid relying on unasserted padding.
-	const row6Size = 192
-	const pid6Off = 52
-	if 4+count*row6Size > len(buf) {
+	// MIB_TCP6ROW_OWNER_MODULE is 192 bytes on amd64/arm64; OwningPid is at offset 52.
+	if count <= 0 || count > (len(buf)-tcpTableHeaderSize)/tcpRow6Size {
 		return
 	}
 	for i := 0; i < count; i++ {
-		off := 4 + i*row6Size
-		pid := binary.LittleEndian.Uint32(buf[off+pid6Off : off+pid6Off+4])
+		off := tcpTableHeaderSize + i*tcpRow6Size
+		pid := binary.LittleEndian.Uint32(buf[off+tcpRow6PIDOffset : off+tcpRow6PIDOffset+4])
 		if pid == 0 {
 			continue
 		}

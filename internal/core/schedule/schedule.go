@@ -2,6 +2,7 @@ package schedule
 
 import (
 	"fmt"
+	"math"
 	"time"
 )
 
@@ -27,8 +28,8 @@ func (r Rule) Validate() error {
 	if r.StartHour == r.EndHour {
 		return fmt.Errorf("start hour and end hour must differ")
 	}
-	if r.CapMbps <= 0 {
-		return fmt.Errorf("schedule cap Mbps must be positive, got %v", r.CapMbps)
+	if math.IsNaN(r.CapMbps) || math.IsInf(r.CapMbps, 0) || r.CapMbps <= 0 {
+		return fmt.Errorf("schedule cap Mbps must be finite and positive, got %v", r.CapMbps)
 	}
 	return nil
 }

@@ -1,10 +1,25 @@
 package hourly
 
 import (
+	"math"
 	"strings"
 	"testing"
 	"time"
 )
+
+func TestGuardRejectsNaNAndInfCap(t *testing.T) {
+	g := NewGuard()
+	t0 := time.Date(2026, 12, 23, 20, 0, 0, 0, time.UTC)
+	_ = g.Record(t0, 1_000_000_000, math.NaN(), "chrome.exe")
+	st := g.Record(t0.Add(time.Minute), 9_000_000_000, math.Inf(1), "chrome.exe")
+	if st.BrakeActive {
+		t.Fatalf("NaN/Inf cap must disable brake safely, got %+v", st)
+	}
+	st = g.Record(t0.Add(2*time.Minute), 12_000_000_000, 1e12, "chrome.exe")
+	if st.BrakeActive {
+		t.Fatalf("huge finite cap must not overflow int64 and trip brake, got %+v", st)
+	}
+}
 
 func TestGuardTripsHysteresisAndResetsOnCycleRoll(t *testing.T) {
 	g := NewGuard()

@@ -8,6 +8,7 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"net/netip"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -84,6 +85,14 @@ func BuildSuffixes(includeSocial bool, custom []string) []string {
 
 func isSafeSuffix(d string) bool {
 	if len(d) < 4 || len(d) > 253 || !strings.Contains(d, ".") {
+		return false
+	}
+	if _, err := netip.ParseAddr(d); err == nil {
+		return false
+	}
+	if d == "localhost" || strings.HasSuffix(d, ".localhost") ||
+		d == "local" || strings.HasSuffix(d, ".local") ||
+		d == "home.arpa" || strings.HasSuffix(d, ".home.arpa") {
 		return false
 	}
 	for _, r := range d {
@@ -221,7 +230,7 @@ func (s *Server) Stats() Stats {
 func (s *Server) PACScript(proxyHostPort string) string {
 	var b strings.Builder
 	b.WriteString("function FindProxyForURL(url, host) {\n")
-	b.WriteString("  var h = host.toLowerCase();\n")
+	b.WriteString("  var h = host.toLowerCase().replace(/\\.+$/, \"\");\n")
 	b.WriteString("  if (")
 	for i, suf := range s.suffixes {
 		if i > 0 {
@@ -393,8 +402,24 @@ func (s *Server) handleConn(ctx context.Context, client net.Conn) {
 	<-errCh
 }
 
+var copyBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, chunkBytes)
+		return &b
+	},
+}
+
 func (s *Server) copyPaced(ctx context.Context, dst io.Writer, src io.Reader) {
-	buf := make([]byte, chunkBytes)
+	bp := copyBufPool.Get().(*[]byte)
+	buf := *bp
+	defer copyBufPool.Put(bp)
+
+	var timer *time.Timer
+	defer func() {
+		if timer != nil {
+			timer.Stop()
+		}
+	}()
 	for {
 		if ctx.Err() != nil {
 			return
@@ -404,10 +429,19 @@ func (s *Server) copyPaced(ctx context.Context, dst io.Writer, src io.Reader) {
 			wait := s.reserveWait(n)
 			if wait > 0 {
 				s.throttledSec.Store(true)
-				timer := time.NewTimer(wait)
+				if timer == nil {
+					timer = time.NewTimer(wait)
+				} else {
+					if !timer.Stop() {
+						select {
+						case <-timer.C:
+						default:
+						}
+					}
+					timer.Reset(wait)
+				}
 				select {
 				case <-ctx.Done():
-					timer.Stop()
 					return
 				case <-timer.C:
 				}

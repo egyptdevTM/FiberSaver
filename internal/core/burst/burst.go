@@ -71,7 +71,12 @@ func (d *Detector) Record(now time.Time, samples []Sample) *Alert {
 			continue
 		}
 		delta := s.TotalBytes - prev
-		if delta <= 0 {
+		if delta < 0 {
+			// Counter reset or billing rollover: drop prior window history.
+			delete(d.history, key)
+			continue
+		}
+		if delta == 0 {
 			d.pruneKey(key, cutoff)
 			continue
 		}
@@ -95,6 +100,18 @@ func (d *Detector) Record(now time.Time, samples []Sample) *Alert {
 
 	for key := range d.history {
 		d.pruneKey(key, cutoff)
+	}
+	// Keep lastSeen bounded across months of short-lived executables.
+	const maxTrackedApps = 256
+	if len(d.lastSeen) > maxTrackedApps {
+		for key := range d.lastSeen {
+			if _, active := d.history[key]; !active {
+				delete(d.lastSeen, key)
+			}
+			if len(d.lastSeen) <= maxTrackedApps {
+				break
+			}
+		}
 	}
 	return top
 }

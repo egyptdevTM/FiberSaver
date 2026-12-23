@@ -26,8 +26,8 @@ type Result struct {
 // (default 5 Mbps, matching the validation protocol) over durationSec seconds
 // using fixed 1 ms ticks so results are deterministic and fast in CI.
 func RunPacingCheck(targetMbps float64, durationSec int) (Result, error) {
-	if math.IsNaN(targetMbps) || math.IsInf(targetMbps, 0) || targetMbps <= 0 {
-		return Result{}, fmt.Errorf("targetMbps must be finite and positive, got %v", targetMbps)
+	if math.IsNaN(targetMbps) || math.IsInf(targetMbps, 0) || targetMbps <= 0 || targetMbps > 10000 {
+		return Result{}, fmt.Errorf("targetMbps must be finite and between 0 and 10000, got %v", targetMbps)
 	}
 	if durationSec <= 0 {
 		durationSec = 5

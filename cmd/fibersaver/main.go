@@ -373,15 +373,12 @@ func runConfig(args []string) int {
 				return 1
 			}
 		}
-		cfg := config.Config{
-			Version:                 config.SchemaVersion,
-			DataDir:                 *dataDir,
-			CapGB:                   *capGB,
-			RenewalDay:              *renewalDay,
-			CutoffEnabled:           *cutoff,
-			IncludeOptionalPolicies: *includeOpt,
-			AutoApplyDefaults:       !*noAutoApply,
-		}
+		cfg := config.Default(*dataDir)
+		cfg.CapGB = *capGB
+		cfg.RenewalDay = *renewalDay
+		cfg.CutoffEnabled = *cutoff
+		cfg.IncludeOptionalPolicies = *includeOpt
+		cfg.AutoApplyDefaults = !*noAutoApply
 		if err := config.Save(*file, cfg); err != nil {
 			fmt.Fprintf(os.Stderr, "error: %v\n", err)
 			return 1
@@ -436,6 +433,8 @@ func runConfig(args []string) int {
 				fmt.Printf("ok (live): cap set to %.1f GB renewal_day=%d\n", *capGB, *renewalDay)
 				return 0
 			}
+			fmt.Fprintf(os.Stderr, "error updating live renewal_day (cap was updated to %.1f GB): %v %s\n", *capGB, rErr, rResp.Error)
+			return 1
 		} else {
 			ipcCancel()
 			if ipcErr == nil && resp.OK {
@@ -1451,6 +1450,16 @@ func runDashboard(args []string) int {
 	srv.SetRenewalSetter(func(ctx context.Context, day int) (ipc.Response, error) {
 		return ipc.Call(ctx, *pipeName, ipc.Request{Cmd: "set_renewal_day", RenewalDay: day})
 	})
+	srv.SetISPUsedSetter(func(ctx context.Context, gb float64) (ipc.Response, error) {
+		return ipc.Call(ctx, *pipeName, ipc.Request{Cmd: "set_isp_used_gb", ISPUsedGB: gb})
+	})
+	srv.SetProfileSetter(func(ctx context.Context, prof string) (ipc.Response, error) {
+		return ipc.Call(ctx, *pipeName, ipc.Request{Cmd: "set_profile", Profile: prof})
+	})
+	srv.SetToggleSetter(func(ctx context.Context, cmd string, on bool) (ipc.Response, error) {
+		v := on
+		return ipc.Call(ctx, *pipeName, ipc.Request{Cmd: cmd, Value: &v})
+	})
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	launchURL, err := srv.Start(ctx)
@@ -1691,8 +1700,8 @@ func runBucket(args []string) int {
 	if err := fs.Parse(args[1:]); err != nil {
 		return 2
 	}
-	if math.IsNaN(*rateMbps) || math.IsInf(*rateMbps, 0) || *rateMbps <= 0 {
-		fmt.Fprintf(os.Stderr, "error: -rate-mbps must be a finite positive number, got %v\n", *rateMbps)
+	if math.IsNaN(*rateMbps) || math.IsInf(*rateMbps, 0) || *rateMbps <= 0 || *rateMbps > 10000 {
+		fmt.Fprintf(os.Stderr, "error: -rate-mbps must be a finite number between 0 and 10000, got %v\n", *rateMbps)
 		return 2
 	}
 	rateBps := int64(*rateMbps * 1_000_000)
@@ -1720,9 +1729,9 @@ func runQuota(args []string) int {
 	if err := fs.Parse(args[1:]); err != nil {
 		return 2
 	}
-	if math.IsNaN(*usedGB) || math.IsInf(*usedGB, 0) || *usedGB < 0 ||
-		math.IsNaN(*capGB) || math.IsInf(*capGB, 0) || *capGB <= 0 {
-		fmt.Fprintln(os.Stderr, "error: -used-gb must be finite >= 0 and -cap-gb must be finite > 0")
+	if math.IsNaN(*usedGB) || math.IsInf(*usedGB, 0) || *usedGB < 0 || *usedGB > 100000 ||
+		math.IsNaN(*capGB) || math.IsInf(*capGB, 0) || *capGB <= 0 || *capGB > 100000 {
+		fmt.Fprintln(os.Stderr, "error: -used-gb must be finite 0..100000 and -cap-gb must be finite 0..100000")
 		return 2
 	}
 	const gb = 1_000_000_000

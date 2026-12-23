@@ -134,3 +134,28 @@ func TestConnectTunnelRejectsNonVideoAndPacesLoopback(t *testing.T) {
 		t.Fatalf("Stats().PacedBytes = %d, want %d", srv.Stats().PacedBytes, payloadBytes)
 	}
 }
+
+func TestBuildSuffixesRejectsIPsAndLocalNames(t *testing.T) {
+	custom := []string{
+		"127.0.0.1",
+		"192.168.1.1",
+		"localhost",
+		"sub.localhost",
+		"printer.local",
+		"router.home.arpa",
+		"video.example.org",
+	}
+	got := BuildSuffixes(false, custom)
+	seen := make(map[string]bool, len(got))
+	for _, s := range got {
+		seen[s] = true
+	}
+	for _, bad := range custom[:6] {
+		if seen[bad] {
+			t.Fatalf("BuildSuffixes must reject %q", bad)
+		}
+	}
+	if !seen["video.example.org"] {
+		t.Fatal("expected valid custom domain video.example.org to be included")
+	}
+}

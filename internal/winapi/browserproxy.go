@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
@@ -154,7 +155,7 @@ func IsSystemWinINetPACWired(reg StringRegistry) bool {
 		return false
 	}
 	val, ok, err := reg.ReadString("HKCU", winINetSettingsKey, "AutoConfigURL")
-	return err == nil && ok && strings.Contains(val, "127.0.0.1") && strings.Contains(val, "/proxy.pac")
+	return err == nil && ok && ValidateLoopbackPACURL(val) == nil
 }
 
 // ValidateLoopbackPACURL accepts strictly http://127.0.0.1:<port>/proxy.pac (fail closed).
@@ -163,7 +164,8 @@ func ValidateLoopbackPACURL(raw string) error {
 	if err != nil {
 		return fmt.Errorf("invalid PAC URL: %w", err)
 	}
-	if u.Scheme != "http" || u.Hostname() != "127.0.0.1" || u.Port() == "" || u.Path != "/proxy.pac" || u.User != nil {
+	portNum, pErr := strconv.Atoi(u.Port())
+	if u.Scheme != "http" || u.Hostname() != "127.0.0.1" || pErr != nil || portNum < 1 || portNum > 65535 || u.Path != "/proxy.pac" || u.User != nil {
 		return fmt.Errorf("PAC URL must match http://127.0.0.1:<port>/proxy.pac, got %q", raw)
 	}
 	return nil
@@ -251,19 +253,26 @@ func RevertBrowserPAC(reg StringRegistry, backupPath string) (int, error) {
 	if err := json.Unmarshal(raw, &b); err != nil {
 		return 0, fmt.Errorf("parse browser proxy backup: %w", err)
 	}
+	var errs []error
+	reverted := 0
 	for _, e := range b.Entries {
 		if e.Existed {
 			if err := reg.WriteString(e.Hive, e.Key, e.ValueName, e.PreviousValue); err != nil {
-				return 0, err
+				errs = append(errs, fmt.Errorf("restore %s %s: %w", e.Browser, e.ValueName, err))
+				continue
 			}
 		} else {
 			if err := reg.DeleteValue(e.Hive, e.Key, e.ValueName); err != nil {
-				return 0, err
+				errs = append(errs, fmt.Errorf("delete %s %s: %w", e.Browser, e.ValueName, err))
+				continue
 			}
 		}
+		reverted++
 	}
-	_ = os.Remove(backupPath)
-	return len(b.Entries), nil
+	if len(errs) == 0 {
+		_ = os.Remove(backupPath)
+	}
+	return reverted, errors.Join(errs...)
 }
 
 // IsBrowserPACWired reports whether Chrome or Edge currently points ProxySettings
@@ -274,7 +283,13 @@ func IsBrowserPACWired(reg StringRegistry) bool {
 	}
 	for _, t := range browserProxyTargets {
 		val, ok, err := reg.ReadString("HKLM", t.key, "ProxySettings")
-		if err == nil && ok && strings.Contains(val, "127.0.0.1") && strings.Contains(val, "/proxy.pac") {
+		if err != nil || !ok {
+			continue
+		}
+		var parsed struct {
+			ProxyPacURL string `json:"ProxyPacUrl"`
+		}
+		if json.Unmarshal([]byte(val), &parsed) == nil && ValidateLoopbackPACURL(parsed.ProxyPacURL) == nil {
 			return true
 		}
 	}

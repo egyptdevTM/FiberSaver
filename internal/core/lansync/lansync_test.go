@@ -57,4 +57,11 @@ func TestAggregatorExcludesSelfAndRollsCycle(t *testing.T) {
 	if bytes != 50 || count != 1 {
 		t.Fatalf("got %d bytes / %d peers after roll, want 50 / 1", bytes, count)
 	}
+
+	// Expired peer older than MaxPeerAge is pruned from Summary.
+	agg.Update(Packet{DeviceID: "old-phone", CycleKey: "2027-01-01", UsedBytes: 999}, now.Add(-MaxPeerAge-time.Minute))
+	bytes, count = agg.Summary("pc-1")
+	if bytes != 50 || count != 1 {
+		t.Fatalf("expected stale peer pruned, got %d / %d", bytes, count)
+	}
 }

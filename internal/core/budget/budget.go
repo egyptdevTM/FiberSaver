@@ -142,7 +142,7 @@ func Evaluate(effectiveUsedBytes, capBytes int64, now time.Time, renewalDay int)
 // StepDownCap lowers a user's preferred video cap smoothly when pacing runs hot.
 // It never raises the cap above preferredMbps and floors at 240p (0.5 Mbps).
 func StepDownCap(preferredMbps float64, level string) float64 {
-	if preferredMbps <= 0 {
+	if math.IsNaN(preferredMbps) || math.IsInf(preferredMbps, 0) || preferredMbps <= 0 {
 		preferredMbps = CapMbps720p
 	}
 	var ceiling float64

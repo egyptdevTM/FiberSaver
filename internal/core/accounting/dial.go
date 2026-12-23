@@ -25,11 +25,13 @@ func ValidatePublicHTTPSURL(u *url.URL, allowTestNet bool) error {
 		return fmt.Errorf("URL credentials are not allowed")
 	}
 	if !allowTestNet {
-		host := u.Hostname()
+		host := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(u.Hostname())), ".")
 		if ip, err := netip.ParseAddr(host); err == nil && !IsWANAddress(ip) {
 			return fmt.Errorf("blocked non-public IP %s", ip)
 		}
-		if strings.EqualFold(host, "localhost") || strings.HasSuffix(strings.ToLower(host), ".local") {
+		if host == "localhost" || strings.HasSuffix(host, ".localhost") ||
+			host == "local" || strings.HasSuffix(host, ".local") ||
+			host == "home.arpa" || strings.HasSuffix(host, ".home.arpa") {
 			return fmt.Errorf("blocked local host %q", host)
 		}
 	}

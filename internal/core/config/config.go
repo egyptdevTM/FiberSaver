@@ -55,6 +55,21 @@ type Config struct {
 	SaverEndHour            int      `json:"saver_end_hour,omitempty"`
 	SaverCapMbps            float64  `json:"saver_cap_mbps,omitempty"`
 	HourlyCapGB             float64  `json:"hourly_cap_gb,omitempty"`
+	ZeroKnowledgeV14Applied bool     `json:"zk_v14_applied,omitempty"`
+}
+
+// EnsureZeroKnowledgeDefaults upgrades unset legacy settings once so fresh and
+// upgrading users immediately get smooth, zero-config protection without overriding
+// subsequent explicit user toggles.
+func (c *Config) EnsureZeroKnowledgeDefaults() bool {
+	if c.ZeroKnowledgeV14Applied {
+		return false
+	}
+	if c.PACCapMbps <= 0 {
+		c.PACCapMbps = 2.0
+	}
+	c.ZeroKnowledgeV14Applied = true
+	return true
 }
 
 // AutoFixQUICEnabled reports whether the live dynamic WFP UDP/443 guard and
@@ -90,9 +105,12 @@ func Default(dataDir string) Config {
 		DNSListenAddr:      "127.0.0.1:53",
 		DNSUpstreams:       []string{"https://8.8.8.8/dns-query", "https://8.8.4.4/dns-query", "https://1.1.1.1/dns-query"},
 		DNSBlocklistPreset: "hagezi-pro",
-		PACListenAddr:      "127.0.0.1:18881",
-		PACCapMbps:         3.5,
-		HourlyCapGB:        3.0,
+		PACListenAddr:           "127.0.0.1:18881",
+		PACCapMbps:              2.0, // 480p smooth default for WE/Vodafone quota savings
+		SocialVideo:             true,
+		AutoQuality:             true,
+		HourlyCapGB:             3.0,
+		ZeroKnowledgeV14Applied: true,
 	}
 }
 
@@ -119,8 +137,8 @@ func (c Config) Validate() error {
 	if strings.TrimSpace(c.DataDir) == "" {
 		return fmt.Errorf("data_dir must not be empty")
 	}
-	if math.IsNaN(c.CapGB) || math.IsInf(c.CapGB, 0) || c.CapGB <= 0 {
-		return fmt.Errorf("cap_gb must be a finite positive number, got %v", c.CapGB)
+	if math.IsNaN(c.CapGB) || math.IsInf(c.CapGB, 0) || c.CapGB <= 0 || c.CapGB > 100000 {
+		return fmt.Errorf("cap_gb must be a finite number between 0 and 100000, got %v", c.CapGB)
 	}
 	if c.RenewalDay < 1 || c.RenewalDay > 31 {
 		return fmt.Errorf("renewal_day must be between 1 and 31, got %d", c.RenewalDay)
@@ -139,6 +157,17 @@ func (c Config) Validate() error {
 		}
 		if math.IsNaN(c.PACCapMbps) || math.IsInf(c.PACCapMbps, 0) || c.PACCapMbps <= 0 {
 			return fmt.Errorf("pac_cap_mbps must be a finite positive number, got %v", c.PACCapMbps)
+		}
+	}
+	if math.IsNaN(c.HourlyCapGB) || math.IsInf(c.HourlyCapGB, 0) || c.HourlyCapGB < 0 || c.HourlyCapGB > 500 {
+		return fmt.Errorf("hourly_cap_gb must be between 0 and 500, got %v", c.HourlyCapGB)
+	}
+	if c.SaverScheduleEnabled {
+		if c.SaverStartHour < 0 || c.SaverStartHour > 23 || c.SaverEndHour < 0 || c.SaverEndHour > 23 || c.SaverStartHour == c.SaverEndHour {
+			return fmt.Errorf("saver schedule hours must differ and be 0..23")
+		}
+		if math.IsNaN(c.SaverCapMbps) || math.IsInf(c.SaverCapMbps, 0) || c.SaverCapMbps <= 0 {
+			return fmt.Errorf("saver_cap_mbps must be positive when saver_schedule_enabled is true")
 		}
 	}
 	return nil

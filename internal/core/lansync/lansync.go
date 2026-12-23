@@ -14,6 +14,8 @@ import (
 
 const (
 	MaxSkew       = 120 * time.Second
+	MaxPeerAge    = 24 * time.Hour
+	MaxPeers      = 64
 	DefaultPort   = 18882
 	MinTokenBytes = 12
 )
@@ -68,6 +70,12 @@ func DecodeAndVerify(raw []byte, src netip.Addr, token string, now time.Time) (P
 	if strings.TrimSpace(p.DeviceID) == "" || strings.TrimSpace(p.CycleKey) == "" || p.UsedBytes < 0 {
 		return Packet{}, fmt.Errorf("invalid sync packet fields")
 	}
+	if len(p.CycleKey) != 10 {
+		return Packet{}, fmt.Errorf("invalid sync cycle key %q", p.CycleKey)
+	}
+	if _, err := time.Parse("2006-01-02", p.CycleKey); err != nil {
+		return Packet{}, fmt.Errorf("invalid sync cycle key %q", p.CycleKey)
+	}
 	want, err := Sign(p, token)
 	if err != nil {
 		return Packet{}, err
@@ -114,6 +122,10 @@ func (a *Aggregator) Update(p Packet, now time.Time) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if p.CycleKey != a.cycleKey {
+		pt, pErr := time.Parse("2006-01-02", p.CycleKey)
+		if pErr != nil || pt.After(now.UTC().AddDate(0, 0, 45)) {
+			return
+		}
 		if p.CycleKey > a.cycleKey {
 			a.cycleKey = p.CycleKey
 			a.devices = make(map[string]peerEntry)
@@ -121,14 +133,32 @@ func (a *Aggregator) Update(p Packet, now time.Time) {
 			return
 		}
 	}
+	if _, exists := a.devices[p.DeviceID]; !exists && len(a.devices) >= MaxPeers {
+		// Evict expired peers before refusing a new paired device.
+		cutoff := now.UTC().Add(-MaxPeerAge)
+		for id, ent := range a.devices {
+			if ent.updatedAt.Before(cutoff) {
+				delete(a.devices, id)
+			}
+		}
+		if len(a.devices) >= MaxPeers {
+			return
+		}
+	}
 	a.devices[p.DeviceID] = peerEntry{usedBytes: p.UsedBytes, updatedAt: now.UTC()}
 }
 
-// Summary returns the total synced peer bytes (excluding selfID) and active peer count.
+// Summary returns the total synced peer bytes (excluding selfID) and active peer count,
+// pruning peers silent longer than MaxPeerAge.
 func (a *Aggregator) Summary(selfID string) (peerBytes int64, peerCount int) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	cutoff := time.Now().UTC().Add(-MaxPeerAge)
 	for id, ent := range a.devices {
+		if ent.updatedAt.Before(cutoff) {
+			delete(a.devices, id)
+			continue
+		}
 		if id == selfID {
 			continue
 		}

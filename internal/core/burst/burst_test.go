@@ -45,3 +45,17 @@ func TestDetectorIgnoresUnattributed(t *testing.T) {
 		t.Fatalf("unexpected alert for unattributed: %+v", a)
 	}
 }
+
+func TestDetectorClearsHistoryOnCounterReset(t *testing.T) {
+	d := NewDetector(5*time.Minute, 500)
+	t0 := time.Date(2026, 12, 23, 20, 0, 0, 0, time.UTC)
+	_ = d.Record(t0, []Sample{{Name: "steam.exe", TotalBytes: 100}})
+	_ = d.Record(t0.Add(time.Minute), []Sample{{Name: "steam.exe", TotalBytes: 500}}) // +400
+	// Counter drops (cycle reset): prior +400 must be discarded so +200 does not alert.
+	if a := d.Record(t0.Add(2*time.Minute), []Sample{{Name: "steam.exe", TotalBytes: 50}}); a != nil {
+		t.Fatalf("unexpected alert on reset: %+v", a)
+	}
+	if a := d.Record(t0.Add(3*time.Minute), []Sample{{Name: "steam.exe", TotalBytes: 250}}); a != nil {
+		t.Fatalf("pre-reset burst leaked into post-reset delta: %+v", a)
+	}
+}

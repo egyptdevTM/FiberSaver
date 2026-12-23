@@ -108,12 +108,13 @@ func restoreSavedDNS(ctx context.Context, path string, dryRun bool) error {
 	if err := json.Unmarshal(raw, &b); err != nil {
 		return fmt.Errorf("parse %s: %w", path, err)
 	}
+	var errs []error
 	for _, alias := range b.Adapters {
 		if err := resetAdapterDHCP(ctx, alias, dryRun); err != nil {
-			return err
+			errs = append(errs, fmt.Errorf("reset %s: %w", alias, err))
 		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 func revertSavedPolicies(path string, dryRun bool) error {

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/egyptdevTM/FiberSaver/internal/core/accounting"
+	"github.com/egyptdevTM/FiberSaver/internal/core/autocover"
 	"github.com/egyptdevTM/FiberSaver/internal/core/budget"
 	"github.com/egyptdevTM/FiberSaver/internal/core/burst"
 	"github.com/egyptdevTM/FiberSaver/internal/core/config"
@@ -33,7 +34,7 @@ import (
 )
 
 const (
-	Version             = "0.13.0"
+	Version             = "0.14.0"
 	metaLastNICCounters = "last_nic_counters"
 	metaSavingsCycle    = "savings_cycle_v1"
 
@@ -112,8 +113,11 @@ type Engine struct {
 	diskWarning      string
 	ramLoadPct       uint32
 	availPhysMB      uint64
-	burstAlert       *burst.Alert
-	hourlyStatus     hourly.Status
+	burstAlert        *burst.Alert
+	hourlyStatus      hourly.Status
+	networkTier       autocover.NetworkTier
+	lastSavedSavJSON  string
+	lastSavedCounters string
 }
 
 func NewEngine(
@@ -546,17 +550,9 @@ func (e *Engine) HandleIPCWithAuth(req ipc.Request, callerAdmin bool) ipc.Respon
 				_ = pacSrv.SetCapMbps(100.0)
 			}
 		} else if pacSrv != nil && baseCap > 0 {
-			targetCap := baseCap
-			if capBytes > 0 {
-				pct := (float64(usedNow) / float64(capBytes)) * 100.0
-				if pct >= 90.0 && targetCap > 2.0 {
-					targetCap = 2.0
-				} else if pct >= 75.0 && targetCap > 2.5 {
-					targetCap = 2.5
-				}
-			}
-			_ = pacSrv.SetCapMbps(targetCap)
+			_ = pacSrv.SetCapMbps(e.computeEffectiveVideoCap(time.Now().UTC(), usedNow))
 		}
+		_ = capBytes
 		e.syncQUICGuard()
 		e.syncDoTGuard()
 		st := e.statusPayload()
@@ -716,13 +712,14 @@ func (e *Engine) HandleIPCWithAuth(req ipc.Request, callerAdmin bool) ipc.Respon
 		cfgCopy := e.cfg
 		pacSrv := e.pac
 		paused := e.pauseForGames
+		usedNow := e.lastUsedBytes
 		e.mu.Unlock()
 		if err := config.Save(filepath.Join(e.cfg.DataDir, "config.json"), cfgCopy); err != nil {
 			return ipc.Response{OK: false, Error: fmt.Sprintf("save PAC cap: %v", err)}
 		}
-		// Never silently un-pause video pacing when user changes quality preset during a game pause.
+		// Respect active game pause, hourly brake, schedule, and mobile hotspot caps.
 		if pacSrv != nil && !paused {
-			_ = pacSrv.SetCapMbps(req.Mbps)
+			_ = pacSrv.SetCapMbps(e.computeEffectiveVideoCap(time.Now().UTC(), usedNow))
 		}
 		st := e.statusPayload()
 		return ipc.Response{OK: true, Status: &st}
@@ -746,14 +743,7 @@ func (e *Engine) HandleIPCWithAuth(req ipc.Request, callerAdmin bool) ipc.Respon
 			return ipc.Response{OK: false, Error: fmt.Sprintf("save cap_gb: %v", err)}
 		}
 		if pacSrv != nil && baseCap > 0 && !paused {
-			targetCap := baseCap
-			pct := (float64(usedNow) / float64(cfgCopy.CapBytes())) * 100.0
-			if pct >= 90.0 && targetCap > 2.0 {
-				targetCap = 2.0
-			} else if pct >= 75.0 && targetCap > 2.5 {
-				targetCap = 2.5
-			}
-			_ = pacSrv.SetCapMbps(targetCap)
+			_ = pacSrv.SetCapMbps(e.computeEffectiveVideoCap(time.Now().UTC(), usedNow))
 		}
 		st := e.statusPayload()
 		return ipc.Response{OK: true, Status: &st}
@@ -792,21 +782,18 @@ func (e *Engine) HandleIPCWithAuth(req ipc.Request, callerAdmin bool) ipc.Respon
 			}
 			e.savings.RollCycle(win.Start.Format("2006-01-02"))
 			if rawSav, mErr := e.savings.SaveJSON(); mErr == nil {
-				_ = e.store.SetMeta(ctx, metaSavingsCycle, rawSav)
+				if sErr := e.store.SetMeta(ctx, metaSavingsCycle, rawSav); sErr == nil {
+					e.mu.Lock()
+					e.lastSavedSavJSON = rawSav
+					e.mu.Unlock()
+				}
 			}
 			cancel()
 		} else {
 			e.savings.RollCycle(win.Start.Format("2006-01-02"))
 		}
 		if pacSrv != nil && baseCap > 0 && !paused {
-			targetCap := baseCap
-			pct := (float64(usedNow) / float64(cfgCopy.CapBytes())) * 100.0
-			if pct >= 90.0 && targetCap > 2.0 {
-				targetCap = 2.0
-			} else if pct >= 75.0 && targetCap > 2.5 {
-				targetCap = 2.5
-			}
-			_ = pacSrv.SetCapMbps(targetCap)
+			_ = pacSrv.SetCapMbps(e.computeEffectiveVideoCap(now, usedNow))
 		}
 		st := e.statusPayload()
 		return ipc.Response{OK: true, Status: &st}
@@ -847,9 +834,15 @@ func (e *Engine) HandleIPCWithAuth(req ipc.Request, callerAdmin bool) ipc.Respon
 		e.mu.Lock()
 		e.cfg.AutoQuality = *req.Value
 		cfgCopy := e.cfg
+		pacSrv := e.pac
+		paused := e.pauseForGames
+		usedNow := e.lastUsedBytes
 		e.mu.Unlock()
 		if err := config.Save(filepath.Join(e.cfg.DataDir, "config.json"), cfgCopy); err != nil {
 			return ipc.Response{OK: false, Error: fmt.Sprintf("save auto_quality: %v", err)}
+		}
+		if pacSrv != nil && !paused {
+			_ = pacSrv.SetCapMbps(e.computeEffectiveVideoCap(time.Now().UTC(), usedNow))
 		}
 		st := e.statusPayload()
 		return ipc.Response{OK: true, Status: &st}
@@ -892,23 +885,13 @@ func (e *Engine) HandleIPCWithAuth(req ipc.Request, callerAdmin bool) ipc.Respon
 		e.mu.Lock()
 		e.cfg.SocialVideo = on
 		cfgCopy := e.cfg
-		pacActive := e.pacActive
-		pacCancel := e.pacCancel
-		pacFac := e.pacFactory
-		parent := e.runCtx
 		e.mu.Unlock()
 		if err := config.Save(filepath.Join(e.cfg.DataDir, "config.json"), cfgCopy); err != nil {
 			return ipc.Response{OK: false, Error: fmt.Sprintf("save social_video: %v", err)}
 		}
-		// Restart PAC server cleanly so /proxy.pac and allowlist pick up Social Video suffixes immediately.
-		if pacActive && pacFac != nil && parent != nil {
-			if pacCancel != nil {
-				pacCancel()
-			}
-			time.Sleep(120 * time.Millisecond)
-			if newPAC, err := pacFac(cfgCopy); err == nil {
-				_ = e.startPAC(parent, newPAC)
-			}
+		if err := e.reloadPAC(cfgCopy); err != nil {
+			e.SetError(fmt.Sprintf("PAC reload failed: %v", err))
+			return ipc.Response{OK: false, Error: fmt.Sprintf("PAC reload failed: %v", err)}
 		}
 		st := e.statusPayload()
 		return ipc.Response{OK: true, Status: &st}
@@ -927,9 +910,21 @@ func (e *Engine) HandleIPCWithAuth(req ipc.Request, callerAdmin bool) ipc.Respon
 		e.mu.Lock()
 		e.cfg.HourlyCapGB = val
 		cfgCopy := e.cfg
+		usedNow := e.lastUsedBytes
+		pacSrv := e.pac
+		paused := e.pauseForGames
 		e.mu.Unlock()
 		if err := config.Save(filepath.Join(e.cfg.DataDir, "config.json"), cfgCopy); err != nil {
 			return ipc.Response{OK: false, Error: fmt.Sprintf("save hourly_cap_gb: %v", err)}
+		}
+		if e.hourlyGuard != nil {
+			hSt := e.hourlyGuard.Record(time.Now().UTC(), usedNow, val, "")
+			e.mu.Lock()
+			e.hourlyStatus = hSt
+			e.mu.Unlock()
+		}
+		if pacSrv != nil && !paused {
+			_ = pacSrv.SetCapMbps(e.computeEffectiveVideoCap(time.Now().UTC(), usedNow))
 		}
 		st := e.statusPayload()
 		return ipc.Response{OK: true, Status: &st}
@@ -941,26 +936,31 @@ func (e *Engine) HandleIPCWithAuth(req ipc.Request, callerAdmin bool) ipc.Respon
 		prof := strings.ToLower(strings.TrimSpace(req.Profile))
 		e.mu.Lock()
 		cfgCopy := e.cfg
+		prevSocial := cfgCopy.SocialVideo
 		switch prof {
 		case "we-home":
 			cfgCopy.Profile = prof
 			cfgCopy.PACCapMbps = budget.CapMbps480p
+			cfgCopy.HourlyCapGB = 3.0
 			cfgCopy.AutoQuality = true
 			cfgCopy.StudyMode = false
 		case "vodafone-hotspot":
 			cfgCopy.Profile = prof
 			cfgCopy.PACCapMbps = budget.CapMbps360p
+			cfgCopy.HourlyCapGB = 1.5
 			cfgCopy.AutoQuality = true
 			cfgCopy.SocialVideo = true
 			cfgCopy.StudyMode = false
 		case "study":
 			cfgCopy.Profile = prof
 			cfgCopy.PACCapMbps = budget.CapMbps240p
+			cfgCopy.HourlyCapGB = 1.5
 			cfgCopy.AutoQuality = false
 			cfgCopy.StudyMode = true
 		case "balanced":
 			cfgCopy.Profile = prof
 			cfgCopy.PACCapMbps = budget.CapMbps720p
+			cfgCopy.HourlyCapGB = 3.0
 			cfgCopy.AutoQuality = false
 			cfgCopy.SocialVideo = false
 			cfgCopy.StudyMode = false
@@ -972,6 +972,7 @@ func (e *Engine) HandleIPCWithAuth(req ipc.Request, callerAdmin bool) ipc.Respon
 		dnsSrv := e.dns
 		pacSrv := e.pac
 		paused := e.pauseForGames
+		usedNow := e.lastUsedBytes
 		e.mu.Unlock()
 		if err := config.Save(filepath.Join(e.cfg.DataDir, "config.json"), cfgCopy); err != nil {
 			return ipc.Response{OK: false, Error: fmt.Sprintf("save profile: %v", err)}
@@ -983,8 +984,23 @@ func (e *Engine) HandleIPCWithAuth(req ipc.Request, callerAdmin bool) ipc.Respon
 				dnsSrv.SetExtraBlocked(nil)
 			}
 		}
-		if pacSrv != nil && !paused {
-			_ = pacSrv.SetCapMbps(cfgCopy.PACCapMbps)
+		if e.hourlyGuard != nil {
+			e.mu.Lock()
+			tierNow := e.networkTier
+			e.mu.Unlock()
+			_, effHourly := autocover.AutoTightenTargets(tierNow, cfgCopy.PACCapMbps, cfgCopy.HourlyCapGB)
+			hSt := e.hourlyGuard.Record(time.Now().UTC(), usedNow, effHourly, "")
+			e.mu.Lock()
+			e.hourlyStatus = hSt
+			e.mu.Unlock()
+		}
+		if prevSocial != cfgCopy.SocialVideo {
+			if err := e.reloadPAC(cfgCopy); err != nil {
+				e.SetError(fmt.Sprintf("PAC reload failed: %v", err))
+				return ipc.Response{OK: false, Error: fmt.Sprintf("PAC reload failed: %v", err)}
+			}
+		} else if pacSrv != nil && !paused {
+			_ = pacSrv.SetCapMbps(e.computeEffectiveVideoCap(time.Now().UTC(), usedNow))
 		}
 		st := e.statusPayload()
 		return ipc.Response{OK: true, Status: &st}
@@ -1165,6 +1181,7 @@ func (e *Engine) statusPayload() ipc.StatusPayload {
 	now := time.Now().UTC()
 
 	e.mu.Lock()
+	wfpOn := e.wfpActive
 	renewalDay := e.cfg.RenewalDay
 	capBytes := e.cfg.CapBytes()
 	cutoffEnabled := e.cfg.CutoffEnabled
@@ -1204,6 +1221,7 @@ func (e *Engine) statusPayload() ipc.StatusPayload {
 	offsetCycle := e.cfg.HouseholdOffsetCycle
 	bAlert := e.burstAlert
 	hStatus := e.hourlyStatus
+	netTier := e.networkTier
 	e.mu.Unlock()
 
 	var dnsQueries, dnsBlocked, dnsCacheHits uint64
@@ -1298,7 +1316,7 @@ func (e *Engine) statusPayload() ipc.StatusPayload {
 		RenewalDay:           renewalDay,
 		AdaptersActive:       active,
 		AdaptersMetered:      metered,
-		WFPActive:            e.wfpActive,
+		WFPActive:            wfpOn,
 		QUICGuardActive:      quicOn,
 		PathMTU:              pathMTU,
 		AdapterMTU:           adapterMTU,
@@ -1341,6 +1359,7 @@ func (e *Engine) statusPayload() ipc.StatusPayload {
 		HourlyCapGB:          hStatus.CapGBPerHour,
 		HourlyBrakeActive:    hStatus.BrakeActive,
 		HourlyWarning:        hStatus.WarningMessage,
+		NetworkTier:          netTier.String(),
 		BurstAlert:           bAlert,
 		ServiceAllocMB:       float64(ms.Alloc) / (1024 * 1024),
 		ServiceSysMB:         float64(ms.Sys) / (1024 * 1024),
@@ -1490,12 +1509,27 @@ func (e *Engine) takeSnapshot(ctx context.Context) {
 			return
 		}
 	}
-	if err := saveCounters(ctx, e.store, current); err != nil {
-		e.SetError(fmt.Sprintf("save counter baseline: %v", err))
-		return
+	// Skip SQLite meta rewrite when counters did not change (cuts SSD/HDD wear and WAL churn).
+	curCounterSig := ""
+	if rawCnt, mErr := json.Marshal(current); mErr == nil {
+		curCounterSig = string(rawCnt)
+	}
+	e.mu.Lock()
+	skipCntWrite := curCounterSig != "" && curCounterSig == e.lastSavedCounters
+	e.mu.Unlock()
+	if !skipCntWrite {
+		if err := saveCounters(ctx, e.store, current); err != nil {
+			e.SetError(fmt.Sprintf("save counter baseline: %v", err))
+			return
+		}
+		if curCounterSig != "" {
+			e.mu.Lock()
+			e.lastSavedCounters = curCounterSig
+			e.mu.Unlock()
+		}
 	}
 
-	// Update and persist exact LAN-excluded bytes + cycle savings counters.
+	// Update and persist exact LAN-excluded bytes + cycle savings counters (skip when unchanged).
 	cycleKey := ""
 	if cWin, cErr := ledger.MonthlyCycle(now, cfgSnap.RenewalDay); cErr == nil {
 		cycleKey = cWin.Start.Format("2006-01-02")
@@ -1506,10 +1540,12 @@ func (e *Engine) takeSnapshot(ctx context.Context) {
 		e.loadedSavings = true
 		dnsSrv := e.dns
 		pacSrv := e.pac
+		prevSavJSON := e.lastSavedSavJSON
 		e.mu.Unlock()
 		if needLoadSav {
 			if raw, ok, gErr := e.store.GetMeta(ctx, metaSavingsCycle); gErr == nil && ok && raw != "" {
 				_ = e.savings.LoadJSON(raw, cycleKey)
+				prevSavJSON = raw
 			}
 		}
 		e.savings.RollCycle(cycleKey)
@@ -1521,8 +1557,12 @@ func (e *Engine) takeSnapshot(ctx context.Context) {
 			ps := pacSrv.Stats()
 			e.savings.UpdateVideo(ps.PacedBytes, ps.SavedEstBytes, ps.ActiveTunnels, ps.LiveMbps, ps.CapMbps)
 		}
-		if rawSav, mErr := e.savings.SaveJSON(); mErr == nil {
-			_ = e.store.SetMeta(ctx, metaSavingsCycle, rawSav)
+		if rawSav, mErr := e.savings.SaveJSON(); mErr == nil && rawSav != prevSavJSON {
+			if sErr := e.store.SetMeta(ctx, metaSavingsCycle, rawSav); sErr == nil {
+				e.mu.Lock()
+				e.lastSavedSavJSON = rawSav
+				e.mu.Unlock()
+			}
 		}
 	}
 
@@ -1542,10 +1582,15 @@ func (e *Engine) takeSnapshot(ctx context.Context) {
 		if cfgSnap.DNSEnabled && cfgSnap.DNSBlocklistPreset != "" && !pauseWrites {
 			if presetURL, uErr := listfetch.PresetURL(cfgSnap.DNSBlocklistPreset); uErr == nil {
 				listPath := cfgSnap.BlocklistPath()
+				e.mu.Lock()
+				liveDNS := e.dns
+				e.mu.Unlock()
 				go func() {
 					fCtx, fCancel := context.WithTimeout(context.Background(), 25*time.Second)
 					defer fCancel()
-					_, _ = listfetch.New(20 * time.Second).Fetch(fCtx, presetURL, listPath)
+					if res, fErr := listfetch.New(20 * time.Second).Fetch(fCtx, presetURL, listPath); fErr == nil && !res.NotModified && liveDNS != nil {
+						_ = liveDNS.ReloadBlocklist(listPath)
+					}
 				}()
 			}
 		}
@@ -1577,18 +1622,33 @@ func (e *Engine) takeSnapshot(ctx context.Context) {
 	deviceID := e.cfg.DeviceID
 	e.mu.Unlock()
 
-	// Smart Download Guard + Hourly Emergency Brake (zero game hooks).
+	// Smart Download Guard + Hourly Emergency Brake (aggregate across multi-PID apps first).
 	topCulprit := ""
 	if e.burstDet != nil && !paused && e.store != nil {
-		if topRows, rErr := e.store.TopProcesses(ctx, win.Start, win.End, 8); rErr == nil {
-			samples := make([]burst.Sample, 0, len(topRows))
-			var maxB int64
+		if topRows, rErr := e.store.TopProcesses(ctx, win.Start, win.End, 24); rErr == nil {
+			svcOwners := winapi.ServiceOwnersByPID()
+			merged := make(map[string]int64, len(topRows))
+			displayNames := make(map[string]string, len(topRows))
 			for _, tr := range topRows {
 				nm := winapi.ProcessName(tr.PID)
 				if nm == "" {
 					continue
 				}
-				tot := tr.RxBytes + tr.TxBytes
+				if strings.EqualFold(nm, "svchost.exe") {
+					if svcName := svcOwners[tr.PID]; svcName != "" && !strings.EqualFold(svcName, "svchost.exe") {
+						nm = "svchost(" + svcName + ")"
+					}
+				}
+				key := strings.ToLower(nm)
+				merged[key] += tr.RxBytes + tr.TxBytes
+				if _, ok := displayNames[key]; !ok {
+					displayNames[key] = nm
+				}
+			}
+			samples := make([]burst.Sample, 0, len(merged))
+			var maxB int64
+			for key, tot := range merged {
+				nm := displayNames[key]
 				if tot > maxB && !strings.EqualFold(nm, "unattributed") {
 					maxB = tot
 					topCulprit = nm
@@ -1605,56 +1665,39 @@ func (e *Engine) takeSnapshot(ctx context.Context) {
 		}
 	}
 
+	// Detect mobile hotspot / USB tether automatically so caps tighten smoothly without manual toggling.
+	netTier := autocover.TierHomeFiber
+	for _, a := range infos {
+		if a.Hardware && a.Up && a.MediaKind != "loopback" && a.MediaKind != "tunnel" {
+			if autocover.ClassifyNetwork(a.MediaKind, a.Alias+" "+a.Description) == autocover.TierHotspotOrMobile {
+				netTier = autocover.TierHotspotOrMobile
+				break
+			}
+		}
+	}
+	tierVideoCap, tierHourlyCap := autocover.AutoTightenTargets(netTier, baseCap, cfgSnap.HourlyCapGB)
+	e.mu.Lock()
+	e.networkTier = netTier
+	e.mu.Unlock()
+
 	var hSt hourly.Status
 	if e.hourlyGuard != nil {
-		hSt = e.hourlyGuard.Record(now, total, cfgSnap.HourlyCapGB, topCulprit)
+		hSt = e.hourlyGuard.Record(now, total, tierHourlyCap, topCulprit)
 		e.mu.Lock()
 		e.hourlyStatus = hSt
 		e.mu.Unlock()
 	}
 
-	// Autonomous adaptive video cap based on monthly quota + daily budget + schedule + hourly brake.
+	// Autonomous adaptive video cap based on network tier + monthly quota + daily budget + schedule + hourly brake.
 	if pacSrv != nil && baseCap > 0 {
-		targetCap := baseCap
-		if paused {
-			targetCap = 100.0
-		} else if capBytes > 0 {
-			activeOff := int64(0)
-			if offCycle == cycleKey {
-				activeOff = offBytes
-			}
-			var peerBytes int64
-			if e.syncAgg != nil {
-				peerBytes, _ = e.syncAgg.Summary(deviceID)
-			}
-			effUsed := budget.EffectiveUsed(total+peerBytes, activeOff)
-			if autoQ {
-				if plan, pErr := budget.Evaluate(effUsed, capBytes, now, cfgSnap.RenewalDay); pErr == nil {
-					targetCap = budget.StepDownCap(baseCap, plan.Level)
-				}
-			} else {
-				pct := (float64(effUsed) / float64(capBytes)) * 100.0
-				if pct >= 90.0 && targetCap > 2.0 {
-					targetCap = 2.0
-				} else if pct >= 75.0 && targetCap > 2.5 {
-					targetCap = 2.5
-				}
-			}
-			sched := schedule.Rule{
-				Enabled:   cfgSnap.SaverScheduleEnabled,
-				StartHour: cfgSnap.SaverStartHour,
-				EndHour:   cfgSnap.SaverEndHour,
-				CapMbps:   cfgSnap.SaverCapMbps,
-			}
-			if sched.Active(now.Local()) && sched.CapMbps > 0 && sched.CapMbps < targetCap {
-				targetCap = sched.CapMbps
-			}
-			if hSt.BrakeActive && targetCap > budget.CapMbps240p {
-				targetCap = budget.CapMbps240p
-			}
-		}
-		_ = pacSrv.SetCapMbps(targetCap)
+		_ = pacSrv.SetCapMbps(e.computeEffectiveVideoCap(now, total))
 	}
+	_ = capBytes
+	_ = autoQ
+	_ = offBytes
+	_ = offCycle
+	_ = deviceID
+	_ = tierVideoCap
 
 	e.syncQUICGuard()
 	e.syncDoTGuard()
@@ -1741,6 +1784,105 @@ func loadSavedCounters(ctx context.Context, st *sqlite.Store) (map[uint64]accoun
 		out[c.InterfaceLUID] = c
 	}
 	return out, nil
+}
+
+func (e *Engine) computeEffectiveVideoCap(now time.Time, deviceUsed int64) float64 {
+	e.mu.Lock()
+	cfg := e.cfg
+	paused := e.pauseForGames
+	netTier := e.networkTier
+	hBrake := e.hourlyStatus.BrakeActive
+	e.mu.Unlock()
+
+	if paused {
+		return 100.0
+	}
+	baseCap := cfg.PACCapMbps
+	if baseCap <= 0 {
+		baseCap = budget.CapMbps480p
+	}
+	tierVideoCap, _ := autocover.AutoTightenTargets(netTier, baseCap, cfg.HourlyCapGB)
+	targetCap := tierVideoCap
+
+	capBytes := cfg.CapBytes()
+	if capBytes > 0 {
+		win, _ := ledger.MonthlyCycle(now, cfg.RenewalDay)
+		cycleKey := win.Start.Format("2006-01-02")
+		activeOff := int64(0)
+		if cfg.HouseholdOffsetCycle == cycleKey {
+			activeOff = cfg.HouseholdOffsetBytes
+		}
+		var peerBytes int64
+		if e.syncAgg != nil {
+			peerBytes, _ = e.syncAgg.Summary(cfg.DeviceID)
+		}
+		effUsed := budget.EffectiveUsed(deviceUsed+peerBytes, activeOff)
+		if cfg.AutoQuality {
+			if plan, pErr := budget.Evaluate(effUsed, capBytes, now, cfg.RenewalDay); pErr == nil {
+				if step := budget.StepDownCap(tierVideoCap, plan.Level); step < targetCap {
+					targetCap = step
+				}
+			}
+		} else {
+			pct := (float64(effUsed) / float64(capBytes)) * 100.0
+			if pct >= 90.0 && targetCap > 2.0 {
+				targetCap = 2.0
+			} else if pct >= 75.0 && targetCap > 2.5 {
+				targetCap = 2.5
+			}
+		}
+	}
+	sched := schedule.Rule{
+		Enabled:   cfg.SaverScheduleEnabled,
+		StartHour: cfg.SaverStartHour,
+		EndHour:   cfg.SaverEndHour,
+		CapMbps:   cfg.SaverCapMbps,
+	}
+	if sched.Active(now.Local()) && sched.CapMbps > 0 && sched.CapMbps < targetCap {
+		targetCap = sched.CapMbps
+	}
+	if hBrake && targetCap > budget.CapMbps240p {
+		targetCap = budget.CapMbps240p
+	}
+	return targetCap
+}
+
+func (e *Engine) reloadPAC(cfgCopy config.Config) error {
+	e.mu.Lock()
+	pacActive := e.pacActive
+	pacCancel := e.pacCancel
+	pacFac := e.pacFactory
+	parent := e.runCtx
+	e.mu.Unlock()
+	if !pacActive || pacFac == nil || parent == nil {
+		return nil
+	}
+	if pacCancel != nil {
+		pacCancel()
+	}
+	var lastErr error
+	for attempt := 0; attempt < 3; attempt++ {
+		time.Sleep(150 * time.Millisecond)
+		newPAC, err := pacFac(cfgCopy)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		if err := e.startPAC(parent, newPAC); err != nil {
+			lastErr = err
+			continue
+		}
+		e.mu.Lock()
+		usedNow := e.lastUsedBytes
+		e.mu.Unlock()
+		_ = newPAC.SetCapMbps(e.computeEffectiveVideoCap(time.Now().UTC(), usedNow))
+		return nil
+	}
+	e.mu.Lock()
+	e.pacActive = false
+	e.pac = nil
+	e.mu.Unlock()
+	return lastErr
 }
 
 func pruneOldDiagnostics(dataDir string, cutoff time.Time) {

@@ -142,7 +142,7 @@
     <section class="card hero" aria-live="polite">
       <div class="kicker" data-i18n="savingsTitle">Real-Time Savings</div>
       <div class="big"><span id="savedTotal">0.0 MB</span> <small id="savedPct" data-i18n="estAvoided">estimated avoided</small></div>
-      <div class="note" data-i18n="savingsNote">Exact measured counters and conservative estimates (15 KB per blocked DNS query; avoided video bitrate above cap only while saturated).</div>
+      <div class="note" data-i18n="savingsNote">Exact measured counters and conservative estimates (8 KB per blocked DNS query; avoided video bitrate above cap only while saturated).</div>
       <div class="split">
         <div class="mini">
           <div class="mini-label"><span data-i18n="lanExcluded">LAN Excluded</span> · <span class="tag-exact" data-i18n="exact">EXACT</span></div>
@@ -358,7 +358,16 @@ function applyLang() {
 document.getElementById("langBtn").addEventListener("click", () => {
   lang = lang === "en" ? "ar" : "en";
   applyLang();
+  poll();
 });
+
+let actionErrUntil = 0;
+function showActionError(msg) {
+  const banner = document.getElementById("errorBanner");
+  banner.textContent = msg;
+  banner.classList.add("show");
+  actionErrUntil = Date.now() + 5000;
+}
 
 function fmtMB(bytes) {
   const b = Number(bytes) || 0;
@@ -384,7 +393,9 @@ async function poll() {
       banner.classList.add("show");
       return;
     }
-    banner.classList.remove("show");
+    if (Date.now() >= actionErrUntil) {
+      banner.classList.remove("show");
+    }
     const s = data.status;
     const d = I18N[lang];
     document.getElementById("subtitle").textContent =
@@ -425,7 +436,8 @@ async function poll() {
         : "";
       const schedNote = s.schedule_active ? " · saver schedule" : "";
       const hrNote = s.hourly_burn_gb >= 0.1 ? " · " + s.hourly_burn_gb.toFixed(1) + " GB/hr" : "";
-      document.getElementById("budgetText").textContent = bLbl + ": " + perDay + " GB/day · " + s.days_left + "d left" + hrNote + offNote + emptyNote + schedNote;
+      const tierNote = s.network_tier === "mobile_hotspot" ? " · hotspot auto-save" : "";
+      document.getElementById("budgetText").textContent = bLbl + ": " + perDay + " GB/day · " + s.days_left + "d left" + hrNote + tierNote + offNote + emptyNote + schedNote;
     }
     if (s.hourly_brake_active && s.hourly_warning) {
       banner.textContent = s.hourly_warning;
@@ -538,7 +550,7 @@ document.getElementById("saveCapBtn").addEventListener("click", async () => {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ cap_gb: val })
     });
-    const out = await res.json();
+    const out = await res.json().catch(() => ({ ok: false, error: "HTTP " + res.status }));
     msg.textContent = out.ok ? I18N[lang].saved : (out.error || I18N[lang].failed);
     if (out.ok) poll();
   } catch (e) {
@@ -559,7 +571,7 @@ document.getElementById("saveRenewalBtn").addEventListener("click", async () => 
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ renewal_day: val })
     });
-    const out = await res.json();
+    const out = await res.json().catch(() => ({ ok: false, error: "HTTP " + res.status }));
     msg.textContent = out.ok ? I18N[lang].saved : (out.error || I18N[lang].failed);
     if (out.ok) {
       document.getElementById("renewalInput").value = "";
@@ -582,7 +594,7 @@ document.getElementById("saveIspBtn").addEventListener("click", async () => {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ isp_used_gb: val })
     });
-    const out = await res.json();
+    const out = await res.json().catch(() => ({ ok: false, error: "HTTP " + res.status }));
     msg.textContent = out.ok ? I18N[lang].saved : (out.error || I18N[lang].failed);
     if (out.ok) poll();
   } catch (e) {
@@ -591,21 +603,45 @@ document.getElementById("saveIspBtn").addEventListener("click", async () => {
 });
 document.querySelectorAll("[data-profile]").forEach(btn => {
   btn.addEventListener("click", async () => {
-    await fetch("/api/profile", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ profile: btn.getAttribute("data-profile") })
-    });
-    poll();
+    const banner = document.getElementById("errorBanner");
+    try {
+      const res = await fetch("/api/profile", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ profile: btn.getAttribute("data-profile") })
+      });
+      const out = await res.json().catch(() => ({ ok: false, error: "HTTP " + res.status }));
+      if (!res.ok || !out.ok) {
+        showActionError(out.error || I18N[lang].failed);
+        return;
+      }
+      actionErrUntil = 0;
+      banner.classList.remove("show");
+      poll();
+    } catch (e) {
+      showActionError(I18N[lang].failed + ": " + e.message);
+    }
   });
 });
 async function sendToggle(cmd, cur) {
-  await fetch("/api/toggle", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ cmd, value: !cur })
-  });
-  poll();
+  const banner = document.getElementById("errorBanner");
+  try {
+    const res = await fetch("/api/toggle", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ cmd, value: !cur })
+    });
+    const out = await res.json().catch(() => ({ ok: false, error: "HTTP " + res.status }));
+    if (!res.ok || !out.ok) {
+      showActionError(out.error || I18N[lang].failed);
+      return;
+    }
+    actionErrUntil = 0;
+    banner.classList.remove("show");
+    poll();
+  } catch (e) {
+    showActionError(I18N[lang].failed + ": " + e.message);
+  }
 }
 document.getElementById("btnAutoQ").addEventListener("click", () => sendToggle("set_auto_quality", window._lastStatus && window._lastStatus.auto_quality));
 document.getElementById("btnSocial").addEventListener("click", () => sendToggle("set_social_video", window._lastStatus && window._lastStatus.social_video));

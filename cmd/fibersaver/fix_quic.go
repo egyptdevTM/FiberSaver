@@ -308,16 +308,24 @@ func revertQUICPoliciesOnly(backupPath string, dryRun bool) error {
 	if err != nil {
 		return err
 	}
+	var errs []error
+	reverted := 0
 	for _, e := range revert {
 		if e.Existed {
 			if err := reg.WriteDWORD(e.Hive, e.Key, e.ValueName, e.PreviousValue); err != nil {
-				return err
+				errs = append(errs, fmt.Errorf("restore %s: %w", e.PolicyID, err))
+				continue
 			}
 		} else {
 			if err := reg.DeleteValue(e.Hive, e.Key, e.ValueName); err != nil {
-				return err
+				errs = append(errs, fmt.Errorf("delete %s: %w", e.PolicyID, err))
+				continue
 			}
 		}
+		reverted++
+	}
+	if len(errs) > 0 {
+		return errors.Join(errs...)
 	}
 	if len(keep) == 0 {
 		_ = os.Remove(backupPath)
@@ -327,6 +335,6 @@ func revertQUICPoliciesOnly(backupPath string, dryRun bool) error {
 			return err
 		}
 	}
-	fmt.Printf("ok: reverted %d QuicAllowed policy entry(s) (other policies preserved)\n", len(revert))
+	fmt.Printf("ok: reverted %d QuicAllowed policy entry(s) (other policies preserved)\n", reverted)
 	return nil
 }

@@ -14,7 +14,7 @@ import (
 
 // ListSubinterfaceMTUs queries current IPv4 MTU values via netsh.exe.
 func ListSubinterfaceMTUs(ctx context.Context) ([]SubinterfaceMTU, error) {
-	out, err := exec.CommandContext(ctx, "netsh.exe", "interface", "ipv4", "show", "subinterfaces").CombinedOutput()
+	out, err := exec.CommandContext(ctx, system32Tool("netsh.exe"), "interface", "ipv4", "show", "subinterfaces").CombinedOutput()
 	if err != nil {
 		return nil, fmt.Errorf("netsh show subinterfaces: %w (%s)", err, strings.TrimSpace(string(out)))
 	}
@@ -34,7 +34,7 @@ func ProbePathMTU(ctx context.Context, host string) (int, error) {
 			if ctx.Err() != nil {
 				return false
 			}
-			out, _ := exec.CommandContext(ctx, "ping.exe", "-n", "1", "-f", "-l", strconv.Itoa(payload), "-w", "1200", target).CombinedOutput()
+			out, _ := exec.CommandContext(ctx, system32Tool("ping.exe"), "-n", "1", "-f", "-l", strconv.Itoa(payload), "-w", "1200", target).CombinedOutput()
 			if IsPingReplyOK(string(out)) {
 				return true
 			}
@@ -62,7 +62,7 @@ func SetInterfaceMTU(ctx context.Context, alias string, mtu int) error {
 	if name == "" {
 		return fmt.Errorf("interface alias must not be empty")
 	}
-	out, err := exec.CommandContext(ctx, "netsh.exe", "interface", "ipv4", "set", "subinterface", name, "mtu="+strconv.Itoa(mtu), "store=persistent").CombinedOutput()
+	out, err := exec.CommandContext(ctx, system32Tool("netsh.exe"), "interface", "ipv4", "set", "subinterface", name, "mtu="+strconv.Itoa(mtu), "store=persistent").CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("netsh set mtu %s=%d: %w (%s)", name, mtu, err, strings.TrimSpace(string(out)))
 	}
@@ -124,11 +124,17 @@ func RevertSavedMTU(ctx context.Context, backupPath string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	var errs []error
+	restored := 0
 	for _, e := range b.Entries {
 		if err := SetInterfaceMTU(ctx, e.Alias, e.PreviousMTU); err != nil {
-			return 0, err
+			errs = append(errs, fmt.Errorf("restore MTU %s: %w", e.Alias, err))
+			continue
 		}
+		restored++
 	}
-	_ = os.Remove(backupPath)
-	return len(b.Entries), nil
+	if len(errs) == 0 {
+		_ = os.Remove(backupPath)
+	}
+	return restored, errors.Join(errs...)
 }

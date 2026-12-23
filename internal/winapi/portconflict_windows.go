@@ -80,12 +80,15 @@ func listeningPIDsOnPort(port uint16, includeUDP bool) map[uint32]struct{} {
 	out := make(map[uint32]struct{})
 	wantPort := uint32(port)
 
-	// IPv4 TCP listeners (MIB_TCPROW_OWNER_MODULE: LocalPort @ +8 big-endian, OwningPid @ +20).
-	if buf := fetchExtendedTCPTable(afInet); len(buf) >= 4 {
+	// IPv4 TCP listeners (table[0] @ +8, MIB_TCPROW_OWNER_MODULE: State @ +0, LocalPort @ +8 BE, OwningPid @ +20).
+	if buf := fetchExtendedTCPTable(afInet); len(buf) >= tcpTableHeaderSize {
 		count := int(binary.LittleEndian.Uint32(buf[:4]))
-		const rowSize = 160
-		for i := 0; i < count && 4+(i+1)*rowSize <= len(buf); i++ {
-			off := 4 + i*rowSize
+		for i := 0; i < count && tcpTableHeaderSize+(i+1)*tcpRow4Size <= len(buf); i++ {
+			off := tcpTableHeaderSize + i*tcpRow4Size
+			state := binary.LittleEndian.Uint32(buf[off : off+4])
+			if state != mibTCPStateListen {
+				continue
+			}
 			lp := uint32(binary.BigEndian.Uint16(buf[off+8 : off+10]))
 			pid := binary.LittleEndian.Uint32(buf[off+20 : off+24])
 			if lp == wantPort && pid > 0 {
@@ -93,14 +96,17 @@ func listeningPIDsOnPort(port uint16, includeUDP bool) map[uint32]struct{} {
 			}
 		}
 	}
-	// IPv6 TCP listeners (MIB_TCP6ROW_OWNER_MODULE: LocalPort @ +20 big-endian, OwningPid @ +52).
-	if buf := fetchExtendedTCPTable(afInet6); len(buf) >= 4 {
+	// IPv6 TCP listeners (table[0] @ +8, MIB_TCP6ROW_OWNER_MODULE: LocalPort @ +20 BE, State @ +48, OwningPid @ +52).
+	if buf := fetchExtendedTCPTable(afInet6); len(buf) >= tcpTableHeaderSize {
 		count := int(binary.LittleEndian.Uint32(buf[:4]))
-		const row6Size = 192
-		for i := 0; i < count && 4+(i+1)*row6Size <= len(buf); i++ {
-			off := 4 + i*row6Size
+		for i := 0; i < count && tcpTableHeaderSize+(i+1)*tcpRow6Size <= len(buf); i++ {
+			off := tcpTableHeaderSize + i*tcpRow6Size
+			state := binary.LittleEndian.Uint32(buf[off+tcpRow6StateOffset : off+tcpRow6StateOffset+4])
+			if state != mibTCPStateListen {
+				continue
+			}
 			lp := uint32(binary.BigEndian.Uint16(buf[off+20 : off+22]))
-			pid := binary.LittleEndian.Uint32(buf[off+52 : off+56])
+			pid := binary.LittleEndian.Uint32(buf[off+tcpRow6PIDOffset : off+tcpRow6PIDOffset+4])
 			if lp == wantPort && pid > 0 {
 				out[pid] = struct{}{}
 			}

@@ -1,0 +1,130 @@
+package autocover
+
+import (
+	"math"
+	"strings"
+)
+
+// SafeVideoHost evaluates whether an unknown domain is a strong candidate for
+// fallback video-only pacing without ever touching banking, auth, gov, or game hosts.
+func SafeVideoHost(raw string) bool {
+	d := strings.ToLower(strings.Trim(strings.TrimSpace(raw), "."))
+	if len(d) < 6 || len(d) > 253 || !strings.Contains(d, ".") {
+		return false
+	}
+	for _, r := range d {
+		isAZ := r >= 'a' && r <= 'z'
+		is09 := r >= '0' && r <= '9'
+		if !isAZ && !is09 && r != '-' && r != '.' {
+			return false
+		}
+	}
+	if strings.Contains(d, "..") {
+		return false
+	}
+	// Hard deny-list: never slow banking, government, auth, mail, payment, or game traffic.
+	for _, block := range neverPaceTokens {
+		if strings.Contains(d, block) {
+			return false
+		}
+	}
+	// Match high-confidence video/media delivery tokens.
+	for _, allow := range videoHostTokens {
+		if strings.Contains(d, allow) {
+			return true
+		}
+	}
+	return false
+}
+
+var neverPaceTokens = []string{
+	"bank", "pay", "fawry", "instapay", "vodafonecash", "stripe", "paypal", "visa", "mastercard",
+	".gov", ".edu", "auth", "login", "oauth", "accounts.", "sso.", "signin",
+	"mail", "smtp", "imap", "whatsapp", "signal", "telegram",
+	"riot", "valorant", "steam", "epicgames", "battle.net", "ea.com", "ubisoft", "xbox", "playstation",
+	"windowsupdate", "microsoftonline", "appleid", "icloud",
+}
+
+var videoHostTokens = []string{
+	"video.", "vod.", "hls.", "dash.", "stream.", "streams.", "reels.", "shorts.",
+	"videodelivery", "vcdn", "v-cdn", "googlevideo", "nflxvideo", "tiktokcdn", "twimg.com",
+}
+
+// NetworkTier classifies an active adapter name/media kind for automatic quota tightening.
+type NetworkTier uint8
+
+const (
+	TierHomeFiber NetworkTier = iota
+	TierHotspotOrMobile
+)
+
+func (t NetworkTier) String() string {
+	if t == TierHotspotOrMobile {
+		return "mobile_hotspot"
+	}
+	return "home_fiber"
+}
+
+// ClassifyNetwork detects mobile/tethered/hotspot links automatically so FiberSaver
+// tightens smoothly to 360p + 1.5 GB/hr without manual switching.
+func ClassifyNetwork(mediaKind, adapterDesc string) NetworkTier {
+	m := strings.ToLower(strings.TrimSpace(mediaKind))
+	d := strings.ToLower(strings.TrimSpace(adapterDesc))
+	if m == "wwan" || m == "mobile" || m == "cellular" {
+		return TierHotspotOrMobile
+	}
+	if strings.Contains(d, "remote ndis") || strings.Contains(m, "remote ndis") {
+		return TierHotspotOrMobile
+	}
+	tokens := splitAlphaNum(m + " " + d)
+	for _, kw := range []string{"rndis", "tether", "tethering", "hotspot", "mobile", "cellular", "lte", "5g", "usbnet", "iphone", "android"} {
+		if tokens[kw] {
+			return TierHotspotOrMobile
+		}
+	}
+	return TierHomeFiber
+}
+
+func splitAlphaNum(s string) map[string]bool {
+	out := make(map[string]bool)
+	fields := strings.FieldsFunc(s, func(r rune) bool {
+		return !((r >= 'a' && r <= 'z') || (r >= '0' && r <= '9'))
+	})
+	for _, f := range fields {
+		out[f] = true
+	}
+	return out
+}
+
+// AutoTightenTargets returns safe, non-jarring video and hourly caps for a detected network tier.
+// A configuredHourlyGB of 0 explicitly disables the hourly emergency brake.
+func AutoTightenTargets(tier NetworkTier, configuredCapMbps, configuredHourlyGB float64) (videoMbps, hourlyGB float64) {
+	videoMbps = configuredCapMbps
+	if math.IsNaN(videoMbps) || math.IsInf(videoMbps, 0) || videoMbps <= 0 {
+		videoMbps = 2.0
+	}
+	hourlyGB = configuredHourlyGB
+	if math.IsNaN(hourlyGB) || math.IsInf(hourlyGB, 0) || hourlyGB < 0 {
+		hourlyGB = 3.0
+	}
+	if tier == TierHotspotOrMobile {
+		if videoMbps > 1.0 {
+			videoMbps = 1.0 // 360p on hotspot/mobile
+		}
+		if hourlyGB > 1.5 {
+			hourlyGB = 1.5
+		}
+	}
+	return videoMbps, hourlyGB
+}
+
+// IsUnknownHeavyProcess reports whether an unlisted process exceeded the quiet fallback threshold
+// (150 MB within a short window) so users still get coverage without static allowlist gaps.
+func IsUnknownHeavyProcess(name string, windowBytes int64) bool {
+	const threshold = int64(150 * 1_000_000)
+	low := strings.ToLower(strings.TrimSpace(name))
+	if low == "" || low == "unattributed" || low == "system" {
+		return false
+	}
+	return windowBytes >= threshold
+}

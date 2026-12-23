@@ -2,6 +2,7 @@ package hourly
 
 import (
 	"fmt"
+	"math"
 	"time"
 )
 
@@ -69,15 +70,16 @@ func (g *Guard) Record(now time.Time, cumulativeBytes int64, capGB float64, topA
 	}
 	burnGB := float64(hourBytes) / 1_000_000_000.0
 
-	if capGB <= 0 {
+	if math.IsNaN(capGB) || math.IsInf(capGB, 0) || capGB <= 0 {
 		g.brakeActive = false
 		return Status{HourBytes: hourBytes, BurnGBPerHour: burnGB, CapGBPerHour: 0}
 	}
 
-	capBytes := int64(capGB * 1_000_000_000.0)
-	if !g.brakeActive && hourBytes >= capBytes {
+	capBytes := capGB * 1_000_000_000.0
+	hourBytesF := float64(hourBytes)
+	if !g.brakeActive && hourBytesF >= capBytes {
 		g.brakeActive = true
-	} else if g.brakeActive && float64(hourBytes) < float64(capBytes)*ReleaseHysteresis {
+	} else if g.brakeActive && hourBytesF < capBytes*ReleaseHysteresis {
 		g.brakeActive = false
 	}
 

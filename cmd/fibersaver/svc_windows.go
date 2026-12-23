@@ -5,9 +5,11 @@ package main
 import (
 	"context"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -80,6 +82,9 @@ func (h *scmHandler) Execute(_ []string, r <-chan svc.ChangeRequest, changes cha
 }
 
 func runServiceLoop(ctx context.Context, cfg config.Config, pipeName string, interval time.Duration) error {
+	if cfg.EnsureZeroKnowledgeDefaults() {
+		_ = config.Save(filepath.Join(cfg.DataDir, "config.json"), cfg)
+	}
 	st, err := sqlite.Open(ctx, cfg.DBPath())
 	if err != nil {
 		return fmt.Errorf("open sqlite %s: %w", cfg.DBPath(), err)
@@ -112,7 +117,7 @@ func runServiceLoop(ctx context.Context, cfg config.Config, pipeName string, int
 	eng.SetDefender(winapi.ReadDefenderStatus(reg))
 	eng.SetDNSFactory(buildConfiguredDNSProxy)
 	eng.SetPACFactory(func(c config.Config) (*pacproxy.Server, error) {
-		winapi.ClearLocalPortConflicts(18881, false)
+		clearPortFromAddr(c.PACListenAddr, false)
 		return pacproxy.New(pacproxy.Config{
 			ListenAddr: c.PACListenAddr,
 			CapMbps:    c.PACCapMbps,
@@ -127,6 +132,7 @@ func runServiceLoop(ctx context.Context, cfg config.Config, pipeName string, int
 		}
 	}
 	if cfg.PACEnabled {
+		clearPortFromAddr(cfg.PACListenAddr, false)
 		if pacSrv, pErr := pacproxy.New(pacproxy.Config{
 			ListenAddr: cfg.PACListenAddr,
 			CapMbps:    cfg.PACCapMbps,
@@ -240,6 +246,7 @@ func ensureServiceRunning(dataDir string) (string, error) {
 func buildConfiguredDNSProxy(cfg config.Config) (*dnsproxy.Proxy, error) {
 	flt := dnsfilter.New(true)
 	listPath := cfg.BlocklistPath()
+	var fetchURL string
 	if fh, err := os.Open(listPath); err == nil {
 		_, _, loadErr := flt.LoadAdblock(fh)
 		_ = fh.Close()
@@ -249,25 +256,14 @@ func buildConfiguredDNSProxy(cfg config.Config) (*dnsproxy.Proxy, error) {
 	} else if cfg.DNSBlocklistPreset != "" {
 		freeBytes, fErr := winapi.FreeDiskBytes(cfg.DataDir)
 		const minFetchFree = uint64(512 << 20)
-		if fErr == nil && freeBytes < minFetchFree {
-			// Skip multi-MB blocklist downloads on nearly-full drives.
-			goto startProxy
-		}
-		if presetURL, pErr := listfetch.PresetURL(cfg.DNSBlocklistPreset); pErr == nil {
-			go func() {
-				ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
-				defer cancel()
-				if _, fErr := listfetch.New(20 * time.Second).Fetch(ctx, presetURL, listPath); fErr == nil {
-					if rfh, oErr := os.Open(listPath); oErr == nil {
-						_, _, _ = flt.LoadAdblock(rfh)
-						_ = rfh.Close()
-					}
-				}
-			}()
+		// Skip multi-MB blocklist downloads on nearly-full drives.
+		if fErr != nil || freeBytes >= minFetchFree {
+			if presetURL, pErr := listfetch.PresetURL(cfg.DNSBlocklistPreset); pErr == nil {
+				fetchURL = presetURL
+			}
 		}
 	}
 
-startProxy:
 	cfg.UpgradeLegacyUpstreams()
 	upstreams := cfg.DNSUpstreams
 	if len(upstreams) == 0 {
@@ -277,18 +273,46 @@ startProxy:
 	if listen == "" {
 		listen = "127.0.0.1:53"
 	}
-	if strings.HasSuffix(listen, ":53") {
-		winapi.ClearLocalPortConflicts(53, true)
-	}
+	clearPortFromAddr(listen, true)
 	if cfg.StudyMode {
 		flt.SetExtraBlocked(dnsfilter.StudyModeDomains)
 	}
-	return dnsproxy.New(dnsproxy.Config{
+	proxy, err := dnsproxy.New(dnsproxy.Config{
 		ListenAddr:   listen,
 		Upstreams:    upstreams,
 		Timeout:      3 * time.Second,
 		AllowLANOnly: cfg.LANDNSEnabled,
 	}, flt, dnsfilter.NewDomainCache())
+	if err != nil {
+		return nil, err
+	}
+	if fetchURL != "" {
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+			defer cancel()
+			if _, fErr := listfetch.New(20 * time.Second).Fetch(ctx, fetchURL, listPath); fErr == nil {
+				if rfh, oErr := os.Open(listPath); oErr == nil {
+					if _, _, lErr := flt.LoadAdblock(rfh); lErr == nil {
+						proxy.ClearResponseCache()
+					}
+					_ = rfh.Close()
+				}
+			}
+		}()
+	}
+	return proxy, nil
+}
+
+func clearPortFromAddr(addr string, includeUDP bool) {
+	_, portStr, err := net.SplitHostPort(strings.TrimSpace(addr))
+	if err != nil {
+		return
+	}
+	port, err := strconv.ParseUint(portStr, 10, 16)
+	if err != nil || port == 0 {
+		return
+	}
+	winapi.ClearLocalPortConflicts(uint16(port), includeUDP)
 }
 
 func system32Exe(name string) string {

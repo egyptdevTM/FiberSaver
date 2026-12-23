@@ -1,6 +1,7 @@
 package budget
 
 import (
+	"math"
 	"testing"
 	"time"
 )
@@ -65,5 +66,11 @@ func TestStepDownCapNeverExceedsPreferred(t *testing.T) {
 	}
 	if got := StepDownCap(CapMbps360p, LevelSaveHard); got != CapMbps240p {
 		t.Fatalf("got %.1f, want 0.5", got)
+	}
+	if got := StepDownCap(math.NaN(), LevelSafe); got != CapMbps720p {
+		t.Fatalf("expected NaN preferred cap to default to 720p, got %v", got)
+	}
+	if got := StepDownCap(math.Inf(1), LevelSafe); got != CapMbps720p {
+		t.Fatalf("expected Inf preferred cap to default to 720p, got %v", got)
 	}
 }

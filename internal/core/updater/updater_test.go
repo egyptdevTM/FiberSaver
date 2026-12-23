@@ -22,6 +22,8 @@ func TestIsNewerVersion(t *testing.T) {
 		{"0.5.0", "1.0.0", true},
 		{"0.5.1", "0.5.0", false},
 		{"0.5.0", "0.5.0", false},
+		{"0.14.0+win-amd64", "0.14.0", false},
+		{"0.14.0-rc1+win", "0.14.0", true},
 	}
 	for _, tc := range tests {
 		got, err := IsNewerVersion(tc.cur, tc.next)

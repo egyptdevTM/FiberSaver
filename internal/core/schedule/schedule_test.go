@@ -1,6 +1,7 @@
 package schedule
 
 import (
+	"math"
 	"testing"
 	"time"
 )
@@ -30,5 +31,11 @@ func TestRuleActiveSameDayAndOvernight(t *testing.T) {
 
 	if err := (Rule{Enabled: true, StartHour: 10, EndHour: 10, CapMbps: 1}).Validate(); err == nil {
 		t.Fatalf("expected validation error for equal start/end hours")
+	}
+	if err := (Rule{Enabled: true, StartHour: 22, EndHour: 8, CapMbps: math.NaN()}).Validate(); err == nil {
+		t.Fatalf("expected validation error for NaN cap")
+	}
+	if err := (Rule{Enabled: true, StartHour: 22, EndHour: 8, CapMbps: math.Inf(1)}).Validate(); err == nil {
+		t.Fatalf("expected validation error for Inf cap")
 	}
 }

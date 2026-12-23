@@ -88,7 +88,7 @@ const (
 
 // AddSublayer registers a dynamic WFP sublayer for FiberSaver's rules.
 func (s *WFPSession) AddSublayer(key windows.GUID, name, description string, weight uint16) error {
-	if s == nil || s.handle == 0 {
+	if s == nil {
 		return fmt.Errorf("WFP session is not open")
 	}
 	namePtr, err := windows.UTF16PtrFromString(name)
@@ -103,6 +103,11 @@ func (s *WFPSession) AddSublayer(key windows.GUID, name, description string, wei
 		SubLayerKey: key,
 		DisplayData: FwpmDisplayData0{Name: namePtr, Description: descPtr},
 		Weight:      weight,
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.handle == 0 {
+		return fmt.Errorf("WFP session is not open")
 	}
 	// FWP_E_ALREADY_EXISTS: sublayer already registered in this dynamic session.
 	const fwpAlreadyExists uintptr = 0x80320009
@@ -137,7 +142,7 @@ func (s *WFPSession) BlockDoT() ([]uint64, error) {
 // BlockRemotePort adds dynamic outbound IPv4+IPv6 block filters for protocol (TCP=6, UDP=17)
 // and remote port (e.g., 53 or 853) inside the specified sublayer.
 func (s *WFPSession) BlockRemotePort(sublayer windows.GUID, name string, proto uint8, port uint16) ([]uint64, error) {
-	if s == nil || s.handle == 0 {
+	if s == nil {
 		return nil, fmt.Errorf("WFP session is not open")
 	}
 	if proto != 6 && proto != 17 {
@@ -169,6 +174,12 @@ func (s *WFPSession) BlockRemotePort(sublayer windows.GUID, name string, proto u
 		},
 	}
 
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.handle == 0 {
+		return nil, fmt.Errorf("WFP session is not open")
+	}
+
 	var ids []uint64
 	for _, layer := range []windows.GUID{layerALEAuthConnectV4, layerALEAuthConnectV6} {
 		filter := FwpmFilter0{
@@ -189,7 +200,7 @@ func (s *WFPSession) BlockRemotePort(sublayer windows.GUID, name string, proto u
 		)
 		if r1 != 0 {
 			for _, prev := range ids {
-				_ = s.DeleteFilter(prev)
+				_ = s.deleteFilterLocked(prev)
 			}
 			return nil, fmt.Errorf("FwpmFilterAdd0(port=%d) failed: %w", port, syscall.Errno(r1))
 		}

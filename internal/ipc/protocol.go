@@ -111,6 +111,7 @@ type StatusPayload struct {
 	HourlyCapGB          float64      `json:"hourly_cap_gb,omitempty"`
 	HourlyBrakeActive    bool         `json:"hourly_brake_active,omitempty"`
 	HourlyWarning        string       `json:"hourly_warning,omitempty"`
+	NetworkTier          string       `json:"network_tier,omitempty"`
 	BurstAlert           *burst.Alert `json:"burst_alert,omitempty"`
 	ServiceAllocMB       float64      `json:"service_alloc_mb"`
 	ServiceSysMB     float64 `json:"service_sys_mb"`

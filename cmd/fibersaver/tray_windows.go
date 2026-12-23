@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -825,9 +826,13 @@ func (a *trayApp) setToast(msg string, isErr bool, ttl time.Duration) {
 
 func (a *trayApp) applyResponse(resp ipc.Response, top []ipc.TopProcessEntry, err error) {
 	if err != nil || !resp.OK || resp.Status == nil {
-		if err == nil && !resp.OK && strings.Contains(resp.Error, "administrator privileges required") && a.lastStatus != nil {
+		if err == nil && !resp.OK && resp.Error != "" && a.lastStatus != nil {
 			a.toastDone = ""
-			a.setToast("Admin required", true, 5*time.Second)
+			msg := resp.Error
+			if strings.Contains(msg, "administrator privileges required") {
+				msg = "Admin required"
+			}
+			a.setToast(msg, true, 5*time.Second)
 			a.invalidate()
 			return
 		}
@@ -883,7 +888,7 @@ func (a *trayApp) applyResponse(resp ipc.Response, top []ipc.TopProcessEntry, er
 func (a *trayApp) saveCapFromEdit() {
 	raw := strings.TrimSpace(getWindowText(a.editCap))
 	val, err := strconv.ParseFloat(raw, 64)
-	if err != nil || val < 0.1 || val > 100000 {
+	if err != nil || math.IsNaN(val) || math.IsInf(val, 0) || val < 0.1 || val > 100000 {
 		a.capNote = "0.1-100000"
 		a.setToast("Enter cap 0.1 to 100000 GB", true, 4*time.Second)
 		a.invalidate()
@@ -1178,6 +1183,9 @@ func (a *trayApp) render(cw, ch int) {
 			}
 			if st.HourlyBurnGB >= 0.2 {
 				cycleStr = fmt.Sprintf("%.1f GB/hr  ·  %s", st.HourlyBurnGB, cycleStr)
+			}
+			if st.NetworkTier == "mobile_hotspot" {
+				cycleStr = "Hotspot  ·  " + cycleStr
 			}
 		} else if st.RenewalDay > 0 {
 			cycleStr = fmt.Sprintf("%s to %s  ·  Day %d", st.CycleStart, st.CycleEnd, st.RenewalDay)
@@ -1784,6 +1792,11 @@ func (a *trayApp) handleCommand(id int) {
 			next = false
 		}
 		a.setToast("Updating social video...", false, 0)
+		if next {
+			a.toastDone = "Social video ON"
+		} else {
+			a.toastDone = "Social video OFF"
+		}
 		a.dispatchIPC(ipc.Request{Cmd: "set_social_video", Value: &next}, false)
 		a.invalidate()
 	case idMenuAutoQ:
@@ -1792,6 +1805,11 @@ func (a *trayApp) handleCommand(id int) {
 			next = false
 		}
 		a.setToast("Updating auto quality...", false, 0)
+		if next {
+			a.toastDone = "Auto quality ON"
+		} else {
+			a.toastDone = "Auto quality OFF"
+		}
 		a.dispatchIPC(ipc.Request{Cmd: "set_auto_quality", Value: &next}, false)
 		a.invalidate()
 	case idMenuStudy:
@@ -1800,16 +1818,33 @@ func (a *trayApp) handleCommand(id int) {
 			next = false
 		}
 		a.setToast("Updating study mode...", false, 0)
+		if next {
+			a.toastDone = "Study mode ON"
+		} else {
+			a.toastDone = "Study mode OFF"
+		}
 		a.dispatchIPC(ipc.Request{Cmd: "set_study_mode", Value: &next}, false)
 		a.invalidate()
 	case idMenuProfWE:
+		a.setToast("Switching profile...", false, 0)
+		a.toastDone = "Profile: WE Home"
 		a.dispatchIPC(ipc.Request{Cmd: "set_profile", Profile: "we-home"}, false)
+		a.invalidate()
 	case idMenuProfVoda:
+		a.setToast("Switching profile...", false, 0)
+		a.toastDone = "Profile: Vodafone Hotspot"
 		a.dispatchIPC(ipc.Request{Cmd: "set_profile", Profile: "vodafone-hotspot"}, false)
+		a.invalidate()
 	case idMenuProfStudy:
+		a.setToast("Switching profile...", false, 0)
+		a.toastDone = "Profile: Study"
 		a.dispatchIPC(ipc.Request{Cmd: "set_profile", Profile: "study"}, false)
+		a.invalidate()
 	case idMenuProfBal:
+		a.setToast("Switching profile...", false, 0)
+		a.toastDone = "Profile: Balanced"
 		a.dispatchIPC(ipc.Request{Cmd: "set_profile", Profile: "balanced"}, false)
+		a.invalidate()
 	case idMenuPAC480, idBtn480:
 		a.setToast("Updating video cap...", false, 0)
 		a.toastDone = "Video cap: 480p"
@@ -1861,11 +1896,10 @@ func (a *trayApp) handleCommand(id int) {
 			a.mu.Lock()
 			a.bootstrapNote = note
 			a.mu.Unlock()
-			a.toast = note
 			a.dispatchIPC(ipc.Request{Cmd: "status"}, false)
 		}()
 	case idMenuRestart, idBtnRestart:
-		a.toast = "Restarting service..."
+		a.setToast("Restarting service...", false, 0)
 		a.invalidate()
 		go func() {
 			note := "Service restarted"
@@ -1881,7 +1915,6 @@ func (a *trayApp) handleCommand(id int) {
 			a.mu.Lock()
 			a.bootstrapNote = note
 			a.mu.Unlock()
-			a.toast = note
 			a.dispatchIPC(ipc.Request{Cmd: "status"}, true)
 		}()
 	case idMenuRevert:
@@ -1913,7 +1946,6 @@ func (a *trayApp) handleCommand(id int) {
 			a.mu.Lock()
 			a.bootstrapNote = note
 			a.mu.Unlock()
-			a.toast = note
 			a.dispatchIPC(ipc.Request{Cmd: "status"}, false)
 		}()
 	case idMenuUninstall:

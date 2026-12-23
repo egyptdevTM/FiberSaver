@@ -8,7 +8,7 @@ import (
 )
 
 const (
-	maxRespCacheEntries = 2048
+	maxRespCacheEntries = 1024
 	minCacheTTL         = 30 * time.Second
 	maxCacheTTL         = 3600 * time.Second
 )
@@ -73,8 +73,8 @@ func (c *respCache) put(domain string, qtype uint16, resp []byte, ttl time.Durat
 	if domain == "" || len(resp) < dnsHeaderLen || len(resp) > maxDNSPacket {
 		return
 	}
-	// Cache only NOERROR responses (RCODE == 0).
-	if resp[3]&0x0F != 0 {
+	// Cache only complete NOERROR responses (QR=1, TC=0, RCODE=0).
+	if (resp[2]&0x80) == 0 || (resp[2]&0x02) != 0 || (resp[3]&0x0F) != 0 {
 		return
 	}
 	if ttl <= 0 {
@@ -148,6 +148,10 @@ func parseMinAnswerTTL(resp []byte) time.Duration {
 			break
 		}
 		ttl := binary.BigEndian.Uint32(resp[next+4 : next+8])
+		// RFC 2181 section 8: TTLs with the MSB set must be treated as 0.
+		if ttl&0x80000000 != 0 {
+			ttl = 0
+		}
 		rdLen := int(binary.BigEndian.Uint16(resp[next+8 : next+10]))
 		off = next + 10 + rdLen
 		if off > len(resp) {
@@ -175,6 +179,9 @@ func skipName(msg []byte, off int) (int, error) {
 				return 0, errBadName
 			}
 			return off + 2, nil
+		}
+		if l&0xC0 != 0 {
+			return 0, errBadName
 		}
 		off += 1 + l
 	}
