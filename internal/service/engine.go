@@ -26,7 +26,7 @@ import (
 )
 
 const (
-	Version             = "0.9.0"
+	Version             = "0.9.1"
 	metaLastNICCounters = "last_nic_counters"
 	metaSavingsCycle    = "savings_cycle_v1"
 
@@ -290,9 +290,27 @@ func (e *Engine) HandleIPCWithAuth(req ipc.Request, callerAdmin bool) ipc.Respon
 		e.mu.Lock()
 		e.pauseForGames = *req.Value
 		pausedNow := e.pauseForGames
+		pacSrv := e.pac
+		baseCap := e.cfg.PACCapMbps
+		usedNow := e.lastUsedBytes
+		capBytes := e.cfg.CapBytes()
 		e.mu.Unlock()
 		if pausedNow {
 			e.ClearDynamicFilters()
+			if pacSrv != nil {
+				_ = pacSrv.SetCapMbps(100.0)
+			}
+		} else if pacSrv != nil && baseCap > 0 {
+			targetCap := baseCap
+			if capBytes > 0 {
+				pct := (float64(usedNow) / float64(capBytes)) * 100.0
+				if pct >= 90.0 && targetCap > 2.0 {
+					targetCap = 2.0
+				} else if pct >= 75.0 && targetCap > 2.5 {
+					targetCap = 2.5
+				}
+			}
+			_ = pacSrv.SetCapMbps(targetCap)
 		}
 		st := e.statusPayload()
 		return ipc.Response{OK: true, Status: &st}
@@ -402,11 +420,13 @@ func (e *Engine) HandleIPCWithAuth(req ipc.Request, callerAdmin bool) ipc.Respon
 		e.cfg.PACCapMbps = req.Mbps
 		cfgCopy := e.cfg
 		pacSrv := e.pac
+		paused := e.pauseForGames
 		e.mu.Unlock()
 		if err := config.Save(filepath.Join(e.cfg.DataDir, "config.json"), cfgCopy); err != nil {
 			return ipc.Response{OK: false, Error: fmt.Sprintf("save PAC cap: %v", err)}
 		}
-		if pacSrv != nil {
+		// Never silently un-pause video pacing when user changes quality preset during a game pause.
+		if pacSrv != nil && !paused {
 			_ = pacSrv.SetCapMbps(req.Mbps)
 		}
 		st := e.statusPayload()
@@ -469,13 +489,19 @@ func (e *Engine) HandleIPCWithAuth(req ipc.Request, callerAdmin bool) ipc.Respon
 		if e.store != nil {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			total, tErr := e.store.TotalBetween(ctx, win.Start, win.End)
-			cancel()
 			if tErr == nil {
 				usedNow = total
 				e.mu.Lock()
 				e.lastUsedBytes = total
 				e.mu.Unlock()
 			}
+			e.savings.RollCycle(win.Start.Format("2006-01-02"))
+			if rawSav, mErr := e.savings.SaveJSON(); mErr == nil {
+				_ = e.store.SetMeta(ctx, metaSavingsCycle, rawSav)
+			}
+			cancel()
+		} else {
+			e.savings.RollCycle(win.Start.Format("2006-01-02"))
 		}
 		if pacSrv != nil && baseCap > 0 && !paused {
 			targetCap := baseCap
@@ -818,12 +844,16 @@ func (e *Engine) takeSnapshot(ctx context.Context) {
 		e.mu.Unlock()
 	}
 
+	e.mu.Lock()
+	cfgSnap := e.cfg
+	e.mu.Unlock()
+
 	infos, err := e.counters.ListAdapterInfo(ctx)
 	if err != nil {
 		e.SetError(fmt.Sprintf("list adapters: %v", err))
 		return
 	}
-	current := SelectCounters(infos, e.cfg.Adapters)
+	current := SelectCounters(infos, cfgSnap.Adapters)
 
 	meteredCount := 0
 	meteredByGUID := make(map[string]bool)
@@ -837,7 +867,7 @@ func (e *Engine) takeSnapshot(ctx context.Context) {
 			}
 		}
 		// Autonomously meter newly connected hardware Ethernet adapters (e.g., new USB tether).
-		if e.cfg.AutoMeterEthernet && !pauseWrites {
+		if cfgSnap.AutoMeterEthernet && !pauseWrites {
 			for _, a := range infos {
 				if a.Hardware && a.Up && a.MediaKind == "ethernet" && !meteredByGUID[strings.ToUpper(a.GUID)] {
 					if mErr := e.meter.SetEthernetMetered(ctx, a.GUID, true); mErr == nil {
@@ -925,7 +955,7 @@ func (e *Engine) takeSnapshot(ctx context.Context) {
 
 	// Update and persist exact LAN-excluded bytes + cycle savings counters.
 	cycleKey := ""
-	if cWin, cErr := ledger.MonthlyCycle(now, e.cfg.RenewalDay); cErr == nil {
+	if cWin, cErr := ledger.MonthlyCycle(now, cfgSnap.RenewalDay); cErr == nil {
 		cycleKey = cWin.Start.Format("2006-01-02")
 	}
 	if cycleKey != "" {
@@ -966,10 +996,10 @@ func (e *Engine) takeSnapshot(ctx context.Context) {
 			e.lastPruneDay = dayKey
 			e.mu.Unlock()
 		}
-		pruneOldDiagnostics(e.cfg.DataDir, now.AddDate(0, 0, -7))
-		if e.cfg.DNSEnabled && e.cfg.DNSBlocklistPreset != "" && !pauseWrites {
-			if presetURL, uErr := listfetch.PresetURL(e.cfg.DNSBlocklistPreset); uErr == nil {
-				listPath := e.cfg.BlocklistPath()
+		pruneOldDiagnostics(cfgSnap.DataDir, now.AddDate(0, 0, -7))
+		if cfgSnap.DNSEnabled && cfgSnap.DNSBlocklistPreset != "" && !pauseWrites {
+			if presetURL, uErr := listfetch.PresetURL(cfgSnap.DNSBlocklistPreset); uErr == nil {
+				listPath := cfgSnap.BlocklistPath()
 				go func() {
 					fCtx, fCancel := context.WithTimeout(context.Background(), 25*time.Second)
 					defer fCancel()
@@ -979,7 +1009,7 @@ func (e *Engine) takeSnapshot(ctx context.Context) {
 		}
 	}
 
-	win, err := ledger.MonthlyCycle(now, e.cfg.RenewalDay)
+	win, err := ledger.MonthlyCycle(now, cfgSnap.RenewalDay)
 	var total int64
 	if err == nil {
 		total, err = e.store.TotalBetween(ctx, win.Start, win.End)
@@ -998,6 +1028,7 @@ func (e *Engine) takeSnapshot(ctx context.Context) {
 	pacSrv := e.pac
 	paused := e.pauseForGames
 	baseCap := e.cfg.PACCapMbps
+	capBytes := e.cfg.CapBytes()
 	e.mu.Unlock()
 
 	// Autonomous adaptive video cap based on monthly quota percentage.
@@ -1005,7 +1036,7 @@ func (e *Engine) takeSnapshot(ctx context.Context) {
 		targetCap := baseCap
 		if paused {
 			targetCap = 100.0
-		} else if capBytes := e.cfg.CapBytes(); capBytes > 0 {
+		} else if capBytes > 0 {
 			pct := (float64(total) / float64(capBytes)) * 100.0
 			if pct >= 90.0 && targetCap > 2.0 {
 				targetCap = 2.0

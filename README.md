@@ -1,4 +1,4 @@
-# FiberSaver
+# <img src="assets/fibersaver.svg" width="32" height="32" align="absmiddle" alt="FiberSaver"> FiberSaver
 
 Single-binary, driverless, HVCI-safe Tier 1 + Tier 1.5 Windows bandwidth saver built with Go 1.27 (`CGO_ENABLED=0`, zero WebView2/Electron/GPU overhead, `requireAdministrator` manifest with Common Controls v6 and Per-Monitor v2 DPI).
 

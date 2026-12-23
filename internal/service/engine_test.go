@@ -244,6 +244,18 @@ func TestStartPACHonestBindStatusAndCollision(t *testing.T) {
 	if err != nil || reloadedCfg.RenewalDay != 15 {
 		t.Fatalf("expected persisted RenewalDay=15, got (%v, %+v)", err, reloadedCfg.RenewalDay)
 	}
+	// Changing video quality preset while paused must persist preference without un-pausing live cap.
+	pauseOn := true
+	if pOn := eng.HandleIPCWithAuth(ipc.Request{Cmd: "pause_games", Value: &pauseOn}, true); !pOn.OK || pOn.Status.Savings.VideoCapMbps != 100.0 {
+		t.Fatalf("expected pause_games=true to uncap immediately to 100.0, got %+v", pOn)
+	}
+	if pResp := eng.HandleIPCWithAuth(ipc.Request{Cmd: "set_pac_cap", Mbps: 3.5}, true); !pResp.OK || pResp.Status.Savings.VideoCapMbps != 100.0 {
+		t.Fatalf("expected live VideoCapMbps to stay paused at 100.0, got %+v", pResp)
+	}
+	pauseOff := false
+	if pOff := eng.HandleIPCWithAuth(ipc.Request{Cmd: "pause_games", Value: &pauseOff}, true); !pOff.OK || pOff.Status.Savings.VideoCapMbps != 3.5 {
+		t.Fatalf("expected pause_games=false to restore saved 3.5 Mbps cap, got %+v", pOff)
+	}
 }
 
 func TestEngineShutdownFlushesSavings(t *testing.T) {

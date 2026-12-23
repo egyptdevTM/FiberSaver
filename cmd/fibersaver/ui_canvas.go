@@ -382,25 +382,27 @@ func (b *pixelBuf) fillHLine(x, y, w int, c rgba) {
 	}
 }
 
-// drawBrandMark draws FiberSaver's rounded teal badge with an antialiased diamond ring.
+// drawBrandMark draws FiberSaver's rounded teal badge with an antialiased diamond ring and inner node.
 func (b *pixelBuf) drawBrandMark(x, y, size int, dark bool) {
-	top := rgb(0x0D9488)
-	bot := rgb(0x0F5F59)
+	top := rgb(0x14B8A6)
+	bot := rgb(0x064E4A)
 	if dark {
 		top = rgb(0x14B8A6)
-		bot = rgb(0x0F766E)
+		bot = rgb(0x0B5C57)
 	}
 	rad := size / 4
 	if rad < 4 {
 		rad = 4
 	}
-	b.drawRoundRect(x, y, size, size, rad, top, bot, rgbaHex(0xFFFFFF, 40), 1.0)
+	b.drawRoundRect(x, y, size, size, rad, top, bot, rgbaHex(0xFFFFFF, 56), 1.0)
 
 	cx := float64(x) + float64(size)*0.5
 	cy := float64(y) + float64(size)*0.5
-	outer := float64(size) * 0.255
-	thick := math.Max(1.8, float64(size)*0.088)
+	outer := float64(size) * 0.25
+	inner := float64(size) * 0.095
+	thick := math.Max(1.6, float64(size)*0.088)
 	white := rgb(0xFFFFFF)
+	mint := rgb(0x99F6E4)
 
 	x0 := x + 1
 	y0 := y + 1
@@ -411,10 +413,15 @@ func (b *pixelBuf) drawBrandMark(x, y, size int, dark bool) {
 		for px := x0; px < x1; px++ {
 			dx := math.Abs(float64(px) + 0.5 - cx)
 			man := (dx + dy) * 0.70710678 // normalized L1 distance
-			ringDist := math.Abs(man - outer*0.78)
+			ringDist := math.Abs(man - outer*0.86)
 			if ringDist < thick+1.0 {
 				a := clamp01(thick*0.52 - ringDist + 0.5)
 				b.blend(px, py, white, a)
+			}
+			coreDist := man - inner
+			if coreDist < 1.0 {
+				a := clamp01(0.5 - coreDist)
+				b.blend(px, py, mint, a)
 			}
 		}
 	}

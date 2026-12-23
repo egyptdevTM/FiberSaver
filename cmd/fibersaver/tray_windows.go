@@ -303,6 +303,7 @@ var (
 	procGetModuleHandleW   = kernel32.NewProc("GetModuleHandleW")
 	procK32EmptyWorkingSet = kernel32.NewProc("K32EmptyWorkingSet")
 	procCreateMutexW       = kernel32.NewProc("CreateMutexW")
+	procRtlMoveMemory      = kernel32.NewProc("RtlMoveMemory")
 
 	procDwmSetWindowAttr = dwmapi.NewProc("DwmSetWindowAttribute")
 
@@ -488,6 +489,9 @@ type trayApp struct {
 	capNote    string
 	renNote    string
 	toast      string
+	toastDone  string
+	toastErr   bool
+	toastUntil time.Time
 
 	inFlight atomic.Bool
 	mu       sync.Mutex
@@ -795,10 +799,21 @@ func (a *trayApp) applyPendingOutcome() {
 	a.applyResponse(out.resp, out.top, out.err)
 }
 
+func (a *trayApp) setToast(msg string, isErr bool, ttl time.Duration) {
+	a.toast = msg
+	a.toastErr = isErr
+	if ttl > 0 {
+		a.toastUntil = time.Now().Add(ttl)
+	} else {
+		a.toastUntil = time.Time{}
+	}
+}
+
 func (a *trayApp) applyResponse(resp ipc.Response, top []ipc.TopProcessEntry, err error) {
 	if err != nil || !resp.OK || resp.Status == nil {
 		if err == nil && !resp.OK && strings.Contains(resp.Error, "administrator privileges required") && a.lastStatus != nil {
-			a.toast = "Admin required"
+			a.toastDone = ""
+			a.setToast("Admin required", true, 5*time.Second)
 			a.invalidate()
 			return
 		}
@@ -809,6 +824,7 @@ func (a *trayApp) applyResponse(resp ipc.Response, top []ipc.TopProcessEntry, er
 		} else {
 			a.lastErr = "Service stopped"
 		}
+		a.toastDone = ""
 		a.updateTrayIcon(nimModify, "FiberSaver: service stopped")
 		a.invalidate()
 		return
@@ -818,7 +834,15 @@ func (a *trayApp) applyResponse(resp ipc.Response, top []ipc.TopProcessEntry, er
 	a.lastStatus = st
 	a.lastErr = ""
 	if top != nil {
-		a.lastTop = top
+		a.lastTop = aggregateTopApps(top)
+	}
+	if a.toastDone != "" {
+		a.setToast(a.toastDone, false, 4*time.Second)
+		a.toastDone = ""
+	} else if !a.toastUntil.IsZero() && time.Now().After(a.toastUntil) {
+		a.toast = ""
+		a.toastErr = false
+		a.toastUntil = time.Time{}
 	}
 
 	focus, _, _ := procGetFocus.Call()
@@ -847,12 +871,13 @@ func (a *trayApp) saveCapFromEdit() {
 	val, err := strconv.ParseFloat(raw, 64)
 	if err != nil || val < 0.1 || val > 100000 {
 		a.capNote = "0.1-100000"
-		a.toast = "Enter cap 0.1 to 100000 GB"
+		a.setToast("Enter cap 0.1 to 100000 GB", true, 4*time.Second)
 		a.invalidate()
 		return
 	}
 	a.capNote = ""
-	a.toast = fmt.Sprintf("Saving cap %.1f GB...", val)
+	a.setToast(fmt.Sprintf("Saving cap %.1f GB...", val), false, 0)
+	a.toastDone = fmt.Sprintf("Cap saved: %.1f GB", val)
 	setText(a.editCap, "")
 	_, _, _ = procSetFocus.Call(a.hWnd)
 	a.dispatchIPC(ipc.Request{Cmd: "set_cap_gb", CapGB: val}, false)
@@ -864,12 +889,13 @@ func (a *trayApp) saveRenewalFromEdit() {
 	val, err := strconv.Atoi(raw)
 	if err != nil || val < 1 || val > 31 {
 		a.renNote = "1-31"
-		a.toast = "Enter renewal day 1 to 31"
+		a.setToast("Enter renewal day 1 to 31", true, 4*time.Second)
 		a.invalidate()
 		return
 	}
 	a.renNote = ""
-	a.toast = fmt.Sprintf("Saving renewal day %d...", val)
+	a.setToast(fmt.Sprintf("Saving renewal day %d...", val), false, 0)
+	a.toastDone = fmt.Sprintf("Renewal day saved: %d", val)
 	setText(a.editRenewal, "")
 	_, _, _ = procSetFocus.Call(a.hWnd)
 	a.dispatchIPC(ipc.Request{Cmd: "set_renewal_day", RenewalDay: val}, false)
@@ -1395,11 +1421,16 @@ func (a *trayApp) render(cw, ch int) {
 	a.drawPillButton(idBtnRestart, 112, 544, 90, 30, "Restart", false, false, rgba{})
 
 	toastText := a.toast
+	toastCol := p.textMuted
+	if a.toastErr {
+		toastCol = p.danger
+	}
 	if toastText == "" {
 		toastText = a.getBootstrapNote()
+		toastCol = p.textMuted
 	}
 	if toastText != "" {
-		a.drawText(a.scale(212), a.scale(544), a.scale(216), a.scale(30), toastText, a.fonts.small, p.textMuted, dtCenter|dtVCenter|dtSingleLine|dtEndEllipsis)
+		a.drawText(a.scale(212), a.scale(544), a.scale(216), a.scale(30), toastText, a.fonts.small, toastCol, dtCenter|dtVCenter|dtSingleLine|dtEndEllipsis)
 	}
 	a.drawPillButton(idBtnHide, 436, 544, 86, 30, "Hide", false, false, rgba{})
 }
@@ -1576,7 +1607,8 @@ func (a *trayApp) handleCommand(id int) {
 	case idMenuDashboard, idBtnDash:
 		a.openDashboard()
 	case idMenuRefr, idBtnRefresh:
-		a.toast = "Refreshing..."
+		a.setToast("Refreshing...", false, 0)
+		a.toastDone = "Updated"
 		a.dispatchIPC(ipc.Request{Cmd: "status"}, true)
 		a.invalidate()
 	case idMenuPause, idBtnPause:
@@ -1584,7 +1616,12 @@ func (a *trayApp) handleCommand(id int) {
 		if a.lastStatus != nil {
 			next = !a.lastStatus.PauseForGames
 		}
-		a.toast = "Updating pause state..."
+		a.setToast("Updating pause state...", false, 0)
+		if next {
+			a.toastDone = "Paused for games"
+		} else {
+			a.toastDone = "Rules resumed"
+		}
 		a.dispatchIPC(ipc.Request{Cmd: "pause_games", Value: &next}, false)
 		a.invalidate()
 	case idMenuDNS, idBtnDNS:
@@ -1592,7 +1629,12 @@ func (a *trayApp) handleCommand(id int) {
 		if a.lastStatus != nil && a.lastStatus.DNSActive {
 			next = false
 		}
-		a.toast = "Toggling DNS filter..."
+		a.setToast("Toggling DNS filter...", false, 0)
+		if next {
+			a.toastDone = "DNS filter ON"
+		} else {
+			a.toastDone = "DNS filter OFF"
+		}
 		a.dispatchIPC(ipc.Request{Cmd: "set_dns", Value: &next}, false)
 		a.invalidate()
 	case idMenuPAC, idBtnPAC:
@@ -1600,19 +1642,27 @@ func (a *trayApp) handleCommand(id int) {
 		if a.lastStatus != nil && a.lastStatus.PACActive {
 			next = false
 		}
-		a.toast = "Toggling video pacer..."
+		a.setToast("Toggling video pacer...", false, 0)
+		if next {
+			a.toastDone = "Video pacer ON"
+		} else {
+			a.toastDone = "Video pacer OFF"
+		}
 		a.dispatchIPC(ipc.Request{Cmd: "set_pac", Value: &next}, false)
 		a.invalidate()
 	case idMenuPAC480, idBtn480:
-		a.toast = "Video cap: 480p"
+		a.setToast("Updating video cap...", false, 0)
+		a.toastDone = "Video cap: 480p"
 		a.dispatchIPC(ipc.Request{Cmd: "set_pac_cap", Mbps: 2.0}, false)
 		a.invalidate()
 	case idMenuPAC720, idBtn720:
-		a.toast = "Video cap: 720p"
+		a.setToast("Updating video cap...", false, 0)
+		a.toastDone = "Video cap: 720p"
 		a.dispatchIPC(ipc.Request{Cmd: "set_pac_cap", Mbps: 3.5}, false)
 		a.invalidate()
 	case idMenuPAC1080, idBtn1080:
-		a.toast = "Video cap: 1080p"
+		a.setToast("Updating video cap...", false, 0)
+		a.toastDone = "Video cap: 1080p"
 		a.dispatchIPC(ipc.Request{Cmd: "set_pac_cap", Mbps: 5.5}, false)
 		a.invalidate()
 	case idBtnSaveCap:
@@ -1840,7 +1890,13 @@ func trayWndProc(hWnd uintptr, message uint32, wParam, lParam uintptr) uintptr {
 			a.layoutInputs()
 			a.surface.free()
 			sw, sh := a.outerSizeForClient()
-			_, _, _ = procSetWindowPos.Call(hWnd, 0, 0, 0, uintptr(sw), uintptr(sh), swpNoMove|swpNoZ|swpNoAct)
+			if lParam != 0 {
+				var suggested rect
+				_, _, _ = procRtlMoveMemory.Call(uintptr(unsafe.Pointer(&suggested)), lParam, unsafe.Sizeof(suggested))
+				_, _, _ = procSetWindowPos.Call(hWnd, 0, uintptr(suggested.Left), uintptr(suggested.Top), uintptr(sw), uintptr(sh), swpNoZ|swpNoAct)
+			} else {
+				_, _, _ = procSetWindowPos.Call(hWnd, 0, 0, 0, uintptr(sw), uintptr(sh), swpNoMove|swpNoZ|swpNoAct)
+			}
 			a.invalidate()
 		}
 		return 0
