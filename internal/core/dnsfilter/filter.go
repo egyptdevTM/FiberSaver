@@ -13,6 +13,18 @@ import (
 
 const FirefoxCanaryDomain = "use-application-dns.net"
 
+// StudyModeDomains lists optional reversible distraction domains blocked while Study Mode is on.
+var StudyModeDomains = []string{
+	"tiktok.com",
+	"tiktokcdn.com",
+	"instagram.com",
+	"facebook.com",
+	"fb.com",
+	"twitch.tv",
+	"x.com",
+	"twitter.com",
+}
+
 // ForwardAction describes how the fail-open local DNS proxy handles a queried domain.
 type ForwardAction uint8
 
@@ -117,9 +129,24 @@ type Filter struct {
 	mu            sync.RWMutex
 	blocked       domainIndex
 	allowed       domainIndex
+	extraBlocked  domainIndex
 	blockCanary   bool
 	blockedRules  int
 	exceptionRule int
+}
+
+// SetExtraBlocked atomically replaces reversible runtime-only blocked domains (for Study Mode).
+func (f *Filter) SetExtraBlocked(domains []string) {
+	var clean []string
+	for _, raw := range domains {
+		if d := normalizeDomain(raw); d != "" {
+			clean = append(clean, d)
+		}
+	}
+	next := buildDomainIndex(clean)
+	f.mu.Lock()
+	f.extraBlocked = next
+	f.mu.Unlock()
 }
 
 func New(blockFirefoxCanary bool) *Filter {
@@ -210,7 +237,7 @@ func (f *Filter) Check(rawDomain string) ForwardAction {
 	if f.allowed.matches(dom) {
 		return ActionForward
 	}
-	if f.blocked.matches(dom) {
+	if f.extraBlocked.matches(dom) || f.blocked.matches(dom) {
 		return ActionBlockList
 	}
 	return ActionForward

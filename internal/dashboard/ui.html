@@ -180,11 +180,28 @@
         <button type="button" id="saveRenewalBtn" data-i18n="saveRenewal">Save Day</button>
         <span class="note" id="renewalMsg"></span>
       </div>
+      <div style="display:flex;gap:8px;margin-top:8px;align-items:center;flex-wrap:wrap">
+        <input id="ispInput" type="number" min="0" max="100000" step="any" placeholder="WE/Voda GB" aria-label="Used GB from My WE or Ana Vodafone" style="width:110px;padding:5px 8px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--text);font:inherit;font-size:13px">
+        <button type="button" id="saveIspBtn" data-i18n="syncIsp">Sync ISP</button>
+        <span class="note" id="ispMsg"></span>
+      </div>
+      <div class="note" id="budgetText" style="margin-top:8px"></div>
     </section>
 
     <section class="card">
       <div class="kicker" data-i18n="healthTitle">Status</div>
       <div class="pills" id="statusPills"></div>
+      <div class="pills" style="margin-top:10px">
+        <button type="button" data-profile="we-home" data-i18n="profWE">WE Home</button>
+        <button type="button" data-profile="vodafone-hotspot" data-i18n="profVoda">Hotspot</button>
+        <button type="button" data-profile="study" data-i18n="profStudy">Study</button>
+        <button type="button" data-profile="balanced" data-i18n="profBalanced">Balanced</button>
+      </div>
+      <div class="pills" style="margin-top:8px">
+        <button type="button" id="btnAutoQ" data-i18n="autoQ">Auto Quality</button>
+        <button type="button" id="btnSocial" data-i18n="socialVid">Social Video</button>
+        <button type="button" id="btnStudy" data-i18n="studyToggle">Study Block</button>
+      </div>
       <div class="note" style="margin-top:10px" id="statusHint">-</div>
     </section>
   </div>
@@ -240,6 +257,18 @@ const I18N = {
     waiting: "No usage yet...",
     saveCap: "Save Cap",
     saveRenewal: "Save Day",
+    syncIsp: "Sync ISP",
+    profWE: "WE Home",
+    profVoda: "Hotspot",
+    profStudy: "Study",
+    profBalanced: "Balanced",
+    autoQ: "Auto Quality",
+    socialVid: "Social Video",
+    studyToggle: "Study Block",
+    budgetSafe: "Safe",
+    budgetSlow: "Slow Down",
+    budgetHard: "Save Hard",
+    badIsp: "Enter 0 to 100000 GB",
     saved: "Saved",
     failed: "Failed",
     dayWord: "day",
@@ -282,6 +311,18 @@ const I18N = {
     waiting: "لسه مفيش سحب...",
     saveCap: "حفظ الباقة",
     saveRenewal: "حفظ اليوم",
+    syncIsp: "زامن مع الشركة",
+    profWE: "WE بيت",
+    profVoda: "هوت سبوت",
+    profStudy: "مذاكرة",
+    profBalanced: "متوازن",
+    autoQ: "جودة أوتوماتيك",
+    socialVid: "فيديو السوشيال",
+    studyToggle: "قفل التشتيت",
+    budgetSafe: "أمان",
+    budgetSlow: "هدّي شوية",
+    budgetHard: "وفّر جامد",
+    badIsp: "اكتب رقم من 0 لـ 100000 جيجا",
     saved: "اتحفظ تمام",
     failed: "محصلش",
     dayWord: "يوم",
@@ -375,6 +416,20 @@ async function poll() {
     document.getElementById("quotaProg").setAttribute("aria-valuenow", String(Math.round(pct)));
     const dayNote = s.renewal_day ? " · " + d.dayWord + " " + s.renewal_day : "";
     document.getElementById("cycleText").textContent = s.cycle_start + " → " + s.cycle_end + dayNote;
+    if (s.days_left) {
+      const bLbl = s.budget_level === "save_hard" ? d.budgetHard : s.budget_level === "slow_down" ? d.budgetSlow : d.budgetSafe;
+      const perDay = (s.daily_allowance_bytes / 1e9).toFixed(2);
+      const offNote = s.household_offset_bytes ? " · synced" : "";
+      document.getElementById("budgetText").textContent = bLbl + ": " + perDay + " GB/day · " + s.days_left + "d left" + offNote;
+    }
+    if (s.burst_alert && s.burst_alert.hint) {
+      banner.textContent = s.burst_alert.hint;
+      banner.classList.add("show");
+    }
+    document.getElementById("btnAutoQ").textContent = d.autoQ + (s.auto_quality ? " ✓" : "");
+    document.getElementById("btnSocial").textContent = d.socialVid + (s.social_video ? " ✓" : "");
+    document.getElementById("btnStudy").textContent = d.studyToggle + (s.study_mode ? " ✓" : "");
+    window._lastStatus = s;
     const rInput = document.getElementById("renewalInput");
     if (s.renewal_day && document.activeElement !== rInput && !rInput.value) {
       rInput.placeholder = d.dayWord + " " + s.renewal_day;
@@ -504,6 +559,47 @@ document.getElementById("saveRenewalBtn").addEventListener("click", async () => 
     msg.textContent = I18N[lang].failed + ": " + e.message;
   }
 });
+document.getElementById("saveIspBtn").addEventListener("click", async () => {
+  const val = parseFloat(document.getElementById("ispInput").value);
+  const msg = document.getElementById("ispMsg");
+  if (!Number.isFinite(val) || val < 0 || val > 100000) {
+    msg.textContent = I18N[lang].badIsp;
+    return;
+  }
+  try {
+    const res = await fetch("/api/isp-used", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ isp_used_gb: val })
+    });
+    const out = await res.json();
+    msg.textContent = out.ok ? I18N[lang].saved : (out.error || I18N[lang].failed);
+    if (out.ok) poll();
+  } catch (e) {
+    msg.textContent = I18N[lang].failed + ": " + e.message;
+  }
+});
+document.querySelectorAll("[data-profile]").forEach(btn => {
+  btn.addEventListener("click", async () => {
+    await fetch("/api/profile", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ profile: btn.getAttribute("data-profile") })
+    });
+    poll();
+  });
+});
+async function sendToggle(cmd, cur) {
+  await fetch("/api/toggle", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ cmd, value: !cur })
+  });
+  poll();
+}
+document.getElementById("btnAutoQ").addEventListener("click", () => sendToggle("set_auto_quality", window._lastStatus && window._lastStatus.auto_quality));
+document.getElementById("btnSocial").addEventListener("click", () => sendToggle("set_social_video", window._lastStatus && window._lastStatus.social_video));
+document.getElementById("btnStudy").addEventListener("click", () => sendToggle("set_study_mode", window._lastStatus && window._lastStatus.study_mode));
 applyLang();
 poll();
 setInterval(poll, 2000);

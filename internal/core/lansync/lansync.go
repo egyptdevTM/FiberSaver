@@ -1,0 +1,139 @@
+package lansync
+
+import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"net/netip"
+	"strings"
+	"sync"
+	"time"
+)
+
+const (
+	MaxSkew       = 120 * time.Second
+	DefaultPort   = 18882
+	MinTokenBytes = 12
+)
+
+// Packet carries one device's current-cycle byte count across local Wi-Fi only.
+type Packet struct {
+	DeviceID  string `json:"device_id"`
+	CycleKey  string `json:"cycle_key"`
+	UsedBytes int64  `json:"used_bytes"`
+	UnixSec   int64  `json:"unix_sec"`
+	MAC       string `json:"mac"`
+}
+
+// IsLocalPeer permits only private LAN, link-local, and loopback peers (zero cloud/WAN).
+func IsLocalPeer(addr netip.Addr) bool {
+	if !addr.IsValid() {
+		return false
+	}
+	addr = addr.Unmap()
+	return addr.IsLoopback() || addr.IsPrivate() || addr.IsLinkLocalUnicast()
+}
+
+// Sign computes the HMAC-SHA256 tag over the canonical packet fields.
+func Sign(p Packet, token string) (string, error) {
+	if len(strings.TrimSpace(token)) < MinTokenBytes {
+		return "", fmt.Errorf("pairing token must be at least %d characters", MinTokenBytes)
+	}
+	mac := hmac.New(sha256.New, []byte(token))
+	_, _ = fmt.Fprintf(mac, "%s|%s|%d|%d", p.DeviceID, p.CycleKey, p.UsedBytes, p.UnixSec)
+	return hex.EncodeToString(mac.Sum(nil)), nil
+}
+
+// Encode builds a signed JSON datagram ready for local Wi-Fi delivery.
+func Encode(p Packet, token string) ([]byte, error) {
+	sig, err := Sign(p, token)
+	if err != nil {
+		return nil, err
+	}
+	p.MAC = sig
+	return json.Marshal(p)
+}
+
+// DecodeAndVerify rejects non-LAN peers, malformed payloads, bad HMACs, and stale replays.
+func DecodeAndVerify(raw []byte, src netip.Addr, token string, now time.Time) (Packet, error) {
+	if !IsLocalPeer(src) {
+		return Packet{}, fmt.Errorf("rejected non-LAN peer %s", src)
+	}
+	var p Packet
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return Packet{}, fmt.Errorf("invalid sync packet: %w", err)
+	}
+	if strings.TrimSpace(p.DeviceID) == "" || strings.TrimSpace(p.CycleKey) == "" || p.UsedBytes < 0 {
+		return Packet{}, fmt.Errorf("invalid sync packet fields")
+	}
+	want, err := Sign(p, token)
+	if err != nil {
+		return Packet{}, err
+	}
+	gotBytes, err := hex.DecodeString(strings.TrimSpace(p.MAC))
+	if err != nil {
+		return Packet{}, fmt.Errorf("invalid sync MAC encoding")
+	}
+	wantBytes, _ := hex.DecodeString(want)
+	if !hmac.Equal(gotBytes, wantBytes) {
+		return Packet{}, fmt.Errorf("sync authentication failed")
+	}
+	diff := now.UTC().Sub(time.Unix(p.UnixSec, 0).UTC())
+	if diff < 0 {
+		diff = -diff
+	}
+	if diff > MaxSkew {
+		return Packet{}, fmt.Errorf("sync packet outside freshness window")
+	}
+	return p, nil
+}
+
+// Aggregator tracks the latest byte usage reported by each paired device in the current cycle.
+type Aggregator struct {
+	mu       sync.Mutex
+	cycleKey string
+	devices  map[string]peerEntry
+}
+
+type peerEntry struct {
+	usedBytes int64
+	updatedAt time.Time
+}
+
+func NewAggregator(cycleKey string) *Aggregator {
+	return &Aggregator{
+		cycleKey: cycleKey,
+		devices:  make(map[string]peerEntry),
+	}
+}
+
+// Update stores the latest signed reading from peer deviceID for the active cycle.
+func (a *Aggregator) Update(p Packet, now time.Time) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if p.CycleKey != a.cycleKey {
+		if p.CycleKey > a.cycleKey {
+			a.cycleKey = p.CycleKey
+			a.devices = make(map[string]peerEntry)
+		} else {
+			return
+		}
+	}
+	a.devices[p.DeviceID] = peerEntry{usedBytes: p.UsedBytes, updatedAt: now.UTC()}
+}
+
+// Summary returns the total synced peer bytes (excluding selfID) and active peer count.
+func (a *Aggregator) Summary(selfID string) (peerBytes int64, peerCount int) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for id, ent := range a.devices {
+		if id == selfID {
+			continue
+		}
+		peerBytes += ent.usedBytes
+		peerCount++
+	}
+	return peerBytes, peerCount
+}

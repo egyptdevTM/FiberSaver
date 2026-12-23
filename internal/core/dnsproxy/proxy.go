@@ -48,7 +48,36 @@ type Config struct {
 	Upstreams    []string // Primary/fallback upstream resolvers
 	LANUpstreams []string // DHCP/router resolvers used for .local and .home.arpa
 	Timeout      time.Duration
+	AllowLANOnly bool // Reject non-RFC1918/non-local clients so LAN DNS mode never acts as an open resolver.
 	allowTestDoH bool // Unit tests only.
+}
+
+func isLocalClientAddr(addr net.Addr) bool {
+	if addr == nil {
+		return false
+	}
+	var ip net.IP
+	switch a := addr.(type) {
+	case *net.UDPAddr:
+		ip = a.IP
+	case *net.TCPAddr:
+		ip = a.IP
+	default:
+		host, _, err := net.SplitHostPort(addr.String())
+		if err != nil {
+			return false
+		}
+		ip = net.ParseIP(host)
+	}
+	if ip == nil {
+		return false
+	}
+	na, ok := netip.AddrFromSlice(ip)
+	if !ok {
+		return false
+	}
+	na = na.Unmap()
+	return na.IsLoopback() || na.IsPrivate() || na.IsLinkLocalUnicast()
 }
 
 // Proxy listens on UDP, applies dnsfilter suffix-tree rules, answers blocked
@@ -109,6 +138,11 @@ func (p *Proxy) Stats() Stats {
 		LANBypass: p.lanBypass.Load(),
 		Errors:    p.errCount.Load(),
 	}
+}
+
+// SetExtraBlocked updates runtime-only blocked domains (e.g. Study Mode) live without restart.
+func (p *Proxy) SetExtraBlocked(domains []string) {
+	p.filter.SetExtraBlocked(domains)
 }
 
 // Serve binds ListenAddr, signals the bound address via ready (if non-nil),
@@ -195,6 +229,10 @@ func (p *Proxy) ServeTCP(ctx context.Context, ready chan<- string) error {
 
 func (p *Proxy) handleTCPConn(ctx context.Context, conn net.Conn) {
 	defer func() { _ = conn.Close() }()
+	if p.cfg.AllowLANOnly && !isLocalClientAddr(conn.RemoteAddr()) {
+		p.errCount.Add(1)
+		return
+	}
 	_ = conn.SetDeadline(time.Now().Add(p.cfg.Timeout))
 
 	var lenBuf [2]byte
@@ -228,6 +266,10 @@ func (p *Proxy) handleTCPConn(ctx context.Context, conn net.Conn) {
 }
 
 func (p *Proxy) handlePacket(ctx context.Context, pc net.PacketConn, client net.Addr, req []byte) {
+	if p.cfg.AllowLANOnly && !isLocalClientAddr(client) {
+		p.errCount.Add(1)
+		return
+	}
 	p.queries.Add(1)
 	resp := p.ProcessQuery(ctx, req)
 	if len(resp) == 0 {

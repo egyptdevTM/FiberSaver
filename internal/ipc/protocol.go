@@ -1,6 +1,10 @@
 package ipc
 
-import "time"
+import (
+	"time"
+
+	"github.com/egyptdevTM/FiberSaver/internal/core/burst"
+)
 
 const (
 	DefaultPipeName = `\\.\pipe\FiberSaverService`
@@ -13,7 +17,9 @@ type Request struct {
 	Value      *bool   `json:"value,omitempty"`
 	Mbps       float64 `json:"mbps,omitempty"`
 	CapGB      float64 `json:"cap_gb,omitempty"`
+	ISPUsedGB  float64 `json:"isp_used_gb,omitempty"`
 	RenewalDay int     `json:"renewal_day,omitempty"`
+	Profile    string  `json:"profile,omitempty"`
 }
 
 // TopProcessEntry summarizes billing-cycle usage for one process (PID 0 = unattributed).
@@ -83,8 +89,21 @@ type StatusPayload struct {
 	DiskWarning      string  `json:"disk_warning,omitempty"`
 	RAMLoadPct       uint32  `json:"ram_load_pct"`
 	AvailPhysMB      uint64  `json:"avail_phys_mb"`
-	PauseForGames    bool    `json:"pause_for_games"`
-	ServiceAllocMB   float64 `json:"service_alloc_mb"`
+	PauseForGames        bool         `json:"pause_for_games"`
+	SocialVideo          bool         `json:"social_video,omitempty"`
+	AutoQuality          bool         `json:"auto_quality,omitempty"`
+	StudyMode            bool         `json:"study_mode,omitempty"`
+	ActiveProfile        string       `json:"active_profile,omitempty"`
+	LANDNSEnabled        bool         `json:"lan_dns_enabled,omitempty"`
+	LANSyncEnabled       bool         `json:"lan_sync_enabled,omitempty"`
+	SyncedPeerCount      int          `json:"synced_peer_count,omitempty"`
+	SyncedPeerBytes      int64        `json:"synced_peer_bytes,omitempty"`
+	HouseholdOffsetBytes int64        `json:"household_offset_bytes,omitempty"`
+	DailyAllowanceBytes  int64        `json:"daily_allowance_bytes,omitempty"`
+	DaysLeft             int          `json:"days_left,omitempty"`
+	BudgetLevel          string       `json:"budget_level,omitempty"`
+	BurstAlert           *burst.Alert `json:"burst_alert,omitempty"`
+	ServiceAllocMB       float64      `json:"service_alloc_mb"`
 	ServiceSysMB     float64 `json:"service_sys_mb"`
 	LastSnapshotUnix int64   `json:"last_snapshot_unix"`
 	LastError        string  `json:"last_error,omitempty"`

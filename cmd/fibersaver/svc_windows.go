@@ -116,6 +116,7 @@ func runServiceLoop(ctx context.Context, cfg config.Config, pipeName string, int
 		return pacproxy.New(pacproxy.Config{
 			ListenAddr: c.PACListenAddr,
 			CapMbps:    c.PACCapMbps,
+			Suffixes:   pacproxy.BuildSuffixes(c.SocialVideo, c.CustomVideoDomains),
 		})
 	})
 	if cfg.DNSEnabled {
@@ -129,6 +130,7 @@ func runServiceLoop(ctx context.Context, cfg config.Config, pipeName string, int
 		if pacSrv, pErr := pacproxy.New(pacproxy.Config{
 			ListenAddr: cfg.PACListenAddr,
 			CapMbps:    cfg.PACCapMbps,
+			Suffixes:   pacproxy.BuildSuffixes(cfg.SocialVideo, cfg.CustomVideoDomains),
 		}); pErr != nil {
 			eng.SetError(fmt.Sprintf("PAC video pacer init failed: %v", pErr))
 		} else {
@@ -278,10 +280,14 @@ startProxy:
 	if strings.HasSuffix(listen, ":53") {
 		winapi.ClearLocalPortConflicts(53, true)
 	}
+	if cfg.StudyMode {
+		flt.SetExtraBlocked(dnsfilter.StudyModeDomains)
+	}
 	return dnsproxy.New(dnsproxy.Config{
-		ListenAddr: listen,
-		Upstreams:  upstreams,
-		Timeout:    3 * time.Second,
+		ListenAddr:   listen,
+		Upstreams:    upstreams,
+		Timeout:      3 * time.Second,
+		AllowLANOnly: cfg.LANDNSEnabled,
 	}, flt, dnsfilter.NewDomainCache())
 }
 

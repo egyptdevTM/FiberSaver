@@ -33,6 +33,9 @@ type Server struct {
 	fetch      StatusFetcher
 	setCap     func(ctx context.Context, capGB float64) (ipc.Response, error)
 	setRenewal func(ctx context.Context, day int) (ipc.Response, error)
+	setISPUsed func(ctx context.Context, gb float64) (ipc.Response, error)
+	setProfile func(ctx context.Context, profile string) (ipc.Response, error)
+	setToggle  func(ctx context.Context, cmd string, on bool) (ipc.Response, error)
 	httpSrv    *http.Server
 	addr       string
 }
@@ -61,6 +64,21 @@ func (s *Server) SetRenewalSetter(fn func(ctx context.Context, day int) (ipc.Res
 	s.setRenewal = fn
 }
 
+// SetISPUsedSetter registers an optional callback syncing household quota with an ISP app reading.
+func (s *Server) SetISPUsedSetter(fn func(ctx context.Context, gb float64) (ipc.Response, error)) {
+	s.setISPUsed = fn
+}
+
+// SetProfileSetter registers an optional callback switching quick-save profiles.
+func (s *Server) SetProfileSetter(fn func(ctx context.Context, profile string) (ipc.Response, error)) {
+	s.setProfile = fn
+}
+
+// SetToggleSetter registers an optional callback toggling boolean saver features.
+func (s *Server) SetToggleSetter(fn func(ctx context.Context, cmd string, on bool) (ipc.Response, error)) {
+	s.setToggle = fn
+}
+
 // Start binds an ephemeral loopback port and returns the authenticated launch URL.
 func (s *Server) Start(ctx context.Context) (string, error) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -73,6 +91,9 @@ func (s *Server) Start(ctx context.Context) (string, error) {
 	mux.HandleFunc("/api/status", s.handleStatus)
 	mux.HandleFunc("/api/cap", s.handleSetCap)
 	mux.HandleFunc("/api/renewal", s.handleSetRenewal)
+	mux.HandleFunc("/api/isp-used", s.handleSetISPUsed)
+	mux.HandleFunc("/api/profile", s.handleSetProfile)
+	mux.HandleFunc("/api/toggle", s.handleToggle)
 
 	s.httpSrv = &http.Server{
 		Handler:           s.guardHost(mux),
@@ -222,17 +243,7 @@ func (s *Server) handleSetCap(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 	defer cancel()
 	resp, err := s.setCap(ctx, body.CapGB)
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
-	if err != nil {
-		w.WriteHeader(http.StatusBadGateway)
-		_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": err.Error()})
-		return
-	}
-	if !resp.OK {
-		w.WriteHeader(http.StatusBadRequest)
-	}
-	_ = json.NewEncoder(w).Encode(resp)
+	s.writeJSONResp(w, resp, err)
 }
 
 func (s *Server) handleSetRenewal(w http.ResponseWriter, r *http.Request) {
@@ -262,6 +273,105 @@ func (s *Server) handleSetRenewal(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 	defer cancel()
 	resp, err := s.setRenewal(ctx, body.RenewalDay)
+	s.writeJSONResp(w, resp, err)
+}
+
+func (s *Server) handleSetISPUsed(w http.ResponseWriter, r *http.Request) {
+	if !s.authorized(r) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if s.setISPUsed == nil {
+		http.Error(w, "isp sync unavailable", http.StatusNotImplemented)
+		return
+	}
+	var body struct {
+		ISPUsedGB float64 `json:"isp_used_gb"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024)).Decode(&body); err != nil {
+		http.Error(w, "invalid JSON", http.StatusBadRequest)
+		return
+	}
+	if body.ISPUsedGB < 0 || body.ISPUsedGB > 100000 {
+		http.Error(w, "isp_used_gb must be between 0 and 100000", http.StatusBadRequest)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+	defer cancel()
+	resp, err := s.setISPUsed(ctx, body.ISPUsedGB)
+	s.writeJSONResp(w, resp, err)
+}
+
+func (s *Server) handleSetProfile(w http.ResponseWriter, r *http.Request) {
+	if !s.authorized(r) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if s.setProfile == nil {
+		http.Error(w, "profile switching unavailable", http.StatusNotImplemented)
+		return
+	}
+	var body struct {
+		Profile string `json:"profile"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024)).Decode(&body); err != nil {
+		http.Error(w, "invalid JSON", http.StatusBadRequest)
+		return
+	}
+	switch body.Profile {
+	case "we-home", "vodafone-hotspot", "study", "balanced":
+	default:
+		http.Error(w, "invalid profile", http.StatusBadRequest)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+	defer cancel()
+	resp, err := s.setProfile(ctx, body.Profile)
+	s.writeJSONResp(w, resp, err)
+}
+
+func (s *Server) handleToggle(w http.ResponseWriter, r *http.Request) {
+	if !s.authorized(r) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if s.setToggle == nil {
+		http.Error(w, "toggles unavailable", http.StatusNotImplemented)
+		return
+	}
+	var body struct {
+		Cmd   string `json:"cmd"`
+		Value bool   `json:"value"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024)).Decode(&body); err != nil {
+		http.Error(w, "invalid JSON", http.StatusBadRequest)
+		return
+	}
+	switch body.Cmd {
+	case "set_auto_quality", "set_social_video", "set_study_mode", "pause_games":
+	default:
+		http.Error(w, "invalid toggle command", http.StatusBadRequest)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+	defer cancel()
+	resp, err := s.setToggle(ctx, body.Cmd, body.Value)
+	s.writeJSONResp(w, resp, err)
+}
+
+func (s *Server) writeJSONResp(w http.ResponseWriter, resp ipc.Response, err error) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	if err != nil {

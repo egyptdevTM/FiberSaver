@@ -7,9 +7,10 @@ Stretch your home or mobile internet quota on Windows and Android. No extra driv
 ## Quick Start (Windows)
 1. Download `FiberSaver-*-win-x64-portable.zip` (or `win-arm64`) from [GitHub Releases](https://github.com/egyptdevTM/FiberSaver/releases) and extract it.
 2. Double-click `FiberSaver.exe` (it asks for administrator access once to protect your connection).
-3. Pick your monthly quota (`Cap GB`) and renewal day (`Renew day`), then choose video quality (`360p`, `480p`, `720p`, or `1080p`).
+3. Pick your monthly quota (`Cap GB`) and renewal day (`Renew day`), then choose video quality (`240p`, `360p`, `480p`, `720p`, or `1080p`). Right-click the tray for one-tap profiles (**WE Home**, **Vodafone Hotspot**, **Study**), **Auto Quality**, and **Social Video**.
 4. Playing a game? Tap **Pause for Games**. Need to check technical internals? Click **Details**.
-5. Want to undo everything? Right-click the tray icon and choose **Revert Policies** or **Uninstall Service**.
+5. Protect Smart TVs, PlayStation, and iPhones too: see [docs/router_setup_egypt.md](docs/router_setup_egypt.md).
+6. Want to undo everything? Right-click the tray icon and choose **Revert Policies** or **Uninstall Service**.
 
 ## Android App (Kotlin, No Root)
 Build the native Kotlin Android APK (`dev.egyptdev.fibersaver`) on Google Colab using [FiberSaver_Android_Build.ipynb](FiberSaver_Android_Build.ipynb), or grab the latest APK from [GitHub Releases](https://github.com/egyptdevTM/FiberSaver/releases). Includes English and light Egyptian Arabic RTL, `360p` to `1080p` video saving, **Pause for Games**, a Quick Settings tile, and a collapsed **Details** section for technical info.

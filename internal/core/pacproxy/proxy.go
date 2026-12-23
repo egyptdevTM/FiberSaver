@@ -20,6 +20,7 @@ import (
 const (
 	DefaultListenAddr = "127.0.0.1:18881"
 	DefaultCapMbps    = 3.5 // 720p ABR preset
+	CapMbps240p       = 0.5 // 240p / Audio-First preset
 	CapMbps360p       = 1.0
 	CapMbps480p       = 2.0
 	CapMbps720p       = 3.5
@@ -38,6 +39,55 @@ var DefaultVideoCDNSuffixes = []string{
 	"aiv-cdn.net",
 	"aiv-delivery.net",
 	"dssott.com",
+	"tiktokcdn.com",
+	"tiktokv.com",
+	"byteoversea.com",
+	"ibytedtos.com",
+	"video.twimg.com",
+}
+
+// SocialVideoSuffixes are opt-in because these CDNs also serve images and stickers.
+var SocialVideoSuffixes = []string{
+	"fbcdn.net",
+	"cdninstagram.com",
+}
+
+// BuildSuffixes combines default video CDNs with optional social and validated custom domains.
+func BuildSuffixes(includeSocial bool, custom []string) []string {
+	out := append([]string(nil), DefaultVideoCDNSuffixes...)
+	if includeSocial {
+		out = append(out, SocialVideoSuffixes...)
+	}
+	seen := make(map[string]struct{}, len(out))
+	for _, s := range out {
+		seen[s] = struct{}{}
+	}
+	for _, raw := range custom {
+		d := strings.ToLower(strings.Trim(strings.TrimSpace(raw), "."))
+		if !isSafeSuffix(d) {
+			continue
+		}
+		if _, dup := seen[d]; dup {
+			continue
+		}
+		seen[d] = struct{}{}
+		out = append(out, d)
+	}
+	return out
+}
+
+func isSafeSuffix(d string) bool {
+	if len(d) < 4 || len(d) > 253 || !strings.Contains(d, ".") {
+		return false
+	}
+	for _, r := range d {
+		isAZ := r >= 'a' && r <= 'z'
+		is09 := r >= '0' && r <= '9'
+		if !isAZ && !is09 && r != '-' && r != '.' {
+			return false
+		}
+	}
+	return !strings.Contains(d, "..") && !strings.HasPrefix(d, "-") && !strings.HasSuffix(d, "-")
 }
 
 // Config configures the driverless Tier 1.5 local PAC + HTTP CONNECT video pacer.

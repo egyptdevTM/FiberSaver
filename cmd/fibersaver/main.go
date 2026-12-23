@@ -494,6 +494,42 @@ func runConfig(args []string) int {
 		fmt.Printf("ok: saved renewal_day=%d to %s\n", cfg.RenewalDay, *file)
 		return 0
 
+	case "set-isp-used":
+		fs := flag.NewFlagSet("config set-isp-used", flag.ContinueOnError)
+		gb := fs.Float64("gb", -1, "current used GB from My WE / Ana Vodafone (0..100000)")
+		if err := fs.Parse(args[1:]); err != nil {
+			return 2
+		}
+		if math.IsNaN(*gb) || math.IsInf(*gb, 0) || *gb < 0 || *gb > 100000 {
+			fmt.Fprintln(os.Stderr, "error: -gb must be between 0 and 100000")
+			return 2
+		}
+		ipcCtx, ipcCancel := context.WithTimeout(context.Background(), 2*time.Second)
+		resp, err := ipc.Call(ipcCtx, ipc.DefaultPipeName, ipc.Request{Cmd: "set_isp_used_gb", ISPUsedGB: *gb})
+		ipcCancel()
+		if err != nil || !resp.OK {
+			fmt.Fprintf(os.Stderr, "error: %v %s\n", err, resp.Error)
+			return 1
+		}
+		fmt.Printf("ok (live): synced household usage to %.2f GB\n", *gb)
+		return 0
+
+	case "profile":
+		if len(args) < 2 {
+			fmt.Fprintln(os.Stderr, "usage: config profile <we-home|vodafone-hotspot|study|balanced>")
+			return 2
+		}
+		prof := strings.ToLower(strings.TrimSpace(args[1]))
+		ipcCtx, ipcCancel := context.WithTimeout(context.Background(), 3*time.Second)
+		resp, err := ipc.Call(ipcCtx, ipc.DefaultPipeName, ipc.Request{Cmd: "set_profile", Profile: prof})
+		ipcCancel()
+		if err != nil || !resp.OK {
+			fmt.Fprintf(os.Stderr, "error: %v %s\n", err, resp.Error)
+			return 1
+		}
+		fmt.Printf("ok (live): switched profile to %s\n", prof)
+		return 0
+
 	default:
 		fmt.Fprintf(os.Stderr, "unknown config subcommand %q\n", args[0])
 		return 2
@@ -1332,7 +1368,7 @@ func runPAC(args []string) int {
 	}
 	fs := flag.NewFlagSet("pac serve", flag.ContinueOnError)
 	listen := fs.String("listen", pacproxy.DefaultListenAddr, "loopback HTTP/1.1 listen address")
-	capMbps := fs.Float64("cap-mbps", pacproxy.DefaultCapMbps, "video CDN pacing cap in Mbps (1.0=360p, 2.0=480p, 3.5=720p, 5.5=1080p)")
+	capMbps := fs.Float64("cap-mbps", pacproxy.DefaultCapMbps, "video CDN pacing cap in Mbps (0.5=240p, 1.0=360p, 2.0=480p, 3.5=720p, 5.5=1080p)")
 	if err := fs.Parse(args[1:]); err != nil {
 		return 2
 	}

@@ -15,8 +15,12 @@ import (
 	"time"
 
 	"github.com/egyptdevTM/FiberSaver/internal/core/accounting"
+	"github.com/egyptdevTM/FiberSaver/internal/core/budget"
+	"github.com/egyptdevTM/FiberSaver/internal/core/burst"
 	"github.com/egyptdevTM/FiberSaver/internal/core/config"
+	"github.com/egyptdevTM/FiberSaver/internal/core/dnsfilter"
 	"github.com/egyptdevTM/FiberSaver/internal/core/dnsproxy"
+	"github.com/egyptdevTM/FiberSaver/internal/core/lansync"
 	"github.com/egyptdevTM/FiberSaver/internal/core/ledger"
 	"github.com/egyptdevTM/FiberSaver/internal/core/listfetch"
 	"github.com/egyptdevTM/FiberSaver/internal/core/pacproxy"
@@ -27,7 +31,7 @@ import (
 )
 
 const (
-	Version             = "0.10.2"
+	Version             = "0.11.0"
 	metaLastNICCounters = "last_nic_counters"
 	metaSavingsCycle    = "savings_cycle_v1"
 
@@ -61,6 +65,8 @@ type Engine struct {
 	wfp        winapi.FirewallController
 	savings    *savings.Tracker
 	reconciler *accounting.Reconciler
+	burstDet   *burst.Detector
+	syncAgg    *lansync.Aggregator
 	wfpActive  bool
 	hvciOn     bool
 	startedAt  time.Time
@@ -103,6 +109,7 @@ type Engine struct {
 	diskWarning      string
 	ramLoadPct       uint32
 	availPhysMB      uint64
+	burstAlert       *burst.Alert
 }
 
 func NewEngine(
@@ -127,7 +134,9 @@ func NewEngine(
 		etw:        etw,
 		savings:    savings.NewTracker(win.Start.Format("2006-01-02")),
 		reconciler: accounting.NewReconciler(),
-		wfpActive: wfpActive,
+		burstDet:   burst.NewDetector(burst.DefaultWindow, burst.DefaultThreshold),
+		syncAgg:    lansync.NewAggregator(win.Start.Format("2006-01-02")),
+		wfpActive:  wfpActive,
 		startedAt: time.Now().UTC(),
 		interval:  interval,
 		healthProbe: func(dataDir string) SystemHealth {
@@ -475,11 +484,20 @@ func (e *Engine) HandleIPCWithAuth(req ipc.Request, callerAdmin bool) ipc.Respon
 		e.mu.Lock()
 		e.pauseForGames = *req.Value
 		pausedNow := e.pauseForGames
+		dnsSrv := e.dns
+		studyOn := e.cfg.StudyMode
 		pacSrv := e.pac
 		baseCap := e.cfg.PACCapMbps
 		usedNow := e.lastUsedBytes
 		capBytes := e.cfg.CapBytes()
 		e.mu.Unlock()
+		if dnsSrv != nil {
+			if !pausedNow && studyOn {
+				dnsSrv.SetExtraBlocked(dnsfilter.StudyModeDomains)
+			} else {
+				dnsSrv.SetExtraBlocked(nil)
+			}
+		}
 		if pausedNow {
 			e.ClearDynamicFilters()
 			if pacSrv != nil {
@@ -751,6 +769,163 @@ func (e *Engine) HandleIPCWithAuth(req ipc.Request, callerAdmin bool) ipc.Respon
 		st := e.statusPayload()
 		return ipc.Response{OK: true, Status: &st}
 
+	case "set_isp_used_gb":
+		if !callerAdmin {
+			return ipc.Response{OK: false, Error: "administrator privileges required for set_isp_used_gb"}
+		}
+		if math.IsNaN(req.ISPUsedGB) || math.IsInf(req.ISPUsedGB, 0) || req.ISPUsedGB < 0 || req.ISPUsedGB > 100000 {
+			return ipc.Response{OK: false, Error: "set_isp_used_gb requires isp_used_gb between 0 and 100000"}
+		}
+		now := time.Now().UTC()
+		e.mu.Lock()
+		win, _ := ledger.MonthlyCycle(now, e.cfg.RenewalDay)
+		cycleKey := win.Start.Format("2006-01-02")
+		off, err := budget.ComputeOffset(int64(req.ISPUsedGB*1_000_000_000), e.lastUsedBytes)
+		if err != nil {
+			e.mu.Unlock()
+			return ipc.Response{OK: false, Error: err.Error()}
+		}
+		e.cfg.HouseholdOffsetBytes = off
+		e.cfg.HouseholdOffsetCycle = cycleKey
+		cfgCopy := e.cfg
+		e.mu.Unlock()
+		if err := config.Save(filepath.Join(e.cfg.DataDir, "config.json"), cfgCopy); err != nil {
+			return ipc.Response{OK: false, Error: fmt.Sprintf("save household offset: %v", err)}
+		}
+		st := e.statusPayload()
+		return ipc.Response{OK: true, Status: &st}
+
+	case "set_auto_quality":
+		if !callerAdmin {
+			return ipc.Response{OK: false, Error: "administrator privileges required for set_auto_quality"}
+		}
+		if req.Value == nil {
+			return ipc.Response{OK: false, Error: "set_auto_quality requires boolean value"}
+		}
+		e.mu.Lock()
+		e.cfg.AutoQuality = *req.Value
+		cfgCopy := e.cfg
+		e.mu.Unlock()
+		if err := config.Save(filepath.Join(e.cfg.DataDir, "config.json"), cfgCopy); err != nil {
+			return ipc.Response{OK: false, Error: fmt.Sprintf("save auto_quality: %v", err)}
+		}
+		st := e.statusPayload()
+		return ipc.Response{OK: true, Status: &st}
+
+	case "set_study_mode":
+		if !callerAdmin {
+			return ipc.Response{OK: false, Error: "administrator privileges required for set_study_mode"}
+		}
+		if req.Value == nil {
+			return ipc.Response{OK: false, Error: "set_study_mode requires boolean value"}
+		}
+		on := *req.Value
+		e.mu.Lock()
+		e.cfg.StudyMode = on
+		cfgCopy := e.cfg
+		dnsSrv := e.dns
+		paused := e.pauseForGames
+		e.mu.Unlock()
+		if err := config.Save(filepath.Join(e.cfg.DataDir, "config.json"), cfgCopy); err != nil {
+			return ipc.Response{OK: false, Error: fmt.Sprintf("save study_mode: %v", err)}
+		}
+		if dnsSrv != nil {
+			if on && !paused {
+				dnsSrv.SetExtraBlocked(dnsfilter.StudyModeDomains)
+			} else {
+				dnsSrv.SetExtraBlocked(nil)
+			}
+		}
+		st := e.statusPayload()
+		return ipc.Response{OK: true, Status: &st}
+
+	case "set_social_video":
+		if !callerAdmin {
+			return ipc.Response{OK: false, Error: "administrator privileges required for set_social_video"}
+		}
+		if req.Value == nil {
+			return ipc.Response{OK: false, Error: "set_social_video requires boolean value"}
+		}
+		on := *req.Value
+		e.mu.Lock()
+		e.cfg.SocialVideo = on
+		cfgCopy := e.cfg
+		pacActive := e.pacActive
+		pacCancel := e.pacCancel
+		pacFac := e.pacFactory
+		parent := e.runCtx
+		e.mu.Unlock()
+		if err := config.Save(filepath.Join(e.cfg.DataDir, "config.json"), cfgCopy); err != nil {
+			return ipc.Response{OK: false, Error: fmt.Sprintf("save social_video: %v", err)}
+		}
+		// Restart PAC server cleanly so /proxy.pac and allowlist pick up Social Video suffixes immediately.
+		if pacActive && pacFac != nil && parent != nil {
+			if pacCancel != nil {
+				pacCancel()
+			}
+			time.Sleep(120 * time.Millisecond)
+			if newPAC, err := pacFac(cfgCopy); err == nil {
+				_ = e.startPAC(parent, newPAC)
+			}
+		}
+		st := e.statusPayload()
+		return ipc.Response{OK: true, Status: &st}
+
+	case "set_profile":
+		if !callerAdmin {
+			return ipc.Response{OK: false, Error: "administrator privileges required for set_profile"}
+		}
+		prof := strings.ToLower(strings.TrimSpace(req.Profile))
+		e.mu.Lock()
+		cfgCopy := e.cfg
+		switch prof {
+		case "we-home":
+			cfgCopy.Profile = prof
+			cfgCopy.PACCapMbps = budget.CapMbps480p
+			cfgCopy.AutoQuality = true
+			cfgCopy.StudyMode = false
+		case "vodafone-hotspot":
+			cfgCopy.Profile = prof
+			cfgCopy.PACCapMbps = budget.CapMbps360p
+			cfgCopy.AutoQuality = true
+			cfgCopy.SocialVideo = true
+			cfgCopy.StudyMode = false
+		case "study":
+			cfgCopy.Profile = prof
+			cfgCopy.PACCapMbps = budget.CapMbps240p
+			cfgCopy.AutoQuality = false
+			cfgCopy.StudyMode = true
+		case "balanced":
+			cfgCopy.Profile = prof
+			cfgCopy.PACCapMbps = budget.CapMbps720p
+			cfgCopy.AutoQuality = false
+			cfgCopy.SocialVideo = false
+			cfgCopy.StudyMode = false
+		default:
+			e.mu.Unlock()
+			return ipc.Response{OK: false, Error: fmt.Sprintf("unknown profile %q", req.Profile)}
+		}
+		e.cfg = cfgCopy
+		dnsSrv := e.dns
+		pacSrv := e.pac
+		paused := e.pauseForGames
+		e.mu.Unlock()
+		if err := config.Save(filepath.Join(e.cfg.DataDir, "config.json"), cfgCopy); err != nil {
+			return ipc.Response{OK: false, Error: fmt.Sprintf("save profile: %v", err)}
+		}
+		if dnsSrv != nil {
+			if cfgCopy.StudyMode && !paused {
+				dnsSrv.SetExtraBlocked(dnsfilter.StudyModeDomains)
+			} else {
+				dnsSrv.SetExtraBlocked(nil)
+			}
+		}
+		if pacSrv != nil && !paused {
+			_ = pacSrv.SetCapMbps(cfgCopy.PACCapMbps)
+		}
+		st := e.statusPayload()
+		return ipc.Response{OK: true, Status: &st}
+
 	case "top_processes":
 		now := time.Now().UTC()
 		e.mu.Lock()
@@ -955,6 +1130,16 @@ func (e *Engine) statusPayload() ipc.StatusPayload {
 	diskWarn := e.diskWarning
 	ramLoad := e.ramLoadPct
 	availPhys := e.availPhysMB
+	socialVideo := e.cfg.SocialVideo
+	autoQuality := e.cfg.AutoQuality
+	studyMode := e.cfg.StudyMode
+	activeProfile := e.cfg.Profile
+	lanDNS := e.cfg.LANDNSEnabled
+	lanSync := e.cfg.LANSyncEnabled
+	deviceID := e.cfg.DeviceID
+	offsetBytes := e.cfg.HouseholdOffsetBytes
+	offsetCycle := e.cfg.HouseholdOffsetCycle
+	bAlert := e.burstAlert
 	e.mu.Unlock()
 
 	var dnsQueries, dnsBlocked uint64
@@ -974,11 +1159,30 @@ func (e *Engine) statusPayload() ipc.StatusPayload {
 	}
 	savSnap := e.savings.Snapshot()
 	win, _ := ledger.MonthlyCycle(now, renewalDay)
+	cycleKey := win.Start.Format("2006-01-02")
+	activeOffset := int64(0)
+	if offsetCycle == cycleKey {
+		activeOffset = offsetBytes
+	}
+	var peerBytes int64
+	var peerCount int
+	if e.syncAgg != nil {
+		peerBytes, peerCount = e.syncAgg.Summary(deviceID)
+	}
+	effectiveUsed := budget.EffectiveUsed(used+peerBytes, activeOffset)
+	var dailyAllow int64
+	var daysLeft int
+	budgetLevel := budget.LevelSafe
+	if plan, pErr := budget.Evaluate(effectiveUsed, capBytes, now, renewalDay); pErr == nil {
+		dailyAllow = plan.DailyAllowanceBytes
+		daysLeft = plan.DaysLeft
+		budgetLevel = plan.Level
+	}
 	var quotaSavedPct, effectiveAvoidedPct float64
 	if capBytes > 0 {
 		quotaSavedPct = (float64(savSnap.TotalSavedEstBytes) / float64(capBytes)) * 100.0
 	}
-	if denom := float64(used) + float64(savSnap.TotalSavedEstBytes); denom > 0 {
+	if denom := float64(effectiveUsed) + float64(savSnap.TotalSavedEstBytes); denom > 0 {
 		effectiveAvoidedPct = (float64(savSnap.TotalSavedEstBytes) / denom) * 100.0
 	}
 	savPayload := &ipc.SavingsPayload{
@@ -995,7 +1199,7 @@ func (e *Engine) statusPayload() ipc.StatusPayload {
 		VideoCapMbps:        savSnap.VideoCapMbps,
 	}
 
-	eval, err := ledger.Evaluate(used, capBytes, cutoffEnabled)
+	eval, err := ledger.Evaluate(effectiveUsed, capBytes, cutoffEnabled)
 	threshold := "unknown"
 	action := "none"
 	pct := 0.0
@@ -1006,45 +1210,58 @@ func (e *Engine) statusPayload() ipc.StatusPayload {
 	}
 
 	return ipc.StatusPayload{
-		Version:          Version,
-		UptimeSeconds:    int64(time.Since(e.startedAt).Seconds()),
-		UsedBytes:        used,
-		CapBytes:         capBytes,
-		PercentUsed:      pct,
-		Threshold:        threshold,
-		Action:           action,
-		CycleStart:       win.Start.Format("2006-01-02"),
-		CycleEnd:         win.End.Format("2006-01-02"),
-		RenewalDay:       renewalDay,
-		AdaptersActive:   active,
-		AdaptersMetered:  metered,
-		WFPActive:        e.wfpActive,
-		QUICGuardActive:  quicOn,
-		PathMTU:          pathMTU,
-		AdapterMTU:       adapterMTU,
-		ETWActive:        etwOn,
-		ETWEventsLost:    etwLost,
-		ETWBuffersLost:   etwBufLost,
-		DNSActive:        dnsOn,
-		DNSQueries:       dnsQueries,
-		DNSBlocked:       dnsBlocked,
-		PACActive:        pacOn,
-		BrowserPACWired:  browserWired,
-		Savings:          savPayload,
-		HVCIEnabled:      hvciOn,
-		DefenderOK:       defOK,
-		DefenderWarning:  defWarn,
-		AntiCheatActive:  acActive,
-		LaunchersActive:  lActive,
-		DataFreeMB:       dataFreeMB,
-		DiskWarning:      diskWarn,
-		RAMLoadPct:       ramLoad,
-		AvailPhysMB:      availPhys,
-		PauseForGames:    paused,
-		ServiceAllocMB:   float64(ms.Alloc) / (1024 * 1024),
-		ServiceSysMB:     float64(ms.Sys) / (1024 * 1024),
-		LastSnapshotUnix: lastSnap,
-		LastError:        lastErr,
+		Version:              Version,
+		UptimeSeconds:        int64(time.Since(e.startedAt).Seconds()),
+		UsedBytes:            effectiveUsed,
+		CapBytes:             capBytes,
+		PercentUsed:          pct,
+		Threshold:            threshold,
+		Action:               action,
+		CycleStart:           cycleKey,
+		CycleEnd:             win.End.Format("2006-01-02"),
+		RenewalDay:           renewalDay,
+		AdaptersActive:       active,
+		AdaptersMetered:      metered,
+		WFPActive:            e.wfpActive,
+		QUICGuardActive:      quicOn,
+		PathMTU:              pathMTU,
+		AdapterMTU:           adapterMTU,
+		ETWActive:            etwOn,
+		ETWEventsLost:        etwLost,
+		ETWBuffersLost:       etwBufLost,
+		DNSActive:            dnsOn,
+		DNSQueries:           dnsQueries,
+		DNSBlocked:           dnsBlocked,
+		PACActive:            pacOn,
+		BrowserPACWired:      browserWired,
+		Savings:              savPayload,
+		HVCIEnabled:          hvciOn,
+		DefenderOK:           defOK,
+		DefenderWarning:      defWarn,
+		AntiCheatActive:      acActive,
+		LaunchersActive:      lActive,
+		DataFreeMB:           dataFreeMB,
+		DiskWarning:          diskWarn,
+		RAMLoadPct:           ramLoad,
+		AvailPhysMB:          availPhys,
+		PauseForGames:        paused,
+		SocialVideo:          socialVideo,
+		AutoQuality:          autoQuality,
+		StudyMode:            studyMode,
+		ActiveProfile:        activeProfile,
+		LANDNSEnabled:        lanDNS,
+		LANSyncEnabled:       lanSync,
+		SyncedPeerCount:      peerCount,
+		SyncedPeerBytes:      peerBytes,
+		HouseholdOffsetBytes: activeOffset,
+		DailyAllowanceBytes:  dailyAllow,
+		DaysLeft:             daysLeft,
+		BudgetLevel:          budgetLevel,
+		BurstAlert:           bAlert,
+		ServiceAllocMB:       float64(ms.Alloc) / (1024 * 1024),
+		ServiceSysMB:         float64(ms.Sys) / (1024 * 1024),
+		LastSnapshotUnix:     lastSnap,
+		LastError:            lastErr,
 	}
 }
 
@@ -1270,19 +1487,56 @@ func (e *Engine) takeSnapshot(ctx context.Context) {
 	paused := e.pauseForGames
 	baseCap := e.cfg.PACCapMbps
 	capBytes := e.cfg.CapBytes()
+	autoQ := e.cfg.AutoQuality
+	offBytes := e.cfg.HouseholdOffsetBytes
+	offCycle := e.cfg.HouseholdOffsetCycle
+	deviceID := e.cfg.DeviceID
 	e.mu.Unlock()
 
-	// Autonomous adaptive video cap based on monthly quota percentage.
+	// Smart Download Guard: spot large non-game bursts without hooking any process.
+	if e.burstDet != nil && !paused && e.store != nil {
+		if topRows, rErr := e.store.TopProcesses(ctx, win.Start, win.End, 8); rErr == nil {
+			samples := make([]burst.Sample, 0, len(topRows))
+			for _, tr := range topRows {
+				nm := winapi.ProcessName(tr.PID)
+				if nm == "" {
+					continue
+				}
+				samples = append(samples, burst.Sample{Name: nm, TotalBytes: tr.RxBytes + tr.TxBytes})
+			}
+			alert := e.burstDet.Record(now, samples)
+			e.mu.Lock()
+			e.burstAlert = alert
+			e.mu.Unlock()
+		}
+	}
+
+	// Autonomous adaptive video cap based on monthly quota + daily budget pace.
 	if pacSrv != nil && baseCap > 0 {
 		targetCap := baseCap
 		if paused {
 			targetCap = 100.0
 		} else if capBytes > 0 {
-			pct := (float64(total) / float64(capBytes)) * 100.0
-			if pct >= 90.0 && targetCap > 2.0 {
-				targetCap = 2.0
-			} else if pct >= 75.0 && targetCap > 2.5 {
-				targetCap = 2.5
+			activeOff := int64(0)
+			if offCycle == cycleKey {
+				activeOff = offBytes
+			}
+			var peerBytes int64
+			if e.syncAgg != nil {
+				peerBytes, _ = e.syncAgg.Summary(deviceID)
+			}
+			effUsed := budget.EffectiveUsed(total+peerBytes, activeOff)
+			if autoQ {
+				if plan, pErr := budget.Evaluate(effUsed, capBytes, now, cfgSnap.RenewalDay); pErr == nil {
+					targetCap = budget.StepDownCap(baseCap, plan.Level)
+				}
+			} else {
+				pct := (float64(effUsed) / float64(capBytes)) * 100.0
+				if pct >= 90.0 && targetCap > 2.0 {
+					targetCap = 2.0
+				} else if pct >= 75.0 && targetCap > 2.5 {
+					targetCap = 2.5
+				}
 			}
 		}
 		_ = pacSrv.SetCapMbps(targetCap)

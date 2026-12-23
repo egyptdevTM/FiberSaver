@@ -158,6 +158,26 @@ func Catalog() []Spec {
 			Optional:  true,
 			Caveat:    "Value 0 disables Firefox built-in DoH override so DNS uses FiberSaver's encrypted upstream.",
 		},
+		{
+			ID:        "chrome_background_mode",
+			Label:     "Chrome Bg Off",
+			Hive:      "HKLM",
+			Key:       `SOFTWARE\Policies\Google\Chrome`,
+			ValueName: "BackgroundModeEnabled",
+			SaveValue: 0,
+			Optional:  true,
+			Caveat:    "Stops Chrome from running background downloads after all windows are closed.",
+		},
+		{
+			ID:        "edge_background_mode",
+			Label:     "Edge Bg Off",
+			Hive:      "HKLM",
+			Key:       `SOFTWARE\Policies\Microsoft\Edge`,
+			ValueName: "BackgroundModeEnabled",
+			SaveValue: 0,
+			Optional:  true,
+			Caveat:    "Stops Edge from running background downloads after all windows are closed.",
+		},
 	}
 }
 

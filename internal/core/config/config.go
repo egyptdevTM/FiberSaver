@@ -31,11 +31,25 @@ type Config struct {
 	DNSListenAddr           string   `json:"dns_listen_addr,omitempty"`
 	DNSUpstreams            []string `json:"dns_upstreams,omitempty"`
 	DNSBlocklistPreset      string   `json:"dns_blocklist_preset,omitempty"`
+	LANDNSEnabled           bool     `json:"lan_dns_enabled,omitempty"`
 	PACEnabled              bool     `json:"pac_enabled,omitempty"`
 	PACListenAddr           string   `json:"pac_listen_addr,omitempty"`
 	PACCapMbps              float64  `json:"pac_cap_mbps,omitempty"`
+	SocialVideo             bool     `json:"social_video,omitempty"`
+	CustomVideoDomains      []string `json:"custom_video_domains,omitempty"`
+	HouseholdOffsetBytes    int64    `json:"household_offset_bytes,omitempty"`
+	HouseholdOffsetCycle    string   `json:"household_offset_cycle,omitempty"`
+	AutoQuality             bool     `json:"auto_quality,omitempty"`
+	StudyMode               bool     `json:"study_mode,omitempty"`
+	Profile                 string   `json:"profile,omitempty"`
+	LANSyncEnabled          bool     `json:"lan_sync_enabled,omitempty"`
+	LANSyncToken            string   `json:"lan_sync_token,omitempty"`
+	DeviceID                string   `json:"device_id,omitempty"`
 	AutoMeterEthernet       bool     `json:"auto_meter_ethernet,omitempty"`
 	AutoFixQUIC             *bool    `json:"auto_fix_quic,omitempty"`
+	Tier2OptIn              bool     `json:"tier2_opt_in,omitempty"`
+	Tier2DLLPath            string   `json:"tier2_dll_path,omitempty"`
+	Tier2ExpectedSHA256     string   `json:"tier2_expected_sha256,omitempty"`
 }
 
 // AutoFixQUICEnabled reports whether the live dynamic WFP UDP/443 guard and

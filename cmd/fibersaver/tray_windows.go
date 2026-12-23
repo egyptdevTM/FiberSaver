@@ -149,6 +149,14 @@ const (
 	idMenuRenew25   = 1022
 	idMenuQUIC      = 1023
 	idMenuPAC360    = 1024
+	idMenuPAC240    = 1025
+	idMenuSocial    = 1026
+	idMenuAutoQ     = 1027
+	idMenuStudy     = 1028
+	idMenuProfWE    = 1029
+	idMenuProfVoda  = 1030
+	idMenuProfStudy = 1031
+	idMenuProfBal   = 1032
 
 	idBtnRefresh = 2001
 	idBtnPause   = 2002
@@ -157,6 +165,7 @@ const (
 	idBtnDNS     = 2005
 	idBtnPAC     = 2006
 	idBtn360     = 2013
+	idBtn240     = 2015
 	idBtn480     = 2007
 	idBtn720     = 2008
 	idBtn1080    = 2009
@@ -1156,7 +1165,15 @@ func (a *trayApp) render(cw, ch int) {
 	pctCol := p.accent
 	pctBg := p.accentDim
 	if st != nil {
-		if st.RenewalDay > 0 {
+		if st.DaysLeft > 0 {
+			bLbl := "Safe"
+			if st.BudgetLevel == "save_hard" {
+				bLbl = "Save hard"
+			} else if st.BudgetLevel == "slow_down" {
+				bLbl = "Slow down"
+			}
+			cycleStr = fmt.Sprintf("%s: %.1f GB/d  ·  %dd left", bLbl, float64(st.DailyAllowanceBytes)/1_000_000_000, st.DaysLeft)
+		} else if st.RenewalDay > 0 {
 			cycleStr = fmt.Sprintf("%s to %s  ·  Day %d", st.CycleStart, st.CycleEnd, st.RenewalDay)
 		} else {
 			cycleStr = fmt.Sprintf("%s to %s", st.CycleStart, st.CycleEnd)
@@ -1321,9 +1338,9 @@ func (a *trayApp) render(cw, ch int) {
 	a.drawPillButton(idBtnPAC, 188, 353, 146, 30, pacLabel, pacOn, pacWarn, pacDot)
 	a.drawPillButton(idBtnPause, 342, 353, 164, 30, pauseLabel, paused, paused, pauseDot)
 
-	// Video quality segmented selector
+	// Video quality segmented selector (5 presets: 240p..1080p)
 	a.drawText(a.scale(34), a.scale(391), a.scale(84), a.scale(26), "Video quality", a.fonts.small, p.textMuted, dtLeft|dtVCenter|dtSingleLine)
-	b.drawRoundRect(a.scale(124), a.scale(391), a.scale(244), a.scale(26), a.scale(7), p.segBg, p.segBg, p.cardBorder, 1.0)
+	b.drawRoundRect(a.scale(116), a.scale(391), a.scale(262), a.scale(26), a.scale(7), p.segBg, p.segBg, p.cardBorder, 1.0)
 	curCapMbps := 0.0
 	if st != nil && st.Savings != nil {
 		curCapMbps = st.Savings.VideoCapMbps
@@ -1333,13 +1350,14 @@ func (a *trayApp) render(cw, ch int) {
 		label string
 		sel   bool
 	}{
-		{idBtn360, "360p", pacOn && curCapMbps > 0 && curCapMbps <= 1.2},
+		{idBtn240, "240p", pacOn && curCapMbps > 0 && curCapMbps <= 0.7},
+		{idBtn360, "360p", pacOn && curCapMbps > 0.7 && curCapMbps <= 1.2},
 		{idBtn480, "480p", pacOn && curCapMbps > 1.2 && curCapMbps <= 2.1},
 		{idBtn720, "720p", pacOn && curCapMbps > 2.1 && curCapMbps <= 3.6},
 		{idBtn1080, "1080p", pacOn && curCapMbps > 3.6},
 	}
 	for i, sg := range segs {
-		sx, sy, sw, sh := a.regBtn(sg.id, 127+i*60, 394, 58, 20)
+		sx, sy, sw, sh := a.regBtn(sg.id, 119+i*51, 394, 50, 20)
 		fg := p.textMuted
 		if sg.sel {
 			b.drawRoundRect(sx, sy, sw, sh, a.scale(5), p.accent, p.accent, rgba{}, 0)
@@ -1362,7 +1380,7 @@ func (a *trayApp) render(cw, ch int) {
 			rateCol = p.textMuted
 		}
 	}
-	a.drawText(a.scale(376), a.scale(391), a.scale(130), a.scale(26), rateNote, a.fonts.small, rateCol, dtRight|dtVCenter|dtSingleLine|dtEndEllipsis)
+	a.drawText(a.scale(384), a.scale(391), a.scale(122), a.scale(26), rateNote, a.fonts.small, rateCol, dtRight|dtVCenter|dtSingleLine|dtEndEllipsis)
 
 	// 5. Top Apps Card
 	a.drawCard(18, 436, 504, 96, false)
@@ -1389,6 +1407,8 @@ func (a *trayApp) render(cw, ch int) {
 	alert := ""
 	if st != nil {
 		switch {
+		case st.BurstAlert != nil && st.BurstAlert.Hint != "":
+			alert = st.BurstAlert.Hint
 		case st.DiskWarning != "":
 			alert = "Disk: " + st.DiskWarning
 		case !st.DefenderOK && st.DefenderWarning != "":
@@ -1575,11 +1595,13 @@ func (a *trayApp) showContextMenu() {
 	_, _, _ = procAppendMenuW.Call(menu, pacFlags, idMenuPAC, uintptr(unsafe.Pointer(utf16Ptr("Video Saver"))))
 	_, _, _ = procAppendMenuW.Call(menu, quicFlags, idMenuQUIC, uintptr(unsafe.Pointer(utf16Ptr("QUIC Guard"))))
 	if a.lastStatus != nil && a.lastStatus.PACActive {
-		var f360, f480, f720, f1080 uintptr = mfString, mfString, mfString, mfString
+		var f240, f360, f480, f720, f1080 uintptr = mfString, mfString, mfString, mfString, mfString
 		if a.lastStatus.Savings != nil {
 			c := a.lastStatus.Savings.VideoCapMbps
 			switch {
-			case c > 0 && c <= 1.2:
+			case c > 0 && c <= 0.7:
+				f240 |= mfChecked
+			case c <= 1.2:
 				f360 |= mfChecked
 			case c <= 2.1:
 				f480 |= mfChecked
@@ -1589,11 +1611,34 @@ func (a *trayApp) showContextMenu() {
 				f1080 |= mfChecked
 			}
 		}
+		_, _, _ = procAppendMenuW.Call(menu, f240, idMenuPAC240, uintptr(unsafe.Pointer(utf16Ptr("  Video: 240p (0.5 Mbps)"))))
 		_, _, _ = procAppendMenuW.Call(menu, f360, idMenuPAC360, uintptr(unsafe.Pointer(utf16Ptr("  Video: 360p (1.0 Mbps)"))))
 		_, _, _ = procAppendMenuW.Call(menu, f480, idMenuPAC480, uintptr(unsafe.Pointer(utf16Ptr("  Video: 480p (2.0 Mbps)"))))
 		_, _, _ = procAppendMenuW.Call(menu, f720, idMenuPAC720, uintptr(unsafe.Pointer(utf16Ptr("  Video: 720p (3.5 Mbps)"))))
 		_, _, _ = procAppendMenuW.Call(menu, f1080, idMenuPAC1080, uintptr(unsafe.Pointer(utf16Ptr("  Video: 1080p (5.5 Mbps)"))))
 	}
+	socFlags := uintptr(mfString)
+	autoQFlags := uintptr(mfString)
+	studyFlags := uintptr(mfString)
+	if a.lastStatus != nil {
+		if a.lastStatus.SocialVideo {
+			socFlags |= mfChecked
+		}
+		if a.lastStatus.AutoQuality {
+			autoQFlags |= mfChecked
+		}
+		if a.lastStatus.StudyMode {
+			studyFlags |= mfChecked
+		}
+	}
+	_, _, _ = procAppendMenuW.Call(menu, autoQFlags, idMenuAutoQ, uintptr(unsafe.Pointer(utf16Ptr("Auto Quality"))))
+	_, _, _ = procAppendMenuW.Call(menu, socFlags, idMenuSocial, uintptr(unsafe.Pointer(utf16Ptr("Social Video (Reels/IG)"))))
+	_, _, _ = procAppendMenuW.Call(menu, studyFlags, idMenuStudy, uintptr(unsafe.Pointer(utf16Ptr("Study Mode"))))
+	_, _, _ = procAppendMenuW.Call(menu, mfSeparator, 0, 0)
+	_, _, _ = procAppendMenuW.Call(menu, mfString, idMenuProfWE, uintptr(unsafe.Pointer(utf16Ptr("Profile: WE Home"))))
+	_, _, _ = procAppendMenuW.Call(menu, mfString, idMenuProfVoda, uintptr(unsafe.Pointer(utf16Ptr("Profile: Vodafone Hotspot"))))
+	_, _, _ = procAppendMenuW.Call(menu, mfString, idMenuProfStudy, uintptr(unsafe.Pointer(utf16Ptr("Profile: Study"))))
+	_, _, _ = procAppendMenuW.Call(menu, mfString, idMenuProfBal, uintptr(unsafe.Pointer(utf16Ptr("Profile: Balanced"))))
 	_, _, _ = procAppendMenuW.Call(menu, mfSeparator, 0, 0)
 	curCap := 0.0
 	if a.lastStatus != nil {
@@ -1713,11 +1758,48 @@ func (a *trayApp) handleCommand(id int) {
 		}
 		a.dispatchIPC(ipc.Request{Cmd: "set_quic_guard", Value: &next}, false)
 		a.invalidate()
+	case idMenuPAC240, idBtn240:
+		a.setToast("Updating video cap...", false, 0)
+		a.toastDone = "Video cap: 240p"
+		a.dispatchIPC(ipc.Request{Cmd: "set_pac_cap", Mbps: 0.5}, false)
+		a.invalidate()
 	case idMenuPAC360, idBtn360:
 		a.setToast("Updating video cap...", false, 0)
 		a.toastDone = "Video cap: 360p"
 		a.dispatchIPC(ipc.Request{Cmd: "set_pac_cap", Mbps: 1.0}, false)
 		a.invalidate()
+	case idMenuSocial:
+		next := true
+		if a.lastStatus != nil && a.lastStatus.SocialVideo {
+			next = false
+		}
+		a.setToast("Updating social video...", false, 0)
+		a.dispatchIPC(ipc.Request{Cmd: "set_social_video", Value: &next}, false)
+		a.invalidate()
+	case idMenuAutoQ:
+		next := true
+		if a.lastStatus != nil && a.lastStatus.AutoQuality {
+			next = false
+		}
+		a.setToast("Updating auto quality...", false, 0)
+		a.dispatchIPC(ipc.Request{Cmd: "set_auto_quality", Value: &next}, false)
+		a.invalidate()
+	case idMenuStudy:
+		next := true
+		if a.lastStatus != nil && a.lastStatus.StudyMode {
+			next = false
+		}
+		a.setToast("Updating study mode...", false, 0)
+		a.dispatchIPC(ipc.Request{Cmd: "set_study_mode", Value: &next}, false)
+		a.invalidate()
+	case idMenuProfWE:
+		a.dispatchIPC(ipc.Request{Cmd: "set_profile", Profile: "we-home"}, false)
+	case idMenuProfVoda:
+		a.dispatchIPC(ipc.Request{Cmd: "set_profile", Profile: "vodafone-hotspot"}, false)
+	case idMenuProfStudy:
+		a.dispatchIPC(ipc.Request{Cmd: "set_profile", Profile: "study"}, false)
+	case idMenuProfBal:
+		a.dispatchIPC(ipc.Request{Cmd: "set_profile", Profile: "balanced"}, false)
 	case idMenuPAC480, idBtn480:
 		a.setToast("Updating video cap...", false, 0)
 		a.toastDone = "Video cap: 480p"
@@ -2156,6 +2238,16 @@ func (a *trayApp) openDashboard() {
 	})
 	srv.SetRenewalSetter(func(ctx context.Context, day int) (ipc.Response, error) {
 		return ipc.Call(ctx, pipe, ipc.Request{Cmd: "set_renewal_day", RenewalDay: day})
+	})
+	srv.SetISPUsedSetter(func(ctx context.Context, gb float64) (ipc.Response, error) {
+		return ipc.Call(ctx, pipe, ipc.Request{Cmd: "set_isp_used_gb", ISPUsedGB: gb})
+	})
+	srv.SetProfileSetter(func(ctx context.Context, profile string) (ipc.Response, error) {
+		return ipc.Call(ctx, pipe, ipc.Request{Cmd: "set_profile", Profile: profile})
+	})
+	srv.SetToggleSetter(func(ctx context.Context, cmd string, on bool) (ipc.Response, error) {
+		v := on
+		return ipc.Call(ctx, pipe, ipc.Request{Cmd: cmd, Value: &v})
 	})
 	ctx, cancel := context.WithCancel(context.Background())
 	url, err := srv.Start(ctx)
