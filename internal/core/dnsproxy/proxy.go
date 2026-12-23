@@ -344,9 +344,12 @@ func (p *Proxy) ProcessQuery(ctx context.Context, req []byte) []byte {
 		p.lanBypass.Add(1)
 		return p.forwardFailOpen(ctx, req, qEnd, domain, p.cfg.LANUpstreams)
 	default:
+		qdCount := binary.BigEndian.Uint16(req[4:6])
 		qtype := parseQuestionType(req, qEnd)
+		qclass := parseQuestionClass(req, qEnd)
+		cacheableQuery := p.respCache != nil && qdCount == 1 && qtype != 0 && qclass == qclassIN
 		now := time.Now().UTC()
-		if p.respCache != nil {
+		if cacheableQuery {
 			if hit, ok := p.respCache.get(req, domain, qtype, now); ok {
 				p.cacheHits.Add(1)
 				return hit
@@ -354,9 +357,10 @@ func (p *Proxy) ProcessQuery(ctx context.Context, req []byte) []byte {
 		}
 		p.forwarded.Add(1)
 		resp := p.forwardFailOpen(ctx, req, qEnd, domain, p.cfg.Upstreams)
-		// Never cache truncated (TC=1), non-response (QR=0), or error replies.
-		if p.respCache != nil && len(resp) >= dnsHeaderLen &&
-			(resp[2]&0x80) != 0 && (resp[2]&0x02) == 0 && (resp[3]&0x0F) == 0 {
+		// Never cache truncated (TC=1), non-response (QR=0), error, or empty NODATA replies.
+		if cacheableQuery && len(resp) >= dnsHeaderLen &&
+			(resp[2]&0x80) != 0 && (resp[2]&0x02) == 0 && (resp[3]&0x0F) == 0 &&
+			binary.BigEndian.Uint16(resp[6:8]) > 0 {
 			p.respCache.put(domain, qtype, resp, parseMinAnswerTTL(resp), now)
 		}
 		return resp

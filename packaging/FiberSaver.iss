@@ -3,7 +3,7 @@
 ; Sign bin\FiberSaver.exe BEFORE invoking ISCC so Smart App Control trusts the extracted EXE.
 
 #ifndef MyAppVersion
-  #define MyAppVersion "0.14.1"
+  #define MyAppVersion "0.14.2"
 #endif
 
 [Setup]

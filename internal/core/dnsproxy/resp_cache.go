@@ -48,7 +48,7 @@ func itoaU16(v uint16) string {
 }
 
 func (c *respCache) get(req []byte, domain string, qtype uint16, now time.Time) ([]byte, bool) {
-	if len(req) < dnsHeaderLen || domain == "" {
+	if len(req) < dnsHeaderLen || domain == "" || qtype == 0 {
 		return nil, false
 	}
 	key := cacheKey(domain, qtype)
@@ -64,17 +64,18 @@ func (c *respCache) get(req []byte, domain string, qtype uint16, now time.Time) 
 	}
 	out := make([]byte, len(ent.wire))
 	copy(out, ent.wire)
-	// Rewrite transaction ID so each caller receives its own matching reply.
+	// Rewrite transaction ID and preserve caller RD bit.
 	out[0], out[1] = req[0], req[1]
+	out[2] = (out[2] &^ 0x01) | (req[2] & 0x01)
 	return out, true
 }
 
 func (c *respCache) put(domain string, qtype uint16, resp []byte, ttl time.Duration, now time.Time) {
-	if domain == "" || len(resp) < dnsHeaderLen || len(resp) > maxDNSPacket {
+	if domain == "" || qtype == 0 || len(resp) < dnsHeaderLen || len(resp) > maxDNSPacket {
 		return
 	}
-	// Cache only complete NOERROR responses (QR=1, TC=0, RCODE=0).
-	if (resp[2]&0x80) == 0 || (resp[2]&0x02) != 0 || (resp[3]&0x0F) != 0 {
+	// Cache only complete NOERROR responses with at least one answer (QR=1, TC=0, RCODE=0, ANCOUNT>0).
+	if (resp[2]&0x80) == 0 || (resp[2]&0x02) != 0 || (resp[3]&0x0F) != 0 || binary.BigEndian.Uint16(resp[6:8]) == 0 {
 		return
 	}
 	if ttl <= 0 {
@@ -116,11 +117,20 @@ func (c *respCache) clear() {
 	c.mu.Unlock()
 }
 
+// parseQuestionType reads the QTYPE immediately preceding qEnd
+// (ParseQuestionName returns the offset right after QTYPE [2B] + QCLASS [2B]).
 func parseQuestionType(req []byte, qEnd int) uint16 {
-	if qEnd+2 > len(req) {
+	if qEnd < dnsHeaderLen+4 || qEnd > len(req) {
 		return 0
 	}
-	return binary.BigEndian.Uint16(req[qEnd : qEnd+2])
+	return binary.BigEndian.Uint16(req[qEnd-4 : qEnd-2])
+}
+
+func parseQuestionClass(req []byte, qEnd int) uint16 {
+	if qEnd < dnsHeaderLen+4 || qEnd > len(req) {
+		return 0
+	}
+	return binary.BigEndian.Uint16(req[qEnd-2 : qEnd])
 }
 
 func parseMinAnswerTTL(resp []byte) time.Duration {
