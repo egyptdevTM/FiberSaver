@@ -44,12 +44,18 @@ var DefaultVideoCDNSuffixes = []string{
 	"byteoversea.com",
 	"ibytedtos.com",
 	"video.twimg.com",
+	"v.redd.it",
+	"dmcdn.net",
+	"vimeocdn.com",
+	"live-video.net",
 }
 
-// SocialVideoSuffixes are opt-in because these CDNs also serve images and stickers.
+// SocialVideoSuffixes are opt-in because these CDNs also serve images and attachments.
 var SocialVideoSuffixes = []string{
 	"fbcdn.net",
 	"cdninstagram.com",
+	"cdn.discordapp.com",
+	"media.discordapp.net",
 }
 
 // BuildSuffixes combines default video CDNs with optional social and validated custom domains.

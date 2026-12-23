@@ -16,9 +16,10 @@ type Request struct {
 	Cmd        string  `json:"cmd"`
 	Value      *bool   `json:"value,omitempty"`
 	Mbps       float64 `json:"mbps,omitempty"`
-	CapGB      float64 `json:"cap_gb,omitempty"`
-	ISPUsedGB  float64 `json:"isp_used_gb,omitempty"`
-	RenewalDay int     `json:"renewal_day,omitempty"`
+	CapGB       float64  `json:"cap_gb,omitempty"`
+	ISPUsedGB   float64  `json:"isp_used_gb,omitempty"`
+	HourlyCapGB *float64 `json:"hourly_cap_gb,omitempty"`
+	RenewalDay  int      `json:"renewal_day,omitempty"`
 	Profile    string  `json:"profile,omitempty"`
 }
 
@@ -106,6 +107,10 @@ type StatusPayload struct {
 	RunsOutEarlyDays     int          `json:"runs_out_early_days,omitempty"`
 	DNSCacheHits         uint64       `json:"dns_cache_hits,omitempty"`
 	ScheduleActive       bool         `json:"schedule_active,omitempty"`
+	HourlyBurnGB         float64      `json:"hourly_burn_gb,omitempty"`
+	HourlyCapGB          float64      `json:"hourly_cap_gb,omitempty"`
+	HourlyBrakeActive    bool         `json:"hourly_brake_active,omitempty"`
+	HourlyWarning        string       `json:"hourly_warning,omitempty"`
 	BurstAlert           *burst.Alert `json:"burst_alert,omitempty"`
 	ServiceAllocMB       float64      `json:"service_alloc_mb"`
 	ServiceSysMB     float64 `json:"service_sys_mb"`

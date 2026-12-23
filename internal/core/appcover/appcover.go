@@ -11,6 +11,7 @@ const (
 	CatCloudSync  Category = "cloud_sync"
 	CatDesktopApp Category = "desktop_app"
 	CatGame       Category = "game_launcher"
+	CatHeavyDL    Category = "heavy_downloader"
 	CatOther      Category = "other_desktop"
 )
 
@@ -74,6 +75,19 @@ var categoryTable = map[string]Category{
 	"eadesktop.exe":          CatGame,
 	"upc.exe":                CatGame,
 	"galaxyclient.exe":       CatGame,
+
+	// P2P / torrent / bulk downloaders (common cause of silent multi-GB/hr burn)
+	"qbittorrent.exe":     CatHeavyDL,
+	"utorrent.exe":        CatHeavyDL,
+	"bittorrent.exe":      CatHeavyDL,
+	"transmission-qt.exe": CatHeavyDL,
+	"deluge.exe":          CatHeavyDL,
+	"tixati.exe":          CatHeavyDL,
+	"webtorrent.exe":      CatHeavyDL,
+	"aria2c.exe":          CatHeavyDL,
+	"idman.exe":           CatHeavyDL,
+	"fdm.exe":             CatHeavyDL,
+	"jdownloader2.exe":    CatHeavyDL,
 }
 
 // Classify maps a process label (including svchost(<service>)) to its safe
@@ -98,6 +112,8 @@ func Classify(processName string) Coverage {
 		return Coverage{Category: cat, Layers: "WinINet PAC + Metering + DNS"}
 	case CatGame:
 		return Coverage{Category: cat, Layers: "Game-safe (DNS + Anti-cheat guard + cap hint)"}
+	case CatHeavyDL:
+		return Coverage{Category: cat, Layers: "Bulk DL monitor (Burst + Hourly brake alert)"}
 	default:
 		return Coverage{Category: CatOther, Layers: "DNS + Metering + Accounting"}
 	}

@@ -1176,6 +1176,9 @@ func (a *trayApp) render(cw, ch int) {
 			if st.RunsOutEarlyDays > 0 {
 				cycleStr = fmt.Sprintf("%s  ·  short %dd", cycleStr, st.RunsOutEarlyDays)
 			}
+			if st.HourlyBurnGB >= 0.2 {
+				cycleStr = fmt.Sprintf("%.1f GB/hr  ·  %s", st.HourlyBurnGB, cycleStr)
+			}
 		} else if st.RenewalDay > 0 {
 			cycleStr = fmt.Sprintf("%s to %s  ·  Day %d", st.CycleStart, st.CycleEnd, st.RenewalDay)
 		} else {
@@ -1410,6 +1413,8 @@ func (a *trayApp) render(cw, ch int) {
 	alert := ""
 	if st != nil {
 		switch {
+		case st.HourlyBrakeActive && st.HourlyWarning != "":
+			alert = st.HourlyWarning
 		case st.BurstAlert != nil && st.BurstAlert.Hint != "":
 			alert = st.BurstAlert.Hint
 		case st.DiskWarning != "":
@@ -1509,6 +1514,8 @@ func shortCategory(c appcover.Category) string {
 		return "DESKTOP"
 	case appcover.CatGame:
 		return "GAME"
+	case appcover.CatHeavyDL:
+		return "BULK DL"
 	default:
 		return "APP"
 	}

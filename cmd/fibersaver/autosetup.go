@@ -113,12 +113,16 @@ func runSetup(args []string) int {
 			"firefox_doh_disabled",
 			"do_max_bg_kbps",
 			"do_max_fg_kbps",
+			"bits_bandwidth_enable",
+			"bits_max_kbps",
+			"bits_max_off_kbps",
 			"windows_telemetry",
 		}
 		preset = "hagezi-pro-plus"
 		cfg.PACEnabled = true
 		cfg.PACListenAddr = pacproxy.DefaultListenAddr
 		cfg.PACCapMbps = pacproxy.CapMbps480p
+		cfg.HourlyCapGB = 2.0
 		cfg.AutoQuality = true
 		cfg.AutoMeterEthernet = true
 		cfg.CutoffEnabled = false
@@ -144,6 +148,7 @@ func runSetup(args []string) int {
 		cfg.PACEnabled = true
 		cfg.PACListenAddr = pacproxy.DefaultListenAddr
 		cfg.PACCapMbps = pacproxy.CapMbps480p
+		cfg.HourlyCapGB = 3.0
 		cfg.AutoQuality = true
 		cfg.StudyMode = false
 		cfg.AutoMeterEthernet = true
@@ -170,6 +175,7 @@ func runSetup(args []string) int {
 		cfg.PACEnabled = true
 		cfg.PACListenAddr = pacproxy.DefaultListenAddr
 		cfg.PACCapMbps = pacproxy.CapMbps360p
+		cfg.HourlyCapGB = 1.5
 		cfg.SocialVideo = true
 		cfg.AutoQuality = true
 		cfg.StudyMode = false
@@ -197,6 +203,7 @@ func runSetup(args []string) int {
 		cfg.PACEnabled = true
 		cfg.PACListenAddr = pacproxy.DefaultListenAddr
 		cfg.PACCapMbps = pacproxy.CapMbps240p
+		cfg.HourlyCapGB = 1.5
 		cfg.AutoQuality = false
 		cfg.StudyMode = true
 		cfg.AutoMeterEthernet = true

@@ -424,9 +424,13 @@ async function poll() {
         ? " · ⚠ runs out " + s.runs_out_early_days + "d early"
         : "";
       const schedNote = s.schedule_active ? " · saver schedule" : "";
-      document.getElementById("budgetText").textContent = bLbl + ": " + perDay + " GB/day · " + s.days_left + "d left" + offNote + emptyNote + schedNote;
+      const hrNote = s.hourly_burn_gb >= 0.1 ? " · " + s.hourly_burn_gb.toFixed(1) + " GB/hr" : "";
+      document.getElementById("budgetText").textContent = bLbl + ": " + perDay + " GB/day · " + s.days_left + "d left" + hrNote + offNote + emptyNote + schedNote;
     }
-    if (s.burst_alert && s.burst_alert.hint) {
+    if (s.hourly_brake_active && s.hourly_warning) {
+      banner.textContent = s.hourly_warning;
+      banner.classList.add("show");
+    } else if (s.burst_alert && s.burst_alert.hint) {
       banner.textContent = s.burst_alert.hint;
       banner.classList.add("show");
     }

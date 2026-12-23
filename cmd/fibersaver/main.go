@@ -514,6 +514,31 @@ func runConfig(args []string) int {
 		fmt.Printf("ok (live): synced household usage to %.2f GB\n", *gb)
 		return 0
 
+	case "set-hourly-cap":
+		fs := flag.NewFlagSet("config set-hourly-cap", flag.ContinueOnError)
+		gb := fs.Float64("gb", -1, "emergency hourly burn cap in GB (0=off, 0.1..500)")
+		if err := fs.Parse(args[1:]); err != nil {
+			return 2
+		}
+		if math.IsNaN(*gb) || math.IsInf(*gb, 0) || *gb < 0 || *gb > 500 {
+			fmt.Fprintln(os.Stderr, "error: -gb must be between 0 and 500")
+			return 2
+		}
+		v := *gb
+		ipcCtx, ipcCancel := context.WithTimeout(context.Background(), 2*time.Second)
+		resp, err := ipc.Call(ipcCtx, ipc.DefaultPipeName, ipc.Request{Cmd: "set_hourly_cap_gb", HourlyCapGB: &v})
+		ipcCancel()
+		if err != nil || !resp.OK {
+			fmt.Fprintf(os.Stderr, "error: %v %s\n", err, resp.Error)
+			return 1
+		}
+		if v == 0 {
+			fmt.Println("ok (live): hourly emergency brake disabled")
+		} else {
+			fmt.Printf("ok (live): hourly emergency brake set to %.1f GB/hr (auto 240p)\n", v)
+		}
+		return 0
+
 	case "profile":
 		if len(args) < 2 {
 			fmt.Fprintln(os.Stderr, "usage: config profile <we-home|vodafone-hotspot|study|balanced>")

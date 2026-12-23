@@ -218,6 +218,36 @@ func Catalog() []Spec {
 			Optional:  true,
 			Caveat:    "Stops Edge from uploading background usage telemetry.",
 		},
+		{
+			ID:        "bits_bandwidth_enable",
+			Label:     "BITS Cap On",
+			Hive:      "HKLM",
+			Key:       `SOFTWARE\Policies\Microsoft\Windows\BITS`,
+			ValueName: "EnableBITSMaxBandwidth",
+			SaveValue: 1,
+			Optional:  true,
+			Caveat:    "Enables Windows BITS background transfer rate cap (prevents silent multi-GB/hr bursts).",
+		},
+		{
+			ID:        "bits_max_kbps",
+			Label:     "BITS Rate Cap",
+			Hive:      "HKLM",
+			Key:       `SOFTWARE\Policies\Microsoft\Windows\BITS`,
+			ValueName: "MaxTransferRateOnSchedule",
+			SaveValue: 2000,
+			Optional:  true,
+			Caveat:    "Caps scheduled Windows BITS transfers to 2000 kbps (~2 Mbps).",
+		},
+		{
+			ID:        "bits_max_off_kbps",
+			Label:     "BITS Off-Sched",
+			Hive:      "HKLM",
+			Key:       `SOFTWARE\Policies\Microsoft\Windows\BITS`,
+			ValueName: "MaxTransferRateOffSchedule",
+			SaveValue: 2000,
+			Optional:  true,
+			Caveat:    "Caps unscheduled Windows BITS transfers to 2000 kbps (~2 Mbps).",
+		},
 	}
 }
 

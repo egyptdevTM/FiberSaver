@@ -20,6 +20,7 @@ import (
 	"github.com/egyptdevTM/FiberSaver/internal/core/config"
 	"github.com/egyptdevTM/FiberSaver/internal/core/dnsfilter"
 	"github.com/egyptdevTM/FiberSaver/internal/core/dnsproxy"
+	"github.com/egyptdevTM/FiberSaver/internal/core/hourly"
 	"github.com/egyptdevTM/FiberSaver/internal/core/lansync"
 	"github.com/egyptdevTM/FiberSaver/internal/core/ledger"
 	"github.com/egyptdevTM/FiberSaver/internal/core/listfetch"
@@ -32,7 +33,7 @@ import (
 )
 
 const (
-	Version             = "0.12.0"
+	Version             = "0.13.0"
 	metaLastNICCounters = "last_nic_counters"
 	metaSavingsCycle    = "savings_cycle_v1"
 
@@ -66,8 +67,9 @@ type Engine struct {
 	wfp        winapi.FirewallController
 	savings    *savings.Tracker
 	reconciler *accounting.Reconciler
-	burstDet   *burst.Detector
-	syncAgg    *lansync.Aggregator
+	burstDet    *burst.Detector
+	hourlyGuard *hourly.Guard
+	syncAgg     *lansync.Aggregator
 	wfpActive  bool
 	hvciOn     bool
 	startedAt  time.Time
@@ -111,6 +113,7 @@ type Engine struct {
 	ramLoadPct       uint32
 	availPhysMB      uint64
 	burstAlert       *burst.Alert
+	hourlyStatus     hourly.Status
 }
 
 func NewEngine(
@@ -135,8 +138,9 @@ func NewEngine(
 		etw:        etw,
 		savings:    savings.NewTracker(win.Start.Format("2006-01-02")),
 		reconciler: accounting.NewReconciler(),
-		burstDet:   burst.NewDetector(burst.DefaultWindow, burst.DefaultThreshold),
-		syncAgg:    lansync.NewAggregator(win.Start.Format("2006-01-02")),
+		burstDet:    burst.NewDetector(burst.DefaultWindow, burst.DefaultThreshold),
+		hourlyGuard: hourly.NewGuard(),
+		syncAgg:     lansync.NewAggregator(win.Start.Format("2006-01-02")),
 		wfpActive:  wfpActive,
 		startedAt: time.Now().UTC(),
 		interval:  interval,
@@ -909,6 +913,27 @@ func (e *Engine) HandleIPCWithAuth(req ipc.Request, callerAdmin bool) ipc.Respon
 		st := e.statusPayload()
 		return ipc.Response{OK: true, Status: &st}
 
+	case "set_hourly_cap_gb":
+		if !callerAdmin {
+			return ipc.Response{OK: false, Error: "administrator privileges required for set_hourly_cap_gb"}
+		}
+		if req.HourlyCapGB == nil {
+			return ipc.Response{OK: false, Error: "set_hourly_cap_gb requires hourly_cap_gb"}
+		}
+		val := *req.HourlyCapGB
+		if math.IsNaN(val) || math.IsInf(val, 0) || val < 0 || val > 500 {
+			return ipc.Response{OK: false, Error: "hourly_cap_gb must be between 0 (off) and 500"}
+		}
+		e.mu.Lock()
+		e.cfg.HourlyCapGB = val
+		cfgCopy := e.cfg
+		e.mu.Unlock()
+		if err := config.Save(filepath.Join(e.cfg.DataDir, "config.json"), cfgCopy); err != nil {
+			return ipc.Response{OK: false, Error: fmt.Sprintf("save hourly_cap_gb: %v", err)}
+		}
+		st := e.statusPayload()
+		return ipc.Response{OK: true, Status: &st}
+
 	case "set_profile":
 		if !callerAdmin {
 			return ipc.Response{OK: false, Error: "administrator privileges required for set_profile"}
@@ -1178,6 +1203,7 @@ func (e *Engine) statusPayload() ipc.StatusPayload {
 	offsetBytes := e.cfg.HouseholdOffsetBytes
 	offsetCycle := e.cfg.HouseholdOffsetCycle
 	bAlert := e.burstAlert
+	hStatus := e.hourlyStatus
 	e.mu.Unlock()
 
 	var dnsQueries, dnsBlocked, dnsCacheHits uint64
@@ -1311,6 +1337,10 @@ func (e *Engine) statusPayload() ipc.StatusPayload {
 		RunsOutEarlyDays:     runsOutEarly,
 		DNSCacheHits:         dnsCacheHits,
 		ScheduleActive:       schedActive,
+		HourlyBurnGB:         hStatus.BurnGBPerHour,
+		HourlyCapGB:          hStatus.CapGBPerHour,
+		HourlyBrakeActive:    hStatus.BrakeActive,
+		HourlyWarning:        hStatus.WarningMessage,
 		BurstAlert:           bAlert,
 		ServiceAllocMB:       float64(ms.Alloc) / (1024 * 1024),
 		ServiceSysMB:         float64(ms.Sys) / (1024 * 1024),
@@ -1547,25 +1577,43 @@ func (e *Engine) takeSnapshot(ctx context.Context) {
 	deviceID := e.cfg.DeviceID
 	e.mu.Unlock()
 
-	// Smart Download Guard: spot large non-game bursts without hooking any process.
+	// Smart Download Guard + Hourly Emergency Brake (zero game hooks).
+	topCulprit := ""
 	if e.burstDet != nil && !paused && e.store != nil {
 		if topRows, rErr := e.store.TopProcesses(ctx, win.Start, win.End, 8); rErr == nil {
 			samples := make([]burst.Sample, 0, len(topRows))
+			var maxB int64
 			for _, tr := range topRows {
 				nm := winapi.ProcessName(tr.PID)
 				if nm == "" {
 					continue
 				}
-				samples = append(samples, burst.Sample{Name: nm, TotalBytes: tr.RxBytes + tr.TxBytes})
+				tot := tr.RxBytes + tr.TxBytes
+				if tot > maxB && !strings.EqualFold(nm, "unattributed") {
+					maxB = tot
+					topCulprit = nm
+				}
+				samples = append(samples, burst.Sample{Name: nm, TotalBytes: tot})
 			}
 			alert := e.burstDet.Record(now, samples)
+			if alert != nil && alert.AppName != "" {
+				topCulprit = alert.AppName
+			}
 			e.mu.Lock()
 			e.burstAlert = alert
 			e.mu.Unlock()
 		}
 	}
 
-	// Autonomous adaptive video cap based on monthly quota + daily budget pace.
+	var hSt hourly.Status
+	if e.hourlyGuard != nil {
+		hSt = e.hourlyGuard.Record(now, total, cfgSnap.HourlyCapGB, topCulprit)
+		e.mu.Lock()
+		e.hourlyStatus = hSt
+		e.mu.Unlock()
+	}
+
+	// Autonomous adaptive video cap based on monthly quota + daily budget + schedule + hourly brake.
 	if pacSrv != nil && baseCap > 0 {
 		targetCap := baseCap
 		if paused {
@@ -1600,6 +1648,9 @@ func (e *Engine) takeSnapshot(ctx context.Context) {
 			}
 			if sched.Active(now.Local()) && sched.CapMbps > 0 && sched.CapMbps < targetCap {
 				targetCap = sched.CapMbps
+			}
+			if hSt.BrakeActive && targetCap > budget.CapMbps240p {
+				targetCap = budget.CapMbps240p
 			}
 		}
 		_ = pacSrv.SetCapMbps(targetCap)

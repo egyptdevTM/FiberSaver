@@ -54,6 +54,7 @@ type Config struct {
 	SaverStartHour          int      `json:"saver_start_hour,omitempty"`
 	SaverEndHour            int      `json:"saver_end_hour,omitempty"`
 	SaverCapMbps            float64  `json:"saver_cap_mbps,omitempty"`
+	HourlyCapGB             float64  `json:"hourly_cap_gb,omitempty"`
 }
 
 // AutoFixQUICEnabled reports whether the live dynamic WFP UDP/443 guard and
@@ -91,6 +92,7 @@ func Default(dataDir string) Config {
 		DNSBlocklistPreset: "hagezi-pro",
 		PACListenAddr:      "127.0.0.1:18881",
 		PACCapMbps:         3.5,
+		HourlyCapGB:        3.0,
 	}
 }
 

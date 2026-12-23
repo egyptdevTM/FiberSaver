@@ -1,0 +1,99 @@
+package hourly
+
+import (
+	"fmt"
+	"time"
+)
+
+const (
+	Window            = 60 * time.Minute
+	DefaultCapGB      = 3.0
+	ReleaseHysteresis = 0.70 // Release brake only once rolling burn falls below 70% of cap.
+)
+
+type sample struct {
+	at         time.Time
+	totalBytes int64
+}
+
+// Status reports live rolling 60-minute quota consumption and emergency-brake state.
+type Status struct {
+	HourBytes      int64   `json:"hour_bytes"`
+	BurnGBPerHour  float64 `json:"burn_gb_per_hour"`
+	CapGBPerHour   float64 `json:"cap_gb_per_hour"`
+	BrakeActive    bool    `json:"brake_active"`
+	WarningMessage string  `json:"warning_message,omitempty"`
+}
+
+// Guard tracks cumulative cycle bytes across a rolling 60-minute window and trips
+// an emergency 240p brake when an hourly runaway burn exceeds CapGBPerHour.
+type Guard struct {
+	samples     []sample
+	brakeActive bool
+}
+
+func NewGuard() *Guard {
+	return &Guard{}
+}
+
+// Record ingests the latest cumulative cycle byte counter (never resets on small noise)
+// and evaluates the rolling 60-minute burn against capGB (<= 0 disables the brake).
+func (g *Guard) Record(now time.Time, cumulativeBytes int64, capGB float64, topApp string) Status {
+	if cumulativeBytes < 0 {
+		cumulativeBytes = 0
+	}
+	cutoff := now.Add(-Window)
+
+	// Reset window on cycle roll (cumulative dropped sharply).
+	if n := len(g.samples); n > 0 && cumulativeBytes < g.samples[n-1].totalBytes {
+		g.samples = g.samples[:0]
+		g.brakeActive = false
+	}
+	g.samples = append(g.samples, sample{at: now, totalBytes: cumulativeBytes})
+
+	// Keep the last sample at or before cutoff so delta covers the full rolling hour.
+	drop := 0
+	for drop+1 < len(g.samples) && g.samples[drop+1].at.Before(cutoff) {
+		drop++
+	}
+	if drop > 0 {
+		g.samples = append([]sample(nil), g.samples[drop:]...)
+	}
+
+	var hourBytes int64
+	if len(g.samples) >= 2 {
+		hourBytes = g.samples[len(g.samples)-1].totalBytes - g.samples[0].totalBytes
+		if hourBytes < 0 {
+			hourBytes = 0
+		}
+	}
+	burnGB := float64(hourBytes) / 1_000_000_000.0
+
+	if capGB <= 0 {
+		g.brakeActive = false
+		return Status{HourBytes: hourBytes, BurnGBPerHour: burnGB, CapGBPerHour: 0}
+	}
+
+	capBytes := int64(capGB * 1_000_000_000.0)
+	if !g.brakeActive && hourBytes >= capBytes {
+		g.brakeActive = true
+	} else if g.brakeActive && float64(hourBytes) < float64(capBytes)*ReleaseHysteresis {
+		g.brakeActive = false
+	}
+
+	var msg string
+	if g.brakeActive {
+		if topApp != "" {
+			msg = fmt.Sprintf("High usage: %.1f GB/hr (%s). Video slowed to 240p.", burnGB, topApp)
+		} else {
+			msg = fmt.Sprintf("High usage: %.1f GB/hr. Video slowed to 240p.", burnGB)
+		}
+	}
+	return Status{
+		HourBytes:      hourBytes,
+		BurnGBPerHour:  burnGB,
+		CapGBPerHour:   capGB,
+		BrakeActive:    g.brakeActive,
+		WarningMessage: msg,
+	}
+}

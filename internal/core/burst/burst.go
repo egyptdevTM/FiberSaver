@@ -133,6 +133,14 @@ func hintForApp(name string, bytes int64) string {
 		return fmt.Sprintf("%s pulled %.0f MB. Cap updates inside launcher Settings > Downloads.", name, mb)
 	case strings.Contains(low, "svchost"), strings.Contains(low, "delivery"):
 		return fmt.Sprintf("Windows pulled %.0f MB. Keep Delivery Optimization capped or pause updates.", mb)
+	case strings.Contains(low, "torrent"), strings.Contains(low, "deluge"), strings.Contains(low, "transmission"), strings.Contains(low, "tixati"):
+		return fmt.Sprintf("%s pulled/seeded %.0f MB. Pause finished torrents to stop burning fiber quota.", name, mb)
+	case strings.Contains(low, "idman"), strings.Contains(low, "fdm"), strings.Contains(low, "jdownloader"), strings.Contains(low, "aria2"):
+		return fmt.Sprintf("%s pulled %.0f MB. Set a speed limit or pause bulk downloads.", name, mb)
+	case strings.Contains(low, "onedrive"), strings.Contains(low, "googledrive"), strings.Contains(low, "dropbox"), strings.Contains(low, "icloud"):
+		return fmt.Sprintf("%s synced %.0f MB. Pause cloud sync or mark connection metered.", name, mb)
+	case strings.Contains(low, "telegram"), strings.Contains(low, "discord"):
+		return fmt.Sprintf("%s used %.0f MB. Turn off auto-download media in app Settings.", name, mb)
 	default:
 		return fmt.Sprintf("%s pulled %.0f MB recently. Pause large downloads if saving quota.", name, mb)
 	}
