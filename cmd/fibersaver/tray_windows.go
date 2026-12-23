@@ -163,6 +163,7 @@ const (
 	idBtnSaveCap = 2010
 	idBtnSaveRen = 2011
 	idBtnRestart = 2012
+	idBtnDetails = 2014
 
 	idEditCap     = 2101
 	idEditRenewal = 2102
@@ -482,6 +483,7 @@ type trayApp struct {
 	hoverID       int
 	pressID       int
 	trackingMouse bool
+	showDetails   bool
 
 	dashCancel context.CancelFunc
 	dashURL    string
@@ -1046,7 +1048,7 @@ func (a *trayApp) render(cw, ch int) {
 	statusBg := p.pillBg
 	if st != nil {
 		if st.Version != "" && st.Version != service.Version {
-			subText = fmt.Sprintf("UI v%s  ·  Service v%s (restart)", service.Version, st.Version)
+			subText = fmt.Sprintf("Restart needed (v%s vs v%s)", service.Version, st.Version)
 		} else {
 			subText = fmt.Sprintf("v%s  ·  Up %s", service.Version, ipc.FormatUptime(st.UptimeSeconds))
 		}
@@ -1054,8 +1056,12 @@ func (a *trayApp) render(cw, ch int) {
 			statusLabel = "Paused"
 			statusCol = p.warn
 			statusBg = p.warnBg
+		} else if !st.DefenderOK || (st.Version != "" && st.Version != service.Version) {
+			statusLabel = "Needs Attention"
+			statusCol = p.warn
+			statusBg = p.warnBg
 		} else {
-			statusLabel = "Active"
+			statusLabel = "Saving"
 			statusCol = p.accent
 			if p.dark {
 				statusCol = p.accentHi
@@ -1064,7 +1070,7 @@ func (a *trayApp) render(cw, ch int) {
 		}
 	} else if a.lastErr != "" {
 		subText = "v" + service.Version + "  ·  " + a.lastErr
-		statusLabel = "Stopped"
+		statusLabel = "Off"
 		statusCol = p.danger
 		statusBg = p.dangerBg
 	}
@@ -1131,13 +1137,13 @@ func (a *trayApp) render(cw, ch int) {
 	a.drawText(subX, a.scale(102), a.scale(506)-subX, a.scale(22), savedSub, a.fonts.body, p.textMuted, dtLeft|dtVCenter|dtSingleLine|dtEndEllipsis)
 
 	b.fillHLine(a.scale(34), a.scale(136), a.scale(472), p.heroBorder)
-	a.drawText(a.scale(34), a.scale(142), a.scale(150), a.scale(15), "DNS Blocked", a.fonts.small, p.textMuted, dtLeft|dtVCenter|dtSingleLine)
+	a.drawText(a.scale(34), a.scale(142), a.scale(150), a.scale(15), "Ads Blocked", a.fonts.small, p.textMuted, dtLeft|dtVCenter|dtSingleLine)
 	a.drawText(a.scale(34), a.scale(156), a.scale(150), a.scale(17), dnsBlockedStr, a.fonts.semi, p.text, dtLeft|dtVCenter|dtSingleLine)
 
-	a.drawText(a.scale(194), a.scale(142), a.scale(150), a.scale(15), "Video Paced", a.fonts.small, p.textMuted, dtLeft|dtVCenter|dtSingleLine)
+	a.drawText(a.scale(194), a.scale(142), a.scale(150), a.scale(15), "Video Slowed", a.fonts.small, p.textMuted, dtLeft|dtVCenter|dtSingleLine)
 	a.drawText(a.scale(194), a.scale(156), a.scale(150), a.scale(17), videoPacedStr, a.fonts.semi, p.text, dtLeft|dtVCenter|dtSingleLine)
 
-	a.drawText(a.scale(354), a.scale(142), a.scale(150), a.scale(15), "LAN Excluded", a.fonts.small, p.textMuted, dtLeft|dtVCenter|dtSingleLine)
+	a.drawText(a.scale(354), a.scale(142), a.scale(150), a.scale(15), "Local Excluded", a.fonts.small, p.textMuted, dtLeft|dtVCenter|dtSingleLine)
 	a.drawText(a.scale(354), a.scale(156), a.scale(150), a.scale(17), lanExclStr, a.fonts.semi, p.text, dtLeft|dtVCenter|dtSingleLine)
 
 	// 3. Monthly Quota Card
@@ -1233,40 +1239,57 @@ func (a *trayApp) render(cw, ch int) {
 	a.drawCard(18, 322, 504, 104, false)
 	a.drawText(a.scale(34), a.scale(332), a.scale(100), a.scale(15), "CONTROLS", a.fonts.kicker, p.textSubtle, dtLeft|dtVCenter|dtSingleLine)
 
-	// Compact engine health dots on top right of Controls card
-	healthX := a.scale(506)
-	drawDotChip := func(label string, ok bool, warn bool) {
-		cw := a.measureTextWidth(label, a.fonts.caption) + a.scale(16)
-		healthX -= cw
-		dc := p.textSubtle
-		if ok {
-			dc = p.accent
-			if p.dark {
-				dc = p.accentHi
-			}
-		} else if warn {
-			dc = p.warn
-		}
-		b.fillCircle(float64(healthX+a.scale(4)), float64(a.scale(339)), float64(a.scale(3)), dc)
-		a.drawText(healthX+a.scale(10), a.scale(331), cw-a.scale(10), a.scale(16), label, a.fonts.caption, p.textMuted, dtLeft|dtVCenter|dtSingleLine)
-		healthX -= a.scale(6)
-	}
-	if st != nil {
-		drawDotChip(fmt.Sprintf("Meter %d/%d", st.AdaptersMetered, st.AdaptersActive), st.AdaptersMetered > 0, st.AdaptersActive > 0)
-		quicLabel := "QUIC"
-		if st.PathMTU > 0 && st.PathMTU < 1500 {
-			quicLabel = fmt.Sprintf("MTU %d", st.PathMTU)
-		}
-		drawDotChip(quicLabel, st.QUICGuardActive, false)
-		drawDotChip("Def", st.DefenderOK, !st.DefenderOK)
-		drawDotChip("ETW", st.ETWActive, false)
-		drawDotChip("WFP", st.WFPActive, false)
-	}
-
 	dnsOn := st != nil && st.DNSActive
 	pacOn := st != nil && st.PACActive
 	paused := st != nil && st.PauseForGames
 	pacWarn := pacOn && st != nil && !st.BrowserPACWired
+
+	// Collapsed Details toggle keeps acronyms (WFP, ETW, QUIC, MTU, Def) off the default view.
+	healthX := a.scale(506)
+	if !a.showDetails {
+		detLabel := "Details ▸"
+		needsWarn := st != nil && (!st.DefenderOK || pacWarn || st.DiskWarning != "")
+		dw := 70
+		if needsWarn {
+			dw = 82
+		}
+		detDot := rgba{}
+		if needsWarn {
+			detDot = p.warn
+		}
+		a.drawPillButton(idBtnDetails, 506-dw, 329, dw, 20, detLabel, needsWarn, needsWarn, detDot)
+	} else {
+		_, _, _, _ = a.regBtn(idBtnDetails, 456, 329, 50, 20)
+		a.drawText(a.scale(456), a.scale(329), a.scale(50), a.scale(20), "Hide ▾", a.fonts.caption, p.accent, dtRight|dtVCenter|dtSingleLine)
+		healthX = a.scale(452)
+		drawDotChip := func(label string, ok bool, warn bool) {
+			cw := a.measureTextWidth(label, a.fonts.caption) + a.scale(16)
+			healthX -= cw
+			dc := p.textSubtle
+			if ok {
+				dc = p.accent
+				if p.dark {
+					dc = p.accentHi
+				}
+			} else if warn {
+				dc = p.warn
+			}
+			b.fillCircle(float64(healthX+a.scale(4)), float64(a.scale(339)), float64(a.scale(3)), dc)
+			a.drawText(healthX+a.scale(10), a.scale(331), cw-a.scale(10), a.scale(16), label, a.fonts.caption, p.textMuted, dtLeft|dtVCenter|dtSingleLine)
+			healthX -= a.scale(6)
+		}
+		if st != nil {
+			drawDotChip(fmt.Sprintf("M %d/%d", st.AdaptersMetered, st.AdaptersActive), st.AdaptersMetered > 0, st.AdaptersActive > 0)
+			quicLabel := "QUIC"
+			if st.PathMTU > 0 && st.PathMTU < 1500 {
+				quicLabel = fmt.Sprintf("MTU %d", st.PathMTU)
+			}
+			drawDotChip(quicLabel, st.QUICGuardActive, false)
+			drawDotChip("Def", st.DefenderOK, !st.DefenderOK)
+			drawDotChip("ETW", st.ETWActive, false)
+			drawDotChip("WFP", st.WFPActive, false)
+		}
+	}
 
 	dotOff := p.textSubtle
 	dotOn := p.accent
@@ -1287,13 +1310,13 @@ func (a *trayApp) render(cw, ch int) {
 	pauseLabel := "Pause for Games"
 	if paused {
 		pauseDot = p.warn
-		pauseLabel = "Resume Rules"
+		pauseLabel = "Resume Saving"
 	}
 
-	a.drawPillButton(idBtnDNS, 34, 353, 146, 30, "DNS Filter", dnsOn, false, dnsDot)
-	pacLabel := "Video Pacer"
+	a.drawPillButton(idBtnDNS, 34, 353, 146, 30, "Ad Blocker", dnsOn, false, dnsDot)
+	pacLabel := "Video Saver"
 	if pacWarn {
-		pacLabel = "PAC Unwired"
+		pacLabel = "Check Setup"
 	}
 	a.drawPillButton(idBtnPAC, 188, 353, 146, 30, pacLabel, pacOn, pacWarn, pacDot)
 	a.drawPillButton(idBtnPause, 342, 353, 164, 30, pauseLabel, paused, paused, pauseDot)
@@ -1345,15 +1368,22 @@ func (a *trayApp) render(cw, ch int) {
 	a.drawCard(18, 436, 504, 96, false)
 	a.drawText(a.scale(34), a.scale(446), a.scale(100), a.scale(15), "TOP APPS", a.fonts.kicker, p.textSubtle, dtLeft|dtVCenter|dtSingleLine)
 
-	sysStr := localTrayMemText()
+	sysStr := ""
 	sysCol := p.textMuted
-	if st != nil {
-		sysStr = fmt.Sprintf("Svc %.1f MB  ·  RAM %d%%  ·  %.1f GB free", st.ServiceAllocMB, st.RAMLoadPct, float64(st.DataFreeMB)/1024.0)
-		if st.RAMLoadPct >= 90 || st.DiskWarning != "" {
-			sysCol = p.warn
+	if a.showDetails {
+		sysStr = localTrayMemText()
+		if st != nil {
+			sysStr = fmt.Sprintf("Svc %.1f MB  ·  RAM %d%%  ·  %.1f GB free", st.ServiceAllocMB, st.RAMLoadPct, float64(st.DataFreeMB)/1024.0)
+			if st.RAMLoadPct >= 90 || st.DiskWarning != "" {
+				sysCol = p.warn
+			}
 		}
+	} else if st != nil && st.AdaptersActive > 0 {
+		sysStr = fmt.Sprintf("%d/%d metered", st.AdaptersMetered, st.AdaptersActive)
 	}
-	a.drawText(a.scale(140), a.scale(445), a.scale(366), a.scale(16), sysStr, a.fonts.small, sysCol, dtRight|dtVCenter|dtSingleLine)
+	if sysStr != "" {
+		a.drawText(a.scale(140), a.scale(445), a.scale(366), a.scale(16), sysStr, a.fonts.small, sysCol, dtRight|dtVCenter|dtSingleLine)
+	}
 
 	// Optional alert line
 	alert := ""
@@ -1537,12 +1567,12 @@ func (a *trayApp) showContextMenu() {
 	if a.lastStatus != nil && a.lastStatus.QUICGuardActive {
 		quicFlags |= mfChecked
 	}
-	_, _, _ = procAppendMenuW.Call(menu, mfString, idMenuOpen, uintptr(unsafe.Pointer(utf16Ptr("Open Status"))))
+	_, _, _ = procAppendMenuW.Call(menu, mfString, idMenuOpen, uintptr(unsafe.Pointer(utf16Ptr("Open FiberSaver"))))
 	_, _, _ = procAppendMenuW.Call(menu, mfString, idMenuDashboard, uintptr(unsafe.Pointer(utf16Ptr("Open Dashboard"))))
 	_, _, _ = procAppendMenuW.Call(menu, mfString, idMenuRefr, uintptr(unsafe.Pointer(utf16Ptr("Refresh"))))
 	_, _, _ = procAppendMenuW.Call(menu, pauseFlags, idMenuPause, uintptr(unsafe.Pointer(utf16Ptr("Pause for Games"))))
-	_, _, _ = procAppendMenuW.Call(menu, dnsFlags, idMenuDNS, uintptr(unsafe.Pointer(utf16Ptr("DNS Filter"))))
-	_, _, _ = procAppendMenuW.Call(menu, pacFlags, idMenuPAC, uintptr(unsafe.Pointer(utf16Ptr("Video Pacer"))))
+	_, _, _ = procAppendMenuW.Call(menu, dnsFlags, idMenuDNS, uintptr(unsafe.Pointer(utf16Ptr("Ad Blocker"))))
+	_, _, _ = procAppendMenuW.Call(menu, pacFlags, idMenuPAC, uintptr(unsafe.Pointer(utf16Ptr("Video Saver"))))
 	_, _, _ = procAppendMenuW.Call(menu, quicFlags, idMenuQUIC, uintptr(unsafe.Pointer(utf16Ptr("QUIC Guard"))))
 	if a.lastStatus != nil && a.lastStatus.PACActive {
 		var f360, f480, f720, f1080 uintptr = mfString, mfString, mfString, mfString
@@ -1641,16 +1671,19 @@ func (a *trayApp) handleCommand(id int) {
 		}
 		a.dispatchIPC(ipc.Request{Cmd: "pause_games", Value: &next}, false)
 		a.invalidate()
+	case idBtnDetails:
+		a.showDetails = !a.showDetails
+		a.invalidate()
 	case idMenuDNS, idBtnDNS:
 		next := true
 		if a.lastStatus != nil && a.lastStatus.DNSActive {
 			next = false
 		}
-		a.setToast("Toggling DNS filter...", false, 0)
+		a.setToast("Updating ad blocker...", false, 0)
 		if next {
-			a.toastDone = "DNS filter ON"
+			a.toastDone = "Ad blocker ON"
 		} else {
-			a.toastDone = "DNS filter OFF"
+			a.toastDone = "Ad blocker OFF"
 		}
 		a.dispatchIPC(ipc.Request{Cmd: "set_dns", Value: &next}, false)
 		a.invalidate()
@@ -1659,11 +1692,11 @@ func (a *trayApp) handleCommand(id int) {
 		if a.lastStatus != nil && a.lastStatus.PACActive {
 			next = false
 		}
-		a.setToast("Toggling video pacer...", false, 0)
+		a.setToast("Updating video saver...", false, 0)
 		if next {
-			a.toastDone = "Video pacer ON"
+			a.toastDone = "Video saver ON"
 		} else {
-			a.toastDone = "Video pacer OFF"
+			a.toastDone = "Video saver OFF"
 		}
 		a.dispatchIPC(ipc.Request{Cmd: "set_pac", Value: &next}, false)
 		a.invalidate()

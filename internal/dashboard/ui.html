@@ -108,6 +108,16 @@
   .mini-val { font-size: 17px; font-weight: 600; font-variant-numeric: tabular-nums; margin-top: 2px; }
   .tag-exact { color: var(--ok); font-weight: 600; font-size: 11px; }
   .tag-est { color: var(--warn); font-weight: 600; font-size: 11px; }
+  details.dev-details { margin-top: 14px; }
+  details.dev-details summary {
+    cursor: pointer; list-style: none; font-size: 12px; font-weight: 600;
+    color: var(--muted); user-select: none; display: flex; align-items: center; gap: 6px;
+  }
+  details.dev-details summary::-webkit-details-marker { display: none; }
+  details.dev-details summary::before { content: "▸"; display: inline-block; transition: transform 0.15s ease; }
+  details.dev-details[open] summary::before { transform: rotate(90deg); }
+  details.dev-details summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 6px; }
+  .details-body { margin-top: 10px; }
 </style>
 </head>
 <body>
@@ -173,9 +183,9 @@
     </section>
 
     <section class="card">
-      <div class="kicker" data-i18n="healthTitle">Engine & System</div>
-      <div class="pills" id="enginePills"></div>
-      <div class="note" style="margin-top:10px" id="sysText">-</div>
+      <div class="kicker" data-i18n="healthTitle">Status</div>
+      <div class="pills" id="statusPills"></div>
+      <div class="note" style="margin-top:10px" id="statusHint">-</div>
     </section>
   </div>
 
@@ -195,68 +205,100 @@
       </tbody>
     </table>
   </section>
+
+  <details class="card dev-details">
+    <summary data-i18n="detailsTitle">Details</summary>
+    <div class="details-body">
+      <div class="pills" id="enginePills"></div>
+      <div class="note" style="margin-top:10px" id="sysText">-</div>
+    </div>
+  </details>
 </div>
 
 <script>
 const I18N = {
   en: {
-    connecting: "Connecting to service...",
+    connecting: "Starting up...",
     refresh: "Refresh",
-    savingsTitle: "Real-Time Savings",
-    estAvoided: "estimated avoided",
-    savingsNote: "Exact measured counters and conservative estimates (15 KB per blocked DNS query; avoided video bitrate above cap only while saturated).",
-    lanExcluded: "LAN Excluded",
-    dnsBlocked: "DNS Blocked",
-    videoPaced: "Video Paced",
-    videoRate: "Live Video",
+    savingsTitle: "Estimated Saved",
+    estAvoided: "estimated saved",
+    savingsNote: "Combines blocked ads/trackers and video saved while keeping your quota safe.",
+    lanExcluded: "Local Network",
+    dnsBlocked: "Ads Blocked",
+    videoPaced: "Video Slowed",
+    videoRate: "Video Speed",
     exact: "EXACT",
     live: "LIVE",
     quotaTitle: "Monthly Quota",
-    healthTitle: "Engine & System",
-    topApps: "Top Apps This Cycle",
+    healthTitle: "Status",
+    detailsTitle: "Details",
+    topApps: "Top Apps",
     app: "App",
     download: "Download",
     upload: "Upload",
     total: "Total",
-    waiting: "Waiting for traffic data...",
+    waiting: "No usage yet...",
     saveCap: "Save Cap",
     saveRenewal: "Save Day",
     saved: "Saved",
     failed: "Failed",
     dayWord: "day",
+    statusSaving: "Saving",
+    statusPaused: "Paused for Games",
+    statusAttention: "Needs Attention",
+    adBlockerOn: "Ad Blocker ON",
+    adBlockerOff: "Ad Blocker OFF",
+    videoSaverOn: "Video Saver ON",
+    videoSaverOff: "Video Saver OFF",
+    videoCheck: "Check Video Setup",
+    safeGames: "Safe for Games",
+    antivirusOn: "Antivirus ON",
+    antivirusOff: "Antivirus OFF",
     badCap: "Enter 0.1 to 100000 GB",
     badDay: "Enter day 1 to 31",
-    svcStopped: "Service unreachable. Start FiberSaver service to see live metrics.",
+    svcStopped: "FiberSaver is off. Open FiberSaver to start saving.",
     toggleLabel: "العربية"
   },
   ar: {
-    connecting: "جارٍ الاتصال بالخدمة...",
+    connecting: "بيفتح دلوقتي...",
     refresh: "تحديث",
-    savingsTitle: "التوفير المباشر",
-    estAvoided: "تقدير البيانات المتجنبة",
-    savingsNote: "عدادات مقاسة بدقة مع تقديرات متحفظة (15 كيلوبايت لكل استعلام DNS محظور، والفيديو المتجنب فقط أثناء تشبع الحد).",
-    lanExcluded: "الشبكة المحلية المستثناة",
-    dnsBlocked: "استعلامات DNS المحظورة",
-    videoPaced: "بيانات الفيديو المنظمة",
-    videoRate: "معدل الفيديو الحالي",
-    exact: "دقيق",
-    live: "مباشر",
-    quotaTitle: "الاستهلاك الشهري",
-    healthTitle: "المحرك والنظام",
-    topApps: "أكثر التطبيقات استهلاكاً",
+    savingsTitle: "وفّرت تقريباً",
+    estAvoided: "توفير تقريبي",
+    savingsNote: "ده مجموع اللي اتوفّر من منع الإعلانات وتنظيم سرعة الفيديو عشان الباقة تكمل معاك.",
+    lanExcluded: "الشبكة البيتية",
+    dnsBlocked: "إعلانات اتمنعت",
+    videoPaced: "فيديو متنظّم",
+    videoRate: "سرعة الفيديو",
+    exact: "بالظبط",
+    live: "دلوقتي",
+    quotaTitle: "باقة الشهر",
+    healthTitle: "الحالة",
+    detailsTitle: "تفاصيل فنية",
+    topApps: "أكتر تطبيقات بتسحب نت",
     app: "التطبيق",
-    download: "تنزيل",
+    download: "تحميل",
     upload: "رفع",
     total: "الإجمالي",
-    waiting: "في انتظار بيانات الشبكة...",
-    saveCap: "حفظ الحد",
+    waiting: "لسه مفيش سحب...",
+    saveCap: "حفظ الباقة",
     saveRenewal: "حفظ اليوم",
-    saved: "تم الحفظ",
-    failed: "فشل",
+    saved: "اتحفظ تمام",
+    failed: "محصلش",
     dayWord: "يوم",
-    badCap: "أدخل قيمة من 0.1 إلى 100000 جيجابايت",
-    badDay: "أدخل يوماً من 1 إلى 31",
-    svcStopped: "الخدمة غير متاحة. شغّل خدمة FiberSaver لعرض البيانات المباشرة.",
+    statusSaving: "بيوفّر",
+    statusPaused: "موقوف للعب",
+    statusAttention: "محتاج تبص عليه",
+    adBlockerOn: "منع الإعلانات شغال",
+    adBlockerOff: "منع الإعلانات مقفول",
+    videoSaverOn: "توفير الفيديو شغال",
+    videoSaverOff: "توفير الفيديو مقفول",
+    videoCheck: "راجع إعداد الفيديو",
+    safeGames: "أمان للألعاب",
+    antivirusOn: "الحماية شغالة",
+    antivirusOff: "الحماية مقفولة",
+    badCap: "اكتب رقم من 0.1 لـ 100000 جيجا",
+    badDay: "اكتب يوم من 1 لـ 31",
+    svcStopped: "البرنامج مقفول. افتح FiberSaver عشان يبدأ يوفّر.",
     toggleLabel: "English"
   }
 };
@@ -303,8 +345,9 @@ async function poll() {
     }
     banner.classList.remove("show");
     const s = data.status;
+    const d = I18N[lang];
     document.getElementById("subtitle").textContent =
-      "v" + s.version + " · " + s.adapters_active + " active / " + s.adapters_metered + " metered";
+      s.pause_for_games ? d.statusPaused : (!s.defender_ok ? d.statusAttention : d.statusSaving);
 
     const sav = s.savings;
     if (sav) {
@@ -312,7 +355,7 @@ async function poll() {
       const qPct = (sav.quota_saved_pct || 0).toFixed(2);
       const ePct = (sav.effective_avoided_pct || 0).toFixed(1);
       document.getElementById("savedPct").textContent =
-        "est (" + ePct + "% of traffic, " + qPct + "% of cap)";
+        "~" + ePct + "% (" + qPct + "% of cap)";
       document.getElementById("lanExcluded").textContent = fmtMB(sav.lan_excluded_bytes);
       document.getElementById("dnsBlocked").textContent = String(sav.dns_blocked_count);
       document.getElementById("videoPaced").textContent = fmtMB(sav.video_paced_bytes);
@@ -330,33 +373,46 @@ async function poll() {
     bar.style.width = pct + "%";
     bar.className = "bar-fill" + (pct >= 90 ? " bad" : pct >= 75 ? " warn" : "");
     document.getElementById("quotaProg").setAttribute("aria-valuenow", String(Math.round(pct)));
-    const dayNote = s.renewal_day ? " · " + I18N[lang].dayWord + " " + s.renewal_day : "";
-    document.getElementById("cycleText").textContent = s.cycle_start + " → " + s.cycle_end + dayNote + " · " + s.threshold;
+    const dayNote = s.renewal_day ? " · " + d.dayWord + " " + s.renewal_day : "";
+    document.getElementById("cycleText").textContent = s.cycle_start + " → " + s.cycle_end + dayNote;
     const rInput = document.getElementById("renewalInput");
     if (s.renewal_day && document.activeElement !== rInput && !rInput.value) {
-      rInput.placeholder = I18N[lang].dayWord + " " + s.renewal_day;
+      rInput.placeholder = d.dayWord + " " + s.renewal_day;
     }
+
+    const sp = document.getElementById("statusPills");
+    sp.textContent = "";
+    sp.appendChild(pill(s.pause_for_games ? d.statusPaused : d.statusSaving, s.pause_for_games ? "warn" : "on"));
+    sp.appendChild(pill(s.dns_active ? d.adBlockerOn : d.adBlockerOff, s.dns_active ? "on" : ""));
+    sp.appendChild(pill(s.pac_active ? (s.browser_pac_wired ? d.videoSaverOn : d.videoCheck) : d.videoSaverOff, s.pac_active ? (s.browser_pac_wired ? "on" : "warn") : ""));
+    sp.appendChild(pill(s.defender_ok ? d.antivirusOn : d.antivirusOff, s.defender_ok ? "on" : "warn"));
+    if (s.anticheat_active && s.anticheat_active.length) {
+      sp.appendChild(pill(d.safeGames, "on"));
+    }
+    document.getElementById("statusHint").textContent =
+      s.adapters_active + " active · " + s.adapters_metered + " metered";
 
     const pills = document.getElementById("enginePills");
     pills.textContent = "";
+    pills.appendChild(pill("v" + s.version, ""));
     pills.appendChild(pill("WFP", s.wfp_active ? "on" : ""));
     pills.appendChild(pill("ETW", s.etw_active ? "on" : ""));
     pills.appendChild(pill("DNS", s.dns_active ? "on" : ""));
-    pills.appendChild(pill(s.pac_active ? (s.browser_pac_wired ? "Video Pacer ON" : "Video Pacer (unwired)") : "Video Pacer", s.pac_active ? (s.browser_pac_wired ? "on" : "warn") : ""));
+    pills.appendChild(pill(s.pac_active ? (s.browser_pac_wired ? "PAC ON" : "PAC (unwired)") : "PAC OFF", s.pac_active ? (s.browser_pac_wired ? "on" : "warn") : ""));
     pills.appendChild(pill("HVCI " + (s.hvci_enabled ? "ON" : "OFF"), s.hvci_enabled ? "warn" : "on"));
     pills.appendChild(pill(s.defender_ok ? "Defender ON" : "Defender OFF", s.defender_ok ? "on" : "warn"));
     if (s.anticheat_active && s.anticheat_active.length) {
-      pills.appendChild(pill("Game Safe (" + s.anticheat_active.join(", ") + ")", "on"));
+      pills.appendChild(pill("Anti-Cheat: " + s.anticheat_active.join(", "), "on"));
     }
     if (s.launchers_active && s.launchers_active.length) {
       pills.appendChild(pill("Launchers: " + s.launchers_active.join(", "), "warn"));
     }
-    if (s.pause_for_games) pills.appendChild(pill("Paused", "warn"));
 
     document.getElementById("sysText").textContent =
       "Svc heap " + s.service_alloc_mb.toFixed(1) + " MB · RAM " + s.ram_load_pct + "% (" + s.avail_phys_mb + " MB free)" +
       (s.data_free_mb ? " · Disk " + s.data_free_mb + " MB free" : "") +
-      (s.etw_events_lost ? " · ETW drops " + s.etw_events_lost : "");
+      (s.etw_events_lost ? " · ETW drops " + s.etw_events_lost : "") +
+      " · Threshold: " + s.threshold;
 
     const tbody = document.getElementById("topBody");
     const rawRows = data.top_processes || [];
