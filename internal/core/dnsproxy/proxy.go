@@ -13,7 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/kokonata7000/FiberSaver/internal/core/dnsfilter"
+	"github.com/egyptdevTM/FiberSaver/internal/core/dnsfilter"
 )
 
 const (

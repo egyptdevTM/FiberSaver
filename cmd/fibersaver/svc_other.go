@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/kokonata7000/FiberSaver/internal/core/config"
+	"github.com/egyptdevTM/FiberSaver/internal/core/config"
 )
 
 func isRunningAsService() (bool, error) { return false, nil }

@@ -12,7 +12,7 @@ import (
 
 	_ "modernc.org/sqlite"
 
-	"github.com/kokonata7000/FiberSaver/internal/core/ledger"
+	"github.com/egyptdevTM/FiberSaver/internal/core/ledger"
 )
 
 const (

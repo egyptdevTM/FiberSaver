@@ -11,7 +11,7 @@ import (
 
 	"golang.org/x/sys/windows"
 
-	"github.com/kokonata7000/FiberSaver/internal/core/policy"
+	"github.com/egyptdevTM/FiberSaver/internal/core/policy"
 )
 
 var (

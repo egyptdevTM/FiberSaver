@@ -14,8 +14,8 @@ import (
 
 	"golang.org/x/sys/windows"
 
-	"github.com/kokonata7000/FiberSaver/internal/core/accounting"
-	"github.com/kokonata7000/FiberSaver/internal/core/etwparse"
+	"github.com/egyptdevTM/FiberSaver/internal/core/accounting"
+	"github.com/egyptdevTM/FiberSaver/internal/core/etwparse"
 )
 
 var (

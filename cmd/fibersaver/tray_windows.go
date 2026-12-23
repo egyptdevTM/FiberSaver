@@ -20,12 +20,12 @@ import (
 
 	"golang.org/x/sys/windows"
 
-	"github.com/kokonata7000/FiberSaver/internal/core/appcover"
-	"github.com/kokonata7000/FiberSaver/internal/core/config"
-	"github.com/kokonata7000/FiberSaver/internal/dashboard"
-	"github.com/kokonata7000/FiberSaver/internal/ipc"
-	"github.com/kokonata7000/FiberSaver/internal/service"
-	"github.com/kokonata7000/FiberSaver/internal/winapi"
+	"github.com/egyptdevTM/FiberSaver/internal/core/appcover"
+	"github.com/egyptdevTM/FiberSaver/internal/core/config"
+	"github.com/egyptdevTM/FiberSaver/internal/dashboard"
+	"github.com/egyptdevTM/FiberSaver/internal/ipc"
+	"github.com/egyptdevTM/FiberSaver/internal/service"
+	"github.com/egyptdevTM/FiberSaver/internal/winapi"
 )
 
 const (

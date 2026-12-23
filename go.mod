@@ -1,4 +1,4 @@
-module github.com/kokonata7000/FiberSaver
+module github.com/egyptdevTM/FiberSaver
 go 1.27
 
 require (

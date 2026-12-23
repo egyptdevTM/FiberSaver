@@ -4,7 +4,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/kokonata7000/FiberSaver/internal/ipc"
+	"github.com/egyptdevTM/FiberSaver/internal/ipc"
 )
 
 // aggregateTopApps merges duplicate process names (e.g. multiple Discord.exe PIDs)

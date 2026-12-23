@@ -11,11 +11,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/kokonata7000/FiberSaver/internal/core/config"
-	"github.com/kokonata7000/FiberSaver/internal/core/listfetch"
-	"github.com/kokonata7000/FiberSaver/internal/core/pacproxy"
-	"github.com/kokonata7000/FiberSaver/internal/core/policy"
-	"github.com/kokonata7000/FiberSaver/internal/winapi"
+	"github.com/egyptdevTM/FiberSaver/internal/core/config"
+	"github.com/egyptdevTM/FiberSaver/internal/core/listfetch"
+	"github.com/egyptdevTM/FiberSaver/internal/core/pacproxy"
+	"github.com/egyptdevTM/FiberSaver/internal/core/policy"
+	"github.com/egyptdevTM/FiberSaver/internal/winapi"
 )
 
 func runSetup(args []string) int {

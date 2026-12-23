@@ -3,8 +3,8 @@ package winapi
 import (
 	"context"
 
-	"github.com/kokonata7000/FiberSaver/internal/core/accounting"
-	"github.com/kokonata7000/FiberSaver/internal/core/policy"
+	"github.com/egyptdevTM/FiberSaver/internal/core/accounting"
+	"github.com/egyptdevTM/FiberSaver/internal/core/policy"
 )
 
 // AdapterInfo describes a live network interface discovered via GetIfTable2.

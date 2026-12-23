@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/kokonata7000/FiberSaver/internal/ipc"
+	"github.com/egyptdevTM/FiberSaver/internal/ipc"
 )
 
 //go:embed ui.html

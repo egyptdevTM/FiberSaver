@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/kokonata7000/FiberSaver/internal/core/dnsfilter"
+	"github.com/egyptdevTM/FiberSaver/internal/core/dnsfilter"
 )
 
 func buildQuery(id uint16, domain string, qtype uint16) []byte {

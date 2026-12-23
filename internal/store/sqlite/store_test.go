@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/kokonata7000/FiberSaver/internal/core/ledger"
+	"github.com/egyptdevTM/FiberSaver/internal/core/ledger"
 )
 
 func TestStoreRollupsTotalsAndPrune(t *testing.T) {

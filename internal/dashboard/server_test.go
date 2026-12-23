@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/kokonata7000/FiberSaver/internal/ipc"
+	"github.com/egyptdevTM/FiberSaver/internal/ipc"
 )
 
 func TestDashboardAuthAndHostGuard(t *testing.T) {

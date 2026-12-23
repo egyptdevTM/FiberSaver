@@ -6,8 +6,8 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/kokonata7000/FiberSaver/internal/core/config"
-	"github.com/kokonata7000/FiberSaver/internal/core/policy"
+	"github.com/egyptdevTM/FiberSaver/internal/core/config"
+	"github.com/egyptdevTM/FiberSaver/internal/core/policy"
 )
 
 // runDefaultBootstrap executes idempotent first-run setup when FiberSaver.exe

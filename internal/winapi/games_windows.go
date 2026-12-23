@@ -8,7 +8,7 @@ import (
 
 	"golang.org/x/sys/windows"
 
-	"github.com/kokonata7000/FiberSaver/internal/core/games"
+	"github.com/egyptdevTM/FiberSaver/internal/core/games"
 )
 
 var (

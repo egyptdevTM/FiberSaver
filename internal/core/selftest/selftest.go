@@ -7,7 +7,7 @@ import (
 	"net"
 	"time"
 
-	"github.com/kokonata7000/FiberSaver/internal/core/bucket"
+	"github.com/egyptdevTM/FiberSaver/internal/core/bucket"
 )
 
 // Result captures the deterministic token-bucket loopback shaping check.

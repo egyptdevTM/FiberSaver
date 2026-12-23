@@ -5,8 +5,8 @@ package main
 import (
 	"fmt"
 
-	"github.com/kokonata7000/FiberSaver/internal/core/policy"
-	"github.com/kokonata7000/FiberSaver/internal/winapi"
+	"github.com/egyptdevTM/FiberSaver/internal/core/policy"
+	"github.com/egyptdevTM/FiberSaver/internal/winapi"
 )
 
 func openPlatform() (policy.RegistryStore, winapi.Metering, winapi.NetworkCounters, error) {

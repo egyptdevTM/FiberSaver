@@ -11,9 +11,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/kokonata7000/FiberSaver/internal/core/policy"
-	"github.com/kokonata7000/FiberSaver/internal/ipc"
-	"github.com/kokonata7000/FiberSaver/internal/winapi"
+	"github.com/egyptdevTM/FiberSaver/internal/core/policy"
+	"github.com/egyptdevTM/FiberSaver/internal/ipc"
+	"github.com/egyptdevTM/FiberSaver/internal/winapi"
 )
 
 // DiagnosticBundle captures sanitized troubleshooting state with zero PII

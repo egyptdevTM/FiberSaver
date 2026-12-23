@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/kokonata7000/FiberSaver/internal/core/dnsfilter"
+	"github.com/egyptdevTM/FiberSaver/internal/core/dnsfilter"
 )
 
 func TestProxyDoHUpstream(t *testing.T) {

@@ -13,20 +13,20 @@ import (
 	"sync"
 	"time"
 
-	"github.com/kokonata7000/FiberSaver/internal/core/accounting"
-	"github.com/kokonata7000/FiberSaver/internal/core/config"
-	"github.com/kokonata7000/FiberSaver/internal/core/dnsproxy"
-	"github.com/kokonata7000/FiberSaver/internal/core/ledger"
-	"github.com/kokonata7000/FiberSaver/internal/core/listfetch"
-	"github.com/kokonata7000/FiberSaver/internal/core/pacproxy"
-	"github.com/kokonata7000/FiberSaver/internal/core/savings"
-	"github.com/kokonata7000/FiberSaver/internal/ipc"
-	"github.com/kokonata7000/FiberSaver/internal/store/sqlite"
-	"github.com/kokonata7000/FiberSaver/internal/winapi"
+	"github.com/egyptdevTM/FiberSaver/internal/core/accounting"
+	"github.com/egyptdevTM/FiberSaver/internal/core/config"
+	"github.com/egyptdevTM/FiberSaver/internal/core/dnsproxy"
+	"github.com/egyptdevTM/FiberSaver/internal/core/ledger"
+	"github.com/egyptdevTM/FiberSaver/internal/core/listfetch"
+	"github.com/egyptdevTM/FiberSaver/internal/core/pacproxy"
+	"github.com/egyptdevTM/FiberSaver/internal/core/savings"
+	"github.com/egyptdevTM/FiberSaver/internal/ipc"
+	"github.com/egyptdevTM/FiberSaver/internal/store/sqlite"
+	"github.com/egyptdevTM/FiberSaver/internal/winapi"
 )
 
 const (
-	Version             = "0.9.1"
+	Version             = "0.9.2"
 	metaLastNICCounters = "last_nic_counters"
 	metaSavingsCycle    = "savings_cycle_v1"
 

@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/kokonata7000/FiberSaver/internal/core/accounting"
+	"github.com/egyptdevTM/FiberSaver/internal/core/accounting"
 )
 
 func TestKernelNetworkETWLiveSession(t *testing.T) {

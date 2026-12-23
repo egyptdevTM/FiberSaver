@@ -9,12 +9,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/kokonata7000/FiberSaver/internal/core/accounting"
-	"github.com/kokonata7000/FiberSaver/internal/core/config"
-	"github.com/kokonata7000/FiberSaver/internal/core/pacproxy"
-	"github.com/kokonata7000/FiberSaver/internal/ipc"
-	"github.com/kokonata7000/FiberSaver/internal/store/sqlite"
-	"github.com/kokonata7000/FiberSaver/internal/winapi"
+	"github.com/egyptdevTM/FiberSaver/internal/core/accounting"
+	"github.com/egyptdevTM/FiberSaver/internal/core/config"
+	"github.com/egyptdevTM/FiberSaver/internal/core/pacproxy"
+	"github.com/egyptdevTM/FiberSaver/internal/ipc"
+	"github.com/egyptdevTM/FiberSaver/internal/store/sqlite"
+	"github.com/egyptdevTM/FiberSaver/internal/winapi"
 )
 
 type fakeCounters struct {

@@ -13,8 +13,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/kokonata7000/FiberSaver/internal/core/accounting"
-	"github.com/kokonata7000/FiberSaver/internal/core/savings"
+	"github.com/egyptdevTM/FiberSaver/internal/core/accounting"
+	"github.com/egyptdevTM/FiberSaver/internal/core/savings"
 )
 
 const (
