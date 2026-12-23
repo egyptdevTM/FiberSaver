@@ -103,6 +103,10 @@ func runSetup(args []string) int {
 			"brave_network_prediction",
 			"chrome_background_mode",
 			"edge_background_mode",
+			"brave_background_mode",
+			"edge_startup_boost",
+			"chrome_metrics_off",
+			"edge_metrics_off",
 			"chrome_quic_allowed",
 			"edge_quic_allowed",
 			"brave_quic_allowed",
@@ -111,7 +115,7 @@ func runSetup(args []string) int {
 			"do_max_fg_kbps",
 			"windows_telemetry",
 		}
-		preset = "hagezi-pro"
+		preset = "hagezi-pro-plus"
 		cfg.PACEnabled = true
 		cfg.PACListenAddr = pacproxy.DefaultListenAddr
 		cfg.PACCapMbps = pacproxy.CapMbps480p

@@ -22,9 +22,11 @@ const (
 	DefaultTimeout = 20 * time.Second
 
 	// Preset URLs (user-fetched dynamically, MIT / open upstream lists).
-	PresetHaGeZiMultiPro = "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/pro.txt"
-	PresetHaGeZiTIF      = "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/tif.txt"
-	PresetOISDBig        = "https://big.oisd.nl"
+	PresetHaGeZiMultiPro  = "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/pro.txt"
+	PresetHaGeZiProPlus   = "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/pro.plus.txt"
+	PresetHaGeZiUltimate  = "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/ultimate.txt"
+	PresetHaGeZiTIF       = "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/tif.txt"
+	PresetOISDBig         = "https://big.oisd.nl"
 )
 
 // Meta stores HTTP cache validators alongside the downloaded blocklist.
@@ -58,17 +60,21 @@ func New(timeout time.Duration) *Fetcher {
 	return &Fetcher{timeout: timeout}
 }
 
-// PresetURL resolves a named preset ("hagezi-pro", "hagezi-tif", or "oisd-big") to its URL.
+// PresetURL resolves a named preset ("hagezi-pro", "hagezi-pro-plus", "hagezi-ultimate", "hagezi-tif", or "oisd-big") to its URL.
 func PresetURL(name string) (string, error) {
 	switch strings.ToLower(strings.TrimSpace(name)) {
 	case "hagezi-pro", "hagezi", "default":
 		return PresetHaGeZiMultiPro, nil
+	case "hagezi-pro-plus", "pro-plus", "proplus":
+		return PresetHaGeZiProPlus, nil
+	case "hagezi-ultimate", "ultimate", "strict":
+		return PresetHaGeZiUltimate, nil
 	case "hagezi-tif", "tif", "malware":
 		return PresetHaGeZiTIF, nil
 	case "oisd-big", "oisd":
 		return PresetOISDBig, nil
 	default:
-		return "", fmt.Errorf("unknown blocklist preset %q (use hagezi-pro, hagezi-tif, or oisd-big)", name)
+		return "", fmt.Errorf("unknown blocklist preset %q (use hagezi-pro, hagezi-pro-plus, hagezi-ultimate, hagezi-tif, or oisd-big)", name)
 	}
 }
 

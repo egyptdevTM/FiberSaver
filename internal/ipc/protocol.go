@@ -102,6 +102,10 @@ type StatusPayload struct {
 	DailyAllowanceBytes  int64        `json:"daily_allowance_bytes,omitempty"`
 	DaysLeft             int          `json:"days_left,omitempty"`
 	BudgetLevel          string       `json:"budget_level,omitempty"`
+	DaysUntilEmpty       int          `json:"days_until_empty,omitempty"`
+	RunsOutEarlyDays     int          `json:"runs_out_early_days,omitempty"`
+	DNSCacheHits         uint64       `json:"dns_cache_hits,omitempty"`
+	ScheduleActive       bool         `json:"schedule_active,omitempty"`
 	BurstAlert           *burst.Alert `json:"burst_alert,omitempty"`
 	ServiceAllocMB       float64      `json:"service_alloc_mb"`
 	ServiceSysMB     float64 `json:"service_sys_mb"`

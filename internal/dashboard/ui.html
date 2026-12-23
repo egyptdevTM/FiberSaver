@@ -420,7 +420,11 @@ async function poll() {
       const bLbl = s.budget_level === "save_hard" ? d.budgetHard : s.budget_level === "slow_down" ? d.budgetSlow : d.budgetSafe;
       const perDay = (s.daily_allowance_bytes / 1e9).toFixed(2);
       const offNote = s.household_offset_bytes ? " · synced" : "";
-      document.getElementById("budgetText").textContent = bLbl + ": " + perDay + " GB/day · " + s.days_left + "d left" + offNote;
+      const emptyNote = s.runs_out_early_days > 0
+        ? " · ⚠ runs out " + s.runs_out_early_days + "d early"
+        : "";
+      const schedNote = s.schedule_active ? " · saver schedule" : "";
+      document.getElementById("budgetText").textContent = bLbl + ": " + perDay + " GB/day · " + s.days_left + "d left" + offNote + emptyNote + schedNote;
     }
     if (s.burst_alert && s.burst_alert.hint) {
       banner.textContent = s.burst_alert.hint;
@@ -465,6 +469,8 @@ async function poll() {
 
     document.getElementById("sysText").textContent =
       "Svc heap " + s.service_alloc_mb.toFixed(1) + " MB · RAM " + s.ram_load_pct + "% (" + s.avail_phys_mb + " MB free)" +
+      (s.dns_cache_hits ? " · DNS cache hits " + s.dns_cache_hits : "") +
+      (s.synced_peer_count ? " · LAN peers " + s.synced_peer_count : "") +
       (s.data_free_mb ? " · Disk " + s.data_free_mb + " MB free" : "") +
       (s.etw_events_lost ? " · ETW drops " + s.etw_events_lost : "") +
       " · Threshold: " + s.threshold;

@@ -1173,6 +1173,9 @@ func (a *trayApp) render(cw, ch int) {
 				bLbl = "Slow down"
 			}
 			cycleStr = fmt.Sprintf("%s: %.1f GB/d  ·  %dd left", bLbl, float64(st.DailyAllowanceBytes)/1_000_000_000, st.DaysLeft)
+			if st.RunsOutEarlyDays > 0 {
+				cycleStr = fmt.Sprintf("%s  ·  short %dd", cycleStr, st.RunsOutEarlyDays)
+			}
 		} else if st.RenewalDay > 0 {
 			cycleStr = fmt.Sprintf("%s to %s  ·  Day %d", st.CycleStart, st.CycleEnd, st.RenewalDay)
 		} else {

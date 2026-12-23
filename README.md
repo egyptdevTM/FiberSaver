@@ -35,7 +35,7 @@ One executable (`FiberSaver.exe`) provides every mode:
   - `games status` (driverless anti-cheat guard status and safe launcher rate-cap hints)
   - `dashboard [-pipe path]` (embedded on-demand localhost HTTP/1.1 dashboard, 0 MB idle, 256-bit token, English + Arabic RTL)
   - `pac serve|apply-browsers|revert-browsers` (Tier 1.5 driverless video CDN PAC/CONNECT pacer + Chrome/Edge `ProxySettings` + WinINet `AutoConfigURL` with `InternetSetOptionW` refresh)
-  - `dns check|list-fetch|serve` (presets: `hagezi-pro`, `hagezi-tif`, `oisd-big`; pointer-free sorted `domainIndex` keeping live service heap ~6.2 to 6.4 MB; UDP + `TC=1` TCP retry + RFC 8484 DoH upstreams)
+  - `dns check|list-fetch|serve` (presets: `hagezi-pro`, `hagezi-pro-plus`, `hagezi-ultimate`, `hagezi-tif`, `oisd-big`; pointer-free sorted `domainIndex` keeping live service heap ~6.2 to 6.4 MB; bounded TTL response cache cuts repeat DoH round-trips; UDP + `TC=1` TCP retry + RFC 8484 DoH upstreams)
   - `usage snapshot|status|prune|reset -yes`
   - `policy list|plan|apply|revert|validate|backup-verify` (merges backups to preserve original pre-FiberSaver values)
   - `meter status|ethernet|wifi`

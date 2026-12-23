@@ -50,6 +50,10 @@ type Config struct {
 	Tier2OptIn              bool     `json:"tier2_opt_in,omitempty"`
 	Tier2DLLPath            string   `json:"tier2_dll_path,omitempty"`
 	Tier2ExpectedSHA256     string   `json:"tier2_expected_sha256,omitempty"`
+	SaverScheduleEnabled    bool     `json:"saver_schedule_enabled,omitempty"`
+	SaverStartHour          int      `json:"saver_start_hour,omitempty"`
+	SaverEndHour            int      `json:"saver_end_hour,omitempty"`
+	SaverCapMbps            float64  `json:"saver_cap_mbps,omitempty"`
 }
 
 // AutoFixQUICEnabled reports whether the live dynamic WFP UDP/443 guard and

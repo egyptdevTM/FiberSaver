@@ -38,6 +38,7 @@ type Stats struct {
 	Blocked   uint64
 	Canary    uint64
 	LANBypass uint64
+	CacheHits uint64
 	Errors    uint64
 }
 
@@ -87,6 +88,7 @@ type Proxy struct {
 	cfg       Config
 	filter    *dnsfilter.Filter
 	cache     *dnsfilter.DomainCache
+	respCache *respCache
 	dialer    net.Dialer
 	dohClient *http.Client
 	sem       chan struct{}
@@ -96,6 +98,7 @@ type Proxy struct {
 	blocked   atomic.Uint64
 	canary    atomic.Uint64
 	lanBypass atomic.Uint64
+	cacheHits atomic.Uint64
 	errCount  atomic.Uint64
 }
 
@@ -119,11 +122,12 @@ func New(cfg Config, filter *dnsfilter.Filter, cache *dnsfilter.DomainCache) (*P
 		cfg.LANUpstreams = cfg.Upstreams
 	}
 	p := &Proxy{
-		cfg:    cfg,
-		filter: filter,
-		cache:  cache,
-		dialer: net.Dialer{Timeout: cfg.Timeout},
-		sem:    make(chan struct{}, maxConcurrentDNS),
+		cfg:       cfg,
+		filter:    filter,
+		cache:     cache,
+		respCache: newRespCache(),
+		dialer:    net.Dialer{Timeout: cfg.Timeout},
+		sem:       make(chan struct{}, maxConcurrentDNS),
 	}
 	p.dohClient = p.newDoHClient()
 	return p, nil
@@ -136,6 +140,7 @@ func (p *Proxy) Stats() Stats {
 		Blocked:   p.blocked.Load(),
 		Canary:    p.canary.Load(),
 		LANBypass: p.lanBypass.Load(),
+		CacheHits: p.cacheHits.Load(),
 		Errors:    p.errCount.Load(),
 	}
 }
@@ -143,6 +148,9 @@ func (p *Proxy) Stats() Stats {
 // SetExtraBlocked updates runtime-only blocked domains (e.g. Study Mode) live without restart.
 func (p *Proxy) SetExtraBlocked(domains []string) {
 	p.filter.SetExtraBlocked(domains)
+	if p.respCache != nil {
+		p.respCache.clear()
+	}
 }
 
 // Serve binds ListenAddr, signals the bound address via ready (if non-nil),
@@ -303,8 +311,20 @@ func (p *Proxy) ProcessQuery(ctx context.Context, req []byte) []byte {
 		p.lanBypass.Add(1)
 		return p.forwardFailOpen(ctx, req, qEnd, domain, p.cfg.LANUpstreams)
 	default:
+		qtype := parseQuestionType(req, qEnd)
+		now := time.Now().UTC()
+		if p.respCache != nil {
+			if hit, ok := p.respCache.get(req, domain, qtype, now); ok {
+				p.cacheHits.Add(1)
+				return hit
+			}
+		}
 		p.forwarded.Add(1)
-		return p.forwardFailOpen(ctx, req, qEnd, domain, p.cfg.Upstreams)
+		resp := p.forwardFailOpen(ctx, req, qEnd, domain, p.cfg.Upstreams)
+		if p.respCache != nil && len(resp) >= dnsHeaderLen && resp[3]&0x0F == 0 {
+			p.respCache.put(domain, qtype, resp, parseMinAnswerTTL(resp), now)
+		}
+		return resp
 	}
 }
 

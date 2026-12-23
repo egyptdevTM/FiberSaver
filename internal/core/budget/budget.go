@@ -33,6 +33,10 @@ type Plan struct {
 	PaceRatio           float64 `json:"pace_ratio"` // actual daily avg / ideal even daily avg
 	Level               string  `json:"level"`      // safe, slow_down, save_hard
 	RecommendedCapMbps  float64 `json:"recommended_cap_mbps"`
+	AvgDailyBytes       int64   `json:"avg_daily_bytes"`
+	ProjectedCycleBytes int64   `json:"projected_cycle_bytes"`
+	DaysUntilEmpty      int     `json:"days_until_empty"` // 0 if already empty, -1 if zero burn so far
+	RunsOutEarlyDays    int     `json:"runs_out_early_days"`
 }
 
 // ComputeOffset returns the household adjustment needed so FiberSaver matches an ISP app reading
@@ -105,6 +109,20 @@ func Evaluate(effectiveUsedBytes, capBytes int64, now time.Time, renewalDay int)
 		level = LevelSlowDown
 	}
 
+	avgDaily := effectiveUsedBytes / int64(daysElapsed)
+	projected := avgDaily * int64(totalDays)
+	daysUntilEmpty := -1
+	runsOutEarly := 0
+	if remaining == 0 {
+		daysUntilEmpty = 0
+		runsOutEarly = daysLeft
+	} else if avgDaily > 0 {
+		daysUntilEmpty = int(remaining / avgDaily)
+		if daysUntilEmpty < daysLeft {
+			runsOutEarly = daysLeft - daysUntilEmpty
+		}
+	}
+
 	return Plan{
 		EffectiveUsedBytes:  effectiveUsedBytes,
 		RemainingBytes:      remaining,
@@ -114,6 +132,10 @@ func Evaluate(effectiveUsedBytes, capBytes int64, now time.Time, renewalDay int)
 		PaceRatio:           paceRatio,
 		Level:               level,
 		RecommendedCapMbps:  StepDownCap(CapMbps720p, level),
+		AvgDailyBytes:       avgDaily,
+		ProjectedCycleBytes: projected,
+		DaysUntilEmpty:      daysUntilEmpty,
+		RunsOutEarlyDays:    runsOutEarly,
 	}, nil
 }
 

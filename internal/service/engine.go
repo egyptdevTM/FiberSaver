@@ -25,13 +25,14 @@ import (
 	"github.com/egyptdevTM/FiberSaver/internal/core/listfetch"
 	"github.com/egyptdevTM/FiberSaver/internal/core/pacproxy"
 	"github.com/egyptdevTM/FiberSaver/internal/core/savings"
+	"github.com/egyptdevTM/FiberSaver/internal/core/schedule"
 	"github.com/egyptdevTM/FiberSaver/internal/ipc"
 	"github.com/egyptdevTM/FiberSaver/internal/store/sqlite"
 	"github.com/egyptdevTM/FiberSaver/internal/winapi"
 )
 
 const (
-	Version             = "0.11.0"
+	Version             = "0.12.0"
 	metaLastNICCounters = "last_nic_counters"
 	metaSavingsCycle    = "savings_cycle_v1"
 
@@ -415,6 +416,43 @@ func (e *Engine) Run(ctx context.Context) {
 	}
 	e.syncQUICGuard()
 	e.syncDoTGuard()
+
+	if e.cfg.LANSyncEnabled && len(strings.TrimSpace(e.cfg.LANSyncToken)) >= lansync.MinTokenBytes && e.syncAgg != nil {
+		token := e.cfg.LANSyncToken
+		devID := strings.TrimSpace(e.cfg.DeviceID)
+		if devID == "" {
+			if hn, err := os.Hostname(); err == nil && hn != "" {
+				devID = hn
+			} else {
+				devID = "windows-pc"
+			}
+		}
+		go func() {
+			_ = lansync.ServeUDP(ctx, lansync.DefaultPort, token, e.syncAgg)
+		}()
+		go func() {
+			t := time.NewTicker(lansync.DefaultInterval)
+			defer t.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-t.C:
+					e.mu.Lock()
+					usedNow := e.lastUsedBytes
+					renDay := e.cfg.RenewalDay
+					e.mu.Unlock()
+					win, _ := ledger.MonthlyCycle(time.Now().UTC(), renDay)
+					_ = lansync.BroadcastOnce(lansync.DefaultPort, token, lansync.Packet{
+						DeviceID:  devID,
+						CycleKey:  win.Start.Format("2006-01-02"),
+						UsedBytes: usedNow,
+						UnixSec:   time.Now().UTC().Unix(),
+					})
+				}
+			}
+		}()
+	}
 
 	if e.etw != nil {
 		go func() {
@@ -1142,11 +1180,12 @@ func (e *Engine) statusPayload() ipc.StatusPayload {
 	bAlert := e.burstAlert
 	e.mu.Unlock()
 
-	var dnsQueries, dnsBlocked uint64
+	var dnsQueries, dnsBlocked, dnsCacheHits uint64
 	if dnsSrv != nil {
 		ds := dnsSrv.Stats()
 		dnsQueries = ds.Queries
 		dnsBlocked = ds.Blocked
+		dnsCacheHits = ds.CacheHits
 		e.savings.UpdateDNS(ds.Blocked)
 	}
 	if pacSrv != nil {
@@ -1171,13 +1210,24 @@ func (e *Engine) statusPayload() ipc.StatusPayload {
 	}
 	effectiveUsed := budget.EffectiveUsed(used+peerBytes, activeOffset)
 	var dailyAllow int64
-	var daysLeft int
+	var daysLeft, daysUntilEmpty, runsOutEarly int
 	budgetLevel := budget.LevelSafe
 	if plan, pErr := budget.Evaluate(effectiveUsed, capBytes, now, renewalDay); pErr == nil {
 		dailyAllow = plan.DailyAllowanceBytes
 		daysLeft = plan.DaysLeft
+		daysUntilEmpty = plan.DaysUntilEmpty
+		runsOutEarly = plan.RunsOutEarlyDays
 		budgetLevel = plan.Level
 	}
+	e.mu.Lock()
+	schedRule := schedule.Rule{
+		Enabled:   e.cfg.SaverScheduleEnabled,
+		StartHour: e.cfg.SaverStartHour,
+		EndHour:   e.cfg.SaverEndHour,
+		CapMbps:   e.cfg.SaverCapMbps,
+	}
+	e.mu.Unlock()
+	schedActive := schedRule.Active(time.Now().Local())
 	var quotaSavedPct, effectiveAvoidedPct float64
 	if capBytes > 0 {
 		quotaSavedPct = (float64(savSnap.TotalSavedEstBytes) / float64(capBytes)) * 100.0
@@ -1257,6 +1307,10 @@ func (e *Engine) statusPayload() ipc.StatusPayload {
 		DailyAllowanceBytes:  dailyAllow,
 		DaysLeft:             daysLeft,
 		BudgetLevel:          budgetLevel,
+		DaysUntilEmpty:       daysUntilEmpty,
+		RunsOutEarlyDays:     runsOutEarly,
+		DNSCacheHits:         dnsCacheHits,
+		ScheduleActive:       schedActive,
 		BurstAlert:           bAlert,
 		ServiceAllocMB:       float64(ms.Alloc) / (1024 * 1024),
 		ServiceSysMB:         float64(ms.Sys) / (1024 * 1024),
@@ -1537,6 +1591,15 @@ func (e *Engine) takeSnapshot(ctx context.Context) {
 				} else if pct >= 75.0 && targetCap > 2.5 {
 					targetCap = 2.5
 				}
+			}
+			sched := schedule.Rule{
+				Enabled:   cfgSnap.SaverScheduleEnabled,
+				StartHour: cfgSnap.SaverStartHour,
+				EndHour:   cfgSnap.SaverEndHour,
+				CapMbps:   cfgSnap.SaverCapMbps,
+			}
+			if sched.Active(now.Local()) && sched.CapMbps > 0 && sched.CapMbps < targetCap {
+				targetCap = sched.CapMbps
 			}
 		}
 		_ = pacSrv.SetCapMbps(targetCap)
