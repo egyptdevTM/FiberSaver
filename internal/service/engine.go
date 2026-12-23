@@ -34,7 +34,7 @@ import (
 )
 
 const (
-	Version             = "0.14.0"
+	Version             = "0.14.1"
 	metaLastNICCounters = "last_nic_counters"
 	metaSavingsCycle    = "savings_cycle_v1"
 
@@ -99,6 +99,7 @@ type Engine struct {
 	dotFilterIDs     []uint64
 	quicGuardActive  bool
 	lastAdapterSig   string
+	lastLinkSig      string
 	pathMTU          int
 	adapterMTU       int
 	mtuProbing       bool
@@ -514,6 +515,12 @@ func (e *Engine) HandleIPCWithAuth(req ipc.Request, callerAdmin bool) ipc.Respon
 		return ipc.Response{OK: true, Status: &st}
 
 	case "snapshot":
+		e.mu.Lock()
+		dnsSrv := e.dns
+		e.mu.Unlock()
+		if dnsSrv != nil {
+			dnsSrv.ResetConnections()
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		e.takeSnapshot(ctx)
 		cancel()
@@ -1699,31 +1706,52 @@ func (e *Engine) takeSnapshot(ctx context.Context) {
 	_ = deviceID
 	_ = tierVideoCap
 
+	// Flush stale pooled DoH connections on any active adapter change/reconnect
+	// and auto-restart DNS proxy if it unexpectedly stopped while enabled.
+	var linkParts []string
+	var activeAliases []string
+	for _, a := range infos {
+		if a.Hardware && a.Up && a.MediaKind != "loopback" && a.MediaKind != "tunnel" {
+			linkParts = append(linkParts, strings.ToUpper(a.GUID)+":"+a.Alias)
+			activeAliases = append(activeAliases, a.Alias)
+		}
+	}
+	sort.Strings(linkParts)
+	linkSig := strings.Join(linkParts, "|")
+	e.mu.Lock()
+	linkChanged := linkSig != e.lastLinkSig
+	e.lastLinkSig = linkSig
+	dnsSrvNow := e.dns
+	dnsIsActive := e.dnsActive
+	dnsFac := e.dnsFactory
+	runCtx := e.runCtx
+	e.mu.Unlock()
+	if linkChanged && dnsSrvNow != nil {
+		dnsSrvNow.ResetConnections()
+	}
+	if cfgSnap.DNSEnabled && !dnsIsActive && dnsFac != nil && runCtx != nil {
+		if newDNS, dErr := dnsFac(cfgSnap); dErr == nil {
+			if sErr := e.startDNS(runCtx, newDNS); sErr == nil {
+				e.SetError("")
+			}
+		}
+	}
+
 	e.syncQUICGuard()
 	e.syncDoTGuard()
 
 	// Automatically probe and heal PPPoE/FTTH MTU mismatches whenever the active
 	// hardware link changes (e.g., switching from USB tether to WE fiber).
 	if cfgSnap.AutoFixQUICEnabled() {
-		var sigParts []string
-		var aliases []string
-		for _, a := range infos {
-			if a.Hardware && a.Up && a.MediaKind != "loopback" && a.MediaKind != "tunnel" {
-				sigParts = append(sigParts, strings.ToUpper(a.GUID)+":"+a.Alias)
-				aliases = append(aliases, a.Alias)
-			}
-		}
-		sort.Strings(sigParts)
-		sig := strings.Join(sigParts, "|")
 		e.mu.Lock()
-		shouldProbe := sig != "" && sig != e.lastAdapterSig && !e.mtuProbing && !e.pauseForGames && e.mtuProbe != nil
+		shouldProbe := linkSig != "" && linkSig != e.lastAdapterSig && !e.mtuProbing && !e.pauseForGames && e.mtuProbe != nil
 		if shouldProbe {
-			e.lastAdapterSig = sig
+			e.lastAdapterSig = linkSig
 			e.mtuProbing = true
 		}
 		e.mu.Unlock()
 		if shouldProbe {
-			go e.autoProbeAndHealMTU(ctx, aliases, cfgSnap)
+			go e.autoProbeAndHealMTU(ctx, activeAliases, cfgSnap)
 		}
 	}
 

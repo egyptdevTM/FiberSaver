@@ -59,3 +59,34 @@ func TestProxyDoHUpstream(t *testing.T) {
 		t.Fatal("expected strict mode to reject http:// DoH upstream")
 	}
 }
+
+func TestUpstreamCooldownSkipsFailingAndResets(t *testing.T) {
+	p, err := New(Config{
+		ListenAddr:   "127.0.0.1:0",
+		Upstreams:    []string{"https://primary.invalid/dns-query", "https://backup.invalid/dns-query"},
+		Timeout:      time.Second,
+		allowTestDoH: true,
+	}, dnsfilter.New(false), dnsfilter.NewDomainCache())
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	now := time.Now().UTC()
+	p.markUpstreamFailed("https://primary.invalid/dns-query", now)
+	ord := p.orderUpstreams(p.cfg.Upstreams, now.Add(time.Second))
+	if ord[0] != "https://backup.invalid/dns-query" {
+		t.Fatalf("expected healthy backup first during cooldown, got %v", ord)
+	}
+	p.ResetConnections()
+	ord2 := p.orderUpstreams(p.cfg.Upstreams, now.Add(time.Second))
+	if ord2[0] != "https://primary.invalid/dns-query" {
+		t.Fatalf("expected ResetConnections to clear cooldowns, got %v", ord2)
+	}
+}
+
+func TestDialDoHPublicRejectsNonWANLiterals(t *testing.T) {
+	for _, addr := range []string{"127.0.0.1:443", "192.168.1.1:443", "10.0.0.1:443"} {
+		if _, err := dialDoHPublic(context.Background(), nil, "tcp", addr); err == nil {
+			t.Fatalf("expected dialDoHPublic to reject non-WAN target %s", addr)
+		}
+	}
+}

@@ -20,9 +20,23 @@ const (
 	maxDoHResponse = 65535
 )
 
+var bootstrapDNSAddrs = []string{"8.8.8.8:53", "1.1.1.1:53", "9.9.9.9:53"}
+
 func isDoHUpstream(raw string) bool {
 	s := strings.ToLower(strings.TrimSpace(raw))
 	return strings.HasPrefix(s, "https://") || strings.HasPrefix(s, "http://")
+}
+
+func isAllDoH(upstreams []string) bool {
+	if len(upstreams) == 0 {
+		return false
+	}
+	for _, u := range upstreams {
+		if !isDoHUpstream(u) {
+			return false
+		}
+	}
+	return true
 }
 
 func (p *Proxy) newDoHClient() *http.Client {
@@ -32,11 +46,13 @@ func (p *Proxy) newDoHClient() *http.Client {
 			if p.cfg.allowTestDoH {
 				return dialer.DialContext(ctx, network, addr)
 			}
-			return accounting.DialPublicIPv4First(ctx, dialer, network, addr)
+			return dialDoHPublic(ctx, dialer, network, addr)
 		},
-		TLSHandshakeTimeout: p.cfg.Timeout,
-		MaxIdleConnsPerHost: 4,
-		IdleConnTimeout:     60 * time.Second,
+		TLSHandshakeTimeout:   p.cfg.Timeout,
+		ResponseHeaderTimeout: p.cfg.Timeout,
+		ExpectContinueTimeout: time.Second,
+		MaxIdleConnsPerHost:   4,
+		IdleConnTimeout:       45 * time.Second,
 	}
 	return &http.Client{
 		Timeout:   p.cfg.Timeout,
@@ -45,6 +61,73 @@ func (p *Proxy) newDoHClient() *http.Client {
 			return fmt.Errorf("DoH redirects are not allowed")
 		},
 	}
+}
+
+// dialDoHPublic avoids self-recursive lookups against 127.0.0.1:53 by dialing
+// IP literals directly and resolving hostname DoH endpoints strictly via
+// direct IP-literal bootstrap resolvers while preserving WAN-only SSRF guards.
+func dialDoHPublic(ctx context.Context, dialer *net.Dialer, network, addr string) (net.Conn, error) {
+	if dialer == nil {
+		dialer = &net.Dialer{Timeout: 2 * time.Second}
+	}
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return nil, err
+	}
+	cleanHost := strings.TrimSuffix(strings.TrimSpace(host), ".")
+	if ip, pErr := netip.ParseAddr(cleanHost); pErr == nil {
+		u := ip.Unmap()
+		if !accounting.IsWANAddress(u) {
+			return nil, fmt.Errorf("blocked non-WAN DoH target %s", u)
+		}
+		return dialer.DialContext(ctx, network, net.JoinHostPort(u.String(), port))
+	}
+
+	var ips []netip.Addr
+	var lastLookupErr error
+	for _, ns := range bootstrapDNSAddrs {
+		r := &net.Resolver{
+			PreferGo: true,
+			Dial: func(rCtx context.Context, _, _ string) (net.Conn, error) {
+				d := net.Dialer{Timeout: 1500 * time.Millisecond}
+				return d.DialContext(rCtx, "udp", ns)
+			},
+		}
+		lCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+		got, lErr := r.LookupNetIP(lCtx, "ip", cleanHost)
+		cancel()
+		if lErr == nil && len(got) > 0 {
+			ips = got
+			break
+		}
+		lastLookupErr = lErr
+	}
+	if len(ips) == 0 {
+		if lastLookupErr == nil {
+			lastLookupErr = fmt.Errorf("no IP addresses resolved for DoH host %s", cleanHost)
+		}
+		return nil, lastLookupErr
+	}
+	for _, ip := range ips {
+		if !accounting.IsWANAddress(ip) {
+			return nil, fmt.Errorf("blocked non-WAN DoH target %s (%s)", cleanHost, ip)
+		}
+	}
+	var lastErr error
+	for _, wantV4 := range []bool{true, false} {
+		for _, ip := range ips {
+			u := ip.Unmap()
+			if u.Is4() != wantV4 {
+				continue
+			}
+			conn, dErr := dialer.DialContext(ctx, network, net.JoinHostPort(u.String(), port))
+			if dErr == nil {
+				return conn, nil
+			}
+			lastErr = dErr
+		}
+	}
+	return nil, lastErr
 }
 
 func (p *Proxy) exchangeDoH(ctx context.Context, upstreamURL string, req []byte) ([]byte, error) {

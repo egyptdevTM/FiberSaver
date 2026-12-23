@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"os"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -30,7 +31,11 @@ const (
 	qtypeA    uint16 = 1
 	qtypeAAAA uint16 = 28
 	qclassIN  uint16 = 1
+
+	upstreamCooldownDuration = 10 * time.Second
 )
+
+var emergencyUDPUpstreams = []string{"8.8.8.8:53", "8.8.4.4:53", "1.1.1.1:53"}
 
 // Stats holds live proxy counters for diagnostics and CLI status output.
 type Stats struct {
@@ -94,6 +99,9 @@ type Proxy struct {
 	dohClient *http.Client
 	sem       chan struct{}
 
+	cooldownMu      sync.Mutex
+	upstreamCoolMap map[string]time.Time
+
 	queries   atomic.Uint64
 	forwarded atomic.Uint64
 	blocked   atomic.Uint64
@@ -123,12 +131,13 @@ func New(cfg Config, filter *dnsfilter.Filter, cache *dnsfilter.DomainCache) (*P
 		cfg.LANUpstreams = cfg.Upstreams
 	}
 	p := &Proxy{
-		cfg:       cfg,
-		filter:    filter,
-		cache:     cache,
-		respCache: newRespCache(),
-		dialer:    net.Dialer{Timeout: cfg.Timeout},
-		sem:       make(chan struct{}, maxConcurrentDNS),
+		cfg:             cfg,
+		filter:          filter,
+		cache:           cache,
+		respCache:       newRespCache(),
+		dialer:          net.Dialer{Timeout: cfg.Timeout},
+		sem:             make(chan struct{}, maxConcurrentDNS),
+		upstreamCoolMap: make(map[string]time.Time),
 	}
 	p.dohClient = p.newDoHClient()
 	return p, nil
@@ -354,27 +363,108 @@ func (p *Proxy) ProcessQuery(ctx context.Context, req []byte) []byte {
 	}
 }
 
+// ResetConnections drops pooled idle DoH connections and clears upstream
+// failure cooldowns so network transitions (USB tether / Wi-Fi reconnect) recover
+// immediately without requiring a service restart.
+func (p *Proxy) ResetConnections() {
+	if p.dohClient != nil {
+		p.dohClient.CloseIdleConnections()
+	}
+	p.cooldownMu.Lock()
+	clear(p.upstreamCoolMap)
+	p.cooldownMu.Unlock()
+}
+
+func (p *Proxy) orderUpstreams(upstreams []string, now time.Time) []string {
+	if len(upstreams) <= 1 {
+		return upstreams
+	}
+	p.cooldownMu.Lock()
+	var ready, cooling []string
+	for _, u := range upstreams {
+		if until, ok := p.upstreamCoolMap[u]; ok && now.Before(until) {
+			cooling = append(cooling, u)
+		} else {
+			ready = append(ready, u)
+		}
+	}
+	p.cooldownMu.Unlock()
+	if len(cooling) == 0 {
+		return upstreams
+	}
+	if len(ready) == 0 {
+		return cooling
+	}
+	return append(ready, cooling...)
+}
+
+func (p *Proxy) markUpstreamFailed(upstream string, now time.Time) {
+	p.cooldownMu.Lock()
+	p.upstreamCoolMap[upstream] = now.Add(upstreamCooldownDuration)
+	p.cooldownMu.Unlock()
+}
+
+func (p *Proxy) markUpstreamOK(upstream string) {
+	p.cooldownMu.Lock()
+	delete(p.upstreamCoolMap, upstream)
+	p.cooldownMu.Unlock()
+}
+
 func (p *Proxy) forwardFailOpen(ctx context.Context, req []byte, qEnd int, domain string, upstreams []string) []byte {
-	for _, upstream := range upstreams {
+	perTimeout := p.cfg.Timeout
+	if perTimeout <= 0 || perTimeout > 2*time.Second {
+		perTimeout = 2 * time.Second
+	}
+	ordered := p.orderUpstreams(upstreams, time.Now().UTC())
+	for _, upstream := range ordered {
+		uCtx, cancel := context.WithTimeout(ctx, perTimeout)
 		var resp []byte
 		var err error
 		if isDoHUpstream(upstream) {
-			resp, err = p.exchangeDoH(ctx, upstream, req)
+			resp, err = p.exchangeDoH(uCtx, upstream, req)
 		} else {
-			resp, err = p.exchangeUDP(ctx, upstream, req)
+			resp, err = p.exchangeUDP(uCtx, upstream, req)
 			if err == nil && len(resp) >= dnsHeaderLen && (resp[2]&0x02) != 0 {
 				// Retry over TCP if upstream truncated the UDP answer (TC bit set).
-				if tcpResp, tErr := p.exchangeTCP(ctx, upstream, req); tErr == nil && len(tcpResp) >= dnsHeaderLen {
+				if tcpResp, tErr := p.exchangeTCP(uCtx, upstream, req); tErr == nil && len(tcpResp) >= dnsHeaderLen {
 					resp = tcpResp
 				}
 			}
 		}
+		cancel()
 		if err != nil || len(resp) < dnsHeaderLen {
+			p.markUpstreamFailed(upstream, time.Now().UTC())
 			continue
 		}
+		p.markUpstreamOK(upstream)
 		p.recordAnswers(resp, domain, time.Now().UTC())
 		return resp
 	}
+
+	// All configured upstreams failed: flush stale pooled HTTPS sockets immediately.
+	if p.dohClient != nil {
+		p.dohClient.CloseIdleConnections()
+	}
+
+	// Fail-open emergency UDP/53 fallback keeps Windows connected during brief
+	// DoH/TLS disruptions, captive portals, or tether reconnects.
+	if !p.cfg.allowTestDoH && isAllDoH(upstreams) {
+		for _, fallback := range emergencyUDPUpstreams {
+			fCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+			resp, err := p.exchangeUDP(fCtx, fallback, req)
+			if err == nil && len(resp) >= dnsHeaderLen && (resp[2]&0x02) != 0 {
+				if tcpResp, tErr := p.exchangeTCP(fCtx, fallback, req); tErr == nil && len(tcpResp) >= dnsHeaderLen {
+					resp = tcpResp
+				}
+			}
+			cancel()
+			if err == nil && len(resp) >= dnsHeaderLen {
+				p.recordAnswers(resp, domain, time.Now().UTC())
+				return resp
+			}
+		}
+	}
+
 	p.errCount.Add(1)
 	return buildErrorResponse(req, qEnd, rcodeServFail)
 }
