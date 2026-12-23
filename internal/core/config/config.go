@@ -54,7 +54,7 @@ func Default(dataDir string) Config {
 		RenewalDay:         DefaultDay,
 		AutoApplyDefaults:  false,
 		DNSListenAddr:      "127.0.0.1:53",
-		DNSUpstreams:       []string{"1.1.1.1:53", "9.9.9.9:53"},
+		DNSUpstreams:       []string{"https://8.8.8.8/dns-query", "https://8.8.4.4/dns-query", "https://1.1.1.1/dns-query"},
 		DNSBlocklistPreset: "hagezi-pro",
 		PACListenAddr:      "127.0.0.1:18881",
 		PACCapMbps:         3.5,

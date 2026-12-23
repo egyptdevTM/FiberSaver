@@ -1136,7 +1136,7 @@ func runDNS(args []string) int {
 	case "serve":
 		fs := flag.NewFlagSet("dns serve", flag.ContinueOnError)
 		listen := fs.String("listen", "127.0.0.1:53", "UDP listen address")
-		upstreamsRaw := fs.String("upstream", "1.1.1.1:53,9.9.9.9:53", "comma-separated upstream DNS host:port list")
+		upstreamsRaw := fs.String("upstream", "https://8.8.8.8/dns-query,https://8.8.4.4/dns-query,https://1.1.1.1/dns-query", "comma-separated upstream DNS host:port or DoH URL list")
 		lanRaw := fs.String("lan-upstream", "", "comma-separated LAN/DHCP DNS host:port list for .local/.home.arpa")
 		listPath := fs.String("list", "", "optional Adblock-format blocklist file")
 		noCanary := fs.Bool("no-canary", false, "disable Firefox DoH canary NXDOMAIN rule")
