@@ -147,6 +147,7 @@ const (
 	idMenuRenew1    = 1020
 	idMenuRenew15   = 1021
 	idMenuRenew25   = 1022
+	idMenuQUIC      = 1023
 
 	idBtnRefresh = 2001
 	idBtnPause   = 2002
@@ -1250,6 +1251,11 @@ func (a *trayApp) render(cw, ch int) {
 	}
 	if st != nil {
 		drawDotChip(fmt.Sprintf("Meter %d/%d", st.AdaptersMetered, st.AdaptersActive), st.AdaptersMetered > 0, st.AdaptersActive > 0)
+		quicLabel := "QUIC"
+		if st.PathMTU > 0 && st.PathMTU < 1500 {
+			quicLabel = fmt.Sprintf("MTU %d", st.PathMTU)
+		}
+		drawDotChip(quicLabel, st.QUICGuardActive, false)
 		drawDotChip("Def", st.DefenderOK, !st.DefenderOK)
 		drawDotChip("ETW", st.ETWActive, false)
 		drawDotChip("WFP", st.WFPActive, false)
@@ -1524,12 +1530,17 @@ func (a *trayApp) showContextMenu() {
 	if a.lastStatus != nil && a.lastStatus.PACActive {
 		pacFlags |= mfChecked
 	}
+	quicFlags := uintptr(mfString)
+	if a.lastStatus != nil && a.lastStatus.QUICGuardActive {
+		quicFlags |= mfChecked
+	}
 	_, _, _ = procAppendMenuW.Call(menu, mfString, idMenuOpen, uintptr(unsafe.Pointer(utf16Ptr("Open Status"))))
 	_, _, _ = procAppendMenuW.Call(menu, mfString, idMenuDashboard, uintptr(unsafe.Pointer(utf16Ptr("Open Dashboard"))))
 	_, _, _ = procAppendMenuW.Call(menu, mfString, idMenuRefr, uintptr(unsafe.Pointer(utf16Ptr("Refresh"))))
 	_, _, _ = procAppendMenuW.Call(menu, pauseFlags, idMenuPause, uintptr(unsafe.Pointer(utf16Ptr("Pause for Games"))))
 	_, _, _ = procAppendMenuW.Call(menu, dnsFlags, idMenuDNS, uintptr(unsafe.Pointer(utf16Ptr("DNS Filter"))))
 	_, _, _ = procAppendMenuW.Call(menu, pacFlags, idMenuPAC, uintptr(unsafe.Pointer(utf16Ptr("Video Pacer"))))
+	_, _, _ = procAppendMenuW.Call(menu, quicFlags, idMenuQUIC, uintptr(unsafe.Pointer(utf16Ptr("QUIC Guard"))))
 	if a.lastStatus != nil && a.lastStatus.PACActive {
 		var f480, f720, f1080 uintptr = mfString, mfString, mfString
 		if a.lastStatus.Savings != nil {
@@ -1649,6 +1660,19 @@ func (a *trayApp) handleCommand(id int) {
 			a.toastDone = "Video pacer OFF"
 		}
 		a.dispatchIPC(ipc.Request{Cmd: "set_pac", Value: &next}, false)
+		a.invalidate()
+	case idMenuQUIC:
+		next := true
+		if a.lastStatus != nil && a.lastStatus.QUICGuardActive {
+			next = false
+		}
+		a.setToast("Toggling QUIC guard...", false, 0)
+		if next {
+			a.toastDone = "QUIC guard ON"
+		} else {
+			a.toastDone = "QUIC guard OFF"
+		}
+		a.dispatchIPC(ipc.Request{Cmd: "set_quic_guard", Value: &next}, false)
 		a.invalidate()
 	case idMenuPAC480, idBtn480:
 		a.setToast("Updating video cap...", false, 0)

@@ -102,6 +102,7 @@ func runServiceLoop(ctx context.Context, cfg config.Config, pipeName string, int
 		eng.SetFirewall(wfp)
 		defer eng.ClearDynamicFilters()
 	}
+	eng.EnableAutoMTUProbe(winapi.ProbePathMTU)
 	if wfpErr != nil {
 		eng.SetError(fmt.Sprintf("WFP dynamic session unavailable: %v", wfpErr))
 	}

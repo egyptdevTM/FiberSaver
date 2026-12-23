@@ -62,6 +62,9 @@ type StatusPayload struct {
 	AdaptersActive   int             `json:"adapters_active"`
 	AdaptersMetered  int             `json:"adapters_metered"`
 	WFPActive        bool            `json:"wfp_active"`
+	QUICGuardActive  bool            `json:"quic_guard_active,omitempty"`
+	PathMTU          int             `json:"path_mtu,omitempty"`
+	AdapterMTU       int             `json:"adapter_mtu,omitempty"`
 	ETWActive        bool            `json:"etw_active"`
 	ETWEventsLost    uint32          `json:"etw_events_lost,omitempty"`
 	ETWBuffersLost   uint32          `json:"etw_buffers_lost,omitempty"`

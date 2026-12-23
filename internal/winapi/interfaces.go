@@ -85,3 +85,10 @@ type FirewallController interface {
 	BlockAppOutbound(name, exePath string) ([]uint64, error)
 	DeleteFilter(filterID uint64) error
 }
+
+// QUICBlocker is optionally implemented by FirewallController to block outbound
+// UDP/443 inside a dynamic WFP session so open browsers instantly fall back to
+// TCP/HTTP2 without restart, TLS inspection, or permanent OS changes.
+type QUICBlocker interface {
+	BlockQUIC() ([]uint64, error)
+}

@@ -22,22 +22,31 @@ func ListSubinterfaceMTUs(ctx context.Context) ([]SubinterfaceMTU, error) {
 }
 
 // ProbePathMTU detects the largest non-fragmenting IPv4 path MTU to host using
-// ping.exe -n 1 -f -l <payload>. Returns an error if ICMP is completely blocked
-// so callers never confuse filtered ICMP with a low MTU.
+// ping.exe -n 1 -f -l <payload>, sending up to 2 attempts per step so transient
+// jitter on USB tethers or busy links never falsely reports a reduced MTU.
 func ProbePathMTU(ctx context.Context, host string) (int, error) {
 	target, err := ValidateProbeHost(host)
 	if err != nil {
 		return 0, err
 	}
+	probeOnce := func(payload int) bool {
+		for attempt := 0; attempt < 2; attempt++ {
+			if ctx.Err() != nil {
+				return false
+			}
+			out, _ := exec.CommandContext(ctx, "ping.exe", "-n", "1", "-f", "-l", strconv.Itoa(payload), "-w", "1200", target).CombinedOutput()
+			if IsPingReplyOK(string(out)) {
+				return true
+			}
+		}
+		return false
+	}
 	// Confirm ICMP replies work before stepping large DF payloads.
-	checkOut, _ := exec.CommandContext(ctx, "ping.exe", "-n", "1", "-f", "-l", "64", "-w", "1200", target).CombinedOutput()
-	if !IsPingReplyOK(string(checkOut)) {
+	if !probeOnce(64) {
 		return 0, fmt.Errorf("ICMP echo blocked or unreachable to %s (common PPPoE fiber MTU default: 1492)", target)
 	}
 	for _, mtu := range CandidateMTUs {
-		payload := mtu - ICMPHeaderBytes
-		out, _ := exec.CommandContext(ctx, "ping.exe", "-n", "1", "-f", "-l", strconv.Itoa(payload), "-w", "1200", target).CombinedOutput()
-		if IsPingReplyOK(string(out)) {
+		if probeOnce(mtu - ICMPHeaderBytes) {
 			return mtu, nil
 		}
 	}

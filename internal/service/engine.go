@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"runtime/debug"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -26,7 +27,7 @@ import (
 )
 
 const (
-	Version             = "0.9.3"
+	Version             = "0.9.4"
 	metaLastNICCounters = "last_nic_counters"
 	metaSavingsCycle    = "savings_cycle_v1"
 
@@ -66,6 +67,7 @@ type Engine struct {
 	interval   time.Duration
 	healthProbe func(dataDir string) SystemHealth
 	trimMem     func()
+	mtuProbe    func(ctx context.Context, host string) (int, error)
 
 	mu               sync.Mutex
 	runCtx           context.Context
@@ -83,6 +85,12 @@ type Engine struct {
 	launchersActive  []string
 	loadedSavings    bool
 	activeFilterIDs  []uint64
+	quicFilterIDs    []uint64
+	quicGuardActive  bool
+	lastAdapterSig   string
+	pathMTU          int
+	adapterMTU       int
+	mtuProbing       bool
 	lastSnapshotUnix int64
 	lastErr          string
 	lastUsedBytes    int64
@@ -167,8 +175,11 @@ func (e *Engine) SetFirewall(fw winapi.FirewallController) {
 func (e *Engine) ClearDynamicFilters() {
 	e.mu.Lock()
 	fw := e.wfp
-	ids := e.activeFilterIDs
+	ids := append([]uint64(nil), e.activeFilterIDs...)
+	ids = append(ids, e.quicFilterIDs...)
 	e.activeFilterIDs = nil
+	e.quicFilterIDs = nil
+	e.quicGuardActive = false
 	e.mu.Unlock()
 	if fw == nil {
 		return
@@ -176,6 +187,122 @@ func (e *Engine) ClearDynamicFilters() {
 	for _, id := range ids {
 		_ = fw.DeleteFilter(id)
 	}
+}
+
+// EnableAutoMTUProbe enables automatic read-only DF-bit path MTU probing and
+// reversible PPPoE/FTTH MTU self-healing on startup and network adapter changes.
+func (e *Engine) EnableAutoMTUProbe(probe func(ctx context.Context, host string) (int, error)) {
+	e.mu.Lock()
+	e.mtuProbe = probe
+	e.mu.Unlock()
+}
+
+// syncQUICGuard arms or removes the crash-safe dynamic WFP UDP/443 block so open
+// browsers fall back instantaneously to TCP/HTTP2 with zero restart or TLS MITM.
+func (e *Engine) syncQUICGuard() {
+	e.mu.Lock()
+	want := e.cfg.AutoFixQUICEnabled() && !e.pauseForGames
+	fw := e.wfp
+	existing := e.quicFilterIDs
+	if want && len(existing) > 0 {
+		e.quicGuardActive = true
+		e.mu.Unlock()
+		return
+	}
+	if !want && len(existing) == 0 {
+		e.quicGuardActive = false
+		e.mu.Unlock()
+		return
+	}
+	if !want {
+		e.quicFilterIDs = nil
+		e.quicGuardActive = false
+		e.mu.Unlock()
+		if fw != nil {
+			for _, id := range existing {
+				_ = fw.DeleteFilter(id)
+			}
+		}
+		return
+	}
+	e.mu.Unlock()
+
+	if fw == nil {
+		return
+	}
+	qb, ok := fw.(winapi.QUICBlocker)
+	if !ok {
+		return
+	}
+	ids, err := qb.BlockQUIC()
+	if err != nil {
+		e.SetError(fmt.Sprintf("QUIC guard WFP filter failed: %v", err))
+		return
+	}
+	e.mu.Lock()
+	// Guard against concurrent pause/disable while BlockQUIC was executing.
+	stillWant := e.cfg.AutoFixQUICEnabled() && !e.pauseForGames
+	if !stillWant {
+		e.mu.Unlock()
+		for _, id := range ids {
+			_ = fw.DeleteFilter(id)
+		}
+		return
+	}
+	e.quicFilterIDs = ids
+	e.quicGuardActive = true
+	e.mu.Unlock()
+}
+
+func (e *Engine) autoProbeAndHealMTU(ctx context.Context, activeAliases []string, cfg config.Config) {
+	defer func() {
+		e.mu.Lock()
+		e.mtuProbing = false
+		e.mu.Unlock()
+	}()
+	e.mu.Lock()
+	probe := e.mtuProbe
+	e.mu.Unlock()
+	if probe == nil || len(activeAliases) == 0 {
+		return
+	}
+
+	pCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	detected, err := probe(pCtx, "1.1.1.1")
+	if err != nil {
+		return
+	}
+	subs, sErr := winapi.ListSubinterfaceMTUs(pCtx)
+	if sErr != nil {
+		return
+	}
+	subByAlias := make(map[string]winapi.SubinterfaceMTU, len(subs))
+	for _, s := range subs {
+		subByAlias[strings.ToLower(s.Name)] = s
+	}
+
+	firstMTU := 0
+	mtuBackup := filepath.Join(cfg.DataDir, "backups", "mtu-backup.json")
+	for _, alias := range activeAliases {
+		sub, ok := subByAlias[strings.ToLower(alias)]
+		if !ok {
+			continue
+		}
+		curMTU := sub.MTU
+		if curMTU > detected && detected >= winapi.MinSafeMTU && detected < winapi.MaxSafeMTU {
+			if _, aErr := winapi.BackupAndApplyMTU(pCtx, alias, detected, mtuBackup); aErr == nil {
+				curMTU = detected
+			}
+		}
+		if firstMTU == 0 {
+			firstMTU = curMTU
+		}
+	}
+	e.mu.Lock()
+	e.pathMTU = detected
+	e.adapterMTU = firstMTU
+	e.mu.Unlock()
 }
 
 // SetDNSFactory registers a builder enabling instant hot-toggle of the DNS proxy.
@@ -221,6 +348,7 @@ func (e *Engine) Run(ctx context.Context) {
 	if dnsSrv != nil {
 		_ = e.startDNS(ctx, dnsSrv)
 	}
+	e.syncQUICGuard()
 
 	if e.etw != nil {
 		go func() {
@@ -312,6 +440,27 @@ func (e *Engine) HandleIPCWithAuth(req ipc.Request, callerAdmin bool) ipc.Respon
 			}
 			_ = pacSrv.SetCapMbps(targetCap)
 		}
+		e.syncQUICGuard()
+		st := e.statusPayload()
+		return ipc.Response{OK: true, Status: &st}
+
+	case "set_quic_guard":
+		if !callerAdmin {
+			return ipc.Response{OK: false, Error: "administrator privileges required for set_quic_guard"}
+		}
+		if req.Value == nil {
+			return ipc.Response{OK: false, Error: "set_quic_guard requires boolean value"}
+		}
+		v := *req.Value
+		e.mu.Lock()
+		e.cfg.AutoFixQUIC = &v
+		cfgCopy := e.cfg
+		e.lastAdapterSig = "" // force re-probe on next snapshot when re-enabled
+		e.mu.Unlock()
+		if err := config.Save(filepath.Join(e.cfg.DataDir, "config.json"), cfgCopy); err != nil {
+			return ipc.Response{OK: false, Error: fmt.Sprintf("save auto_fix_quic: %v", err)}
+		}
+		e.syncQUICGuard()
 		st := e.statusPayload()
 		return ipc.Response{OK: true, Status: &st}
 
@@ -704,6 +853,9 @@ func (e *Engine) statusPayload() ipc.StatusPayload {
 	etwOn := e.etwActive
 	etwLost := e.etwEventsLost
 	etwBufLost := e.etwBuffersLost
+	quicOn := e.quicGuardActive
+	pathMTU := e.pathMTU
+	adapterMTU := e.adapterMTU
 	dnsOn := e.dnsActive
 	dnsSrv := e.dns
 	pacOn := e.pacActive
@@ -781,6 +933,9 @@ func (e *Engine) statusPayload() ipc.StatusPayload {
 		AdaptersActive:   active,
 		AdaptersMetered:  metered,
 		WFPActive:        e.wfpActive,
+		QUICGuardActive:  quicOn,
+		PathMTU:          pathMTU,
+		AdapterMTU:       adapterMTU,
 		ETWActive:        etwOn,
 		ETWEventsLost:    etwLost,
 		ETWBuffersLost:   etwBufLost,
@@ -1045,6 +1200,33 @@ func (e *Engine) takeSnapshot(ctx context.Context) {
 			}
 		}
 		_ = pacSrv.SetCapMbps(targetCap)
+	}
+
+	e.syncQUICGuard()
+
+	// Automatically probe and heal PPPoE/FTTH MTU mismatches whenever the active
+	// hardware link changes (e.g., switching from USB tether to WE fiber).
+	if cfgSnap.AutoFixQUICEnabled() {
+		var sigParts []string
+		var aliases []string
+		for _, a := range infos {
+			if a.Hardware && a.Up && a.MediaKind != "loopback" && a.MediaKind != "tunnel" {
+				sigParts = append(sigParts, strings.ToUpper(a.GUID)+":"+a.Alias)
+				aliases = append(aliases, a.Alias)
+			}
+		}
+		sort.Strings(sigParts)
+		sig := strings.Join(sigParts, "|")
+		e.mu.Lock()
+		shouldProbe := sig != "" && sig != e.lastAdapterSig && !e.mtuProbing && !e.pauseForGames && e.mtuProbe != nil
+		if shouldProbe {
+			e.lastAdapterSig = sig
+			e.mtuProbing = true
+		}
+		e.mu.Unlock()
+		if shouldProbe {
+			go e.autoProbeAndHealMTU(ctx, aliases, cfgSnap)
+		}
 	}
 
 	// Refresh Defender and game/anti-cheat state silently (zero subprocess spawns).

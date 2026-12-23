@@ -297,3 +297,48 @@ func TestEngineShutdownFlushesSavings(t *testing.T) {
 		t.Fatalf("expected 12345 LAN excluded bytes flushed on shutdown, got %s", raw)
 	}
 }
+
+type fakeQUICFirewall struct {
+	blocked int
+	deleted []uint64
+}
+
+func (f *fakeQUICFirewall) BlockAppOutbound(_, _ string) ([]uint64, error) { return nil, nil }
+func (f *fakeQUICFirewall) DeleteFilter(id uint64) error {
+	f.deleted = append(f.deleted, id)
+	return nil
+}
+func (f *fakeQUICFirewall) BlockQUIC() ([]uint64, error) {
+	f.blocked++
+	return []uint64{101, 102}, nil
+}
+
+func TestEngineQUICGuardLiveToggleAndGamePause(t *testing.T) {
+	dir := t.TempDir()
+	eng := NewEngine(config.Default(dir), nil, nil, nil, nil, time.Minute, true)
+	fw := &fakeQUICFirewall{}
+	eng.SetFirewall(fw)
+	eng.syncQUICGuard()
+
+	if st := eng.HandleIPC(ipc.Request{Cmd: "status"}).Status; !st.QUICGuardActive || fw.blocked != 1 {
+		t.Fatalf("expected QUIC guard active on default config, got active=%t blocked=%d", st.QUICGuardActive, fw.blocked)
+	}
+	// Pause for Games must remove dynamic UDP/443 filters immediately.
+	pauseOn := true
+	if st := eng.HandleIPCWithAuth(ipc.Request{Cmd: "pause_games", Value: &pauseOn}, true).Status; st.QUICGuardActive || len(fw.deleted) != 2 {
+		t.Fatalf("expected pause_games=true to drop QUIC filters, got active=%t deleted=%v", st.QUICGuardActive, fw.deleted)
+	}
+	// Resume must re-arm dynamic UDP/443 filters immediately.
+	pauseOff := false
+	if st := eng.HandleIPCWithAuth(ipc.Request{Cmd: "pause_games", Value: &pauseOff}, true).Status; !st.QUICGuardActive || fw.blocked != 2 {
+		t.Fatalf("expected pause_games=false to re-arm QUIC guard, got active=%t blocked=%d", st.QUICGuardActive, fw.blocked)
+	}
+	// Explicit opt-out via set_quic_guard persists and removes filters.
+	off := false
+	if eng.HandleIPC(ipc.Request{Cmd: "set_quic_guard", Value: &off}).OK {
+		t.Fatal("expected unprivileged set_quic_guard to be rejected")
+	}
+	if st := eng.HandleIPCWithAuth(ipc.Request{Cmd: "set_quic_guard", Value: &off}, true).Status; st.QUICGuardActive || len(fw.deleted) != 4 {
+		t.Fatalf("expected set_quic_guard=false to disable guard, got active=%t deleted=%v", st.QUICGuardActive, fw.deleted)
+	}
+}

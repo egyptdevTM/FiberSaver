@@ -35,6 +35,13 @@ type Config struct {
 	PACListenAddr           string   `json:"pac_listen_addr,omitempty"`
 	PACCapMbps              float64  `json:"pac_cap_mbps,omitempty"`
 	AutoMeterEthernet       bool     `json:"auto_meter_ethernet,omitempty"`
+	AutoFixQUIC             *bool    `json:"auto_fix_quic,omitempty"`
+}
+
+// AutoFixQUICEnabled reports whether the live dynamic WFP UDP/443 guard and
+// automatic PPPoE/FTTH path-MTU self-healing are enabled (default: true).
+func (c Config) AutoFixQUICEnabled() bool {
+	return c.AutoFixQUIC == nil || *c.AutoFixQUIC
 }
 
 // Default returns a valid baseline configuration rooted at dataDir.

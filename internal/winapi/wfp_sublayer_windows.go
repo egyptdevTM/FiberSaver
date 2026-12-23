@@ -104,11 +104,24 @@ func (s *WFPSession) AddSublayer(key windows.GUID, name, description string, wei
 		DisplayData: FwpmDisplayData0{Name: namePtr, Description: descPtr},
 		Weight:      weight,
 	}
+	// FWP_E_ALREADY_EXISTS: sublayer already registered in this dynamic session.
+	const fwpAlreadyExists uintptr = 0x80320009
 	r1, _, _ := procFwpmSubLayerAdd0.Call(s.handle, uintptr(unsafe.Pointer(&sl)), 0)
-	if r1 != 0 {
+	if r1 != 0 && r1 != fwpAlreadyExists {
 		return fmt.Errorf("FwpmSubLayerAdd0 failed: %w", syscall.Errno(r1))
 	}
 	return nil
+}
+
+// BlockQUIC ensures FiberSaver's dynamic sublayer exists and blocks outbound
+// IPv4+IPv6 UDP/443 so open Chrome, Edge, Firefox, Brave, and Electron apps fall
+// back instantaneously to TCP/HTTP2 without restart or TLS inspection.
+// Filters vanish automatically if the dynamic session closes or FiberSaver crashes.
+func (s *WFPSession) BlockQUIC() ([]uint64, error) {
+	if err := s.AddSublayer(FiberSaverSublayerKey, "FiberSaver", "FiberSaver dynamic bandwidth and QUIC guard filters", 0); err != nil {
+		return nil, err
+	}
+	return s.BlockRemotePort(FiberSaverSublayerKey, "FiberSaver Block QUIC UDP/443", 17, 443)
 }
 
 // BlockRemotePort adds dynamic outbound IPv4+IPv6 block filters for protocol (TCP=6, UDP=17)
