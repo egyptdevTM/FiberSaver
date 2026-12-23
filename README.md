@@ -12,6 +12,7 @@ One executable (`FiberSaver.exe`) provides every mode:
 - **CLI subcommands:**
   - `setup [-profile basic|balanced|strict] [-cap-gb N] [-renewal-day D] [-dry-run]`
   - `apps status` (live per-app protection layers across system background, browsers, cloud sync, desktop apps, and games)
+  - `fix quic status|probe|apply|revert [-apply-mtu] [-mtu auto|1492]` (fix `ERR_QUIC_PROTOCOL_ERROR` on PPPoE/FTTH/CGNAT fiber via reversible Chrome/Edge `QuicAllowed=0` and DF-bit path MTU probing + backup)
   - `games status` (driverless anti-cheat guard status and safe launcher rate-cap hints)
   - `dashboard [-pipe path]` (embedded on-demand localhost HTTP/1.1 dashboard, 0 MB idle, 256-bit token, English + Arabic RTL)
   - `pac serve|apply-browsers|revert-browsers` (Tier 1.5 driverless video CDN PAC/CONNECT pacer + Chrome/Edge `ProxySettings` + WinINet `AutoConfigURL` with `InternetSetOptionW` refresh)

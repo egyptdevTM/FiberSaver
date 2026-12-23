@@ -67,6 +67,15 @@ func runRecover(dataDir string, dryRun, revertPolicies bool) int {
 				fmt.Printf("wininet proxy: reverted %d entry\n", n)
 			}
 		}
+		mtuBackupPath := filepath.Join(dataDir, "backups", "mtu-backup.json")
+		if _, statErr := os.Stat(mtuBackupPath); statErr == nil && !dryRun {
+			if n, mErr := winapi.RevertSavedMTU(ctx, mtuBackupPath); mErr != nil {
+				fmt.Fprintf(os.Stderr, "error: revert MTU: %v\n", mErr)
+				failed = true
+			} else {
+				fmt.Printf("mtu: restored %d adapter(s)\n", n)
+			}
+		}
 	}
 
 	if failed {

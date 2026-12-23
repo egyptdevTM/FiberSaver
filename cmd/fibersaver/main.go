@@ -229,6 +229,8 @@ func main() {
 		os.Exit(runGames(os.Args[2:]))
 	case "apps":
 		os.Exit(runApps(os.Args[2:]))
+	case "fix":
+		os.Exit(runFix(os.Args[2:]))
 	case "diag":
 		os.Exit(runDiag(os.Args[2:]))
 	case "selftest":
@@ -319,6 +321,7 @@ func printUsage() {
 	fmt.Fprintln(os.Stderr, "  security check                  Check Defender, HVCI, binary integrity, and threat list")
 	fmt.Fprintln(os.Stderr, "  games status                    Detect anti-cheats, active launchers, and safe cap hints")
 	fmt.Fprintln(os.Stderr, "  apps status                     Show live protection layers for all desktop apps/processes")
+	fmt.Fprintln(os.Stderr, "  fix quic status|probe|apply|revert  Fix ERR_QUIC_PROTOCOL_ERROR (QuicAllowed + PPPoE MTU)")
 	fmt.Fprintln(os.Stderr, "  diag [-out file]                Export sanitized zero-PII diagnostic JSON")
 	fmt.Fprintln(os.Stderr, "  selftest [-rate-mbps 5]         Run deterministic token-bucket shaping check")
 	fmt.Fprintln(os.Stderr, "  update check -url <latest.json> Check static GitHub release manifest")

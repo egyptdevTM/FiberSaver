@@ -22,6 +22,12 @@ func TestValidateValueRejectsDeprecatedDODownloadMode(t *testing.T) {
 	if err := ValidateValue("nonexistent", 1); err == nil {
 		t.Fatal("unknown policy ID must be rejected")
 	}
+	if err := ValidateValue("chrome_quic_allowed", 0); err != nil {
+		t.Fatalf("chrome_quic_allowed=0 should be allowed: %v", err)
+	}
+	if err := ValidateValue("edge_quic_allowed", 2); err == nil {
+		t.Fatal("edge_quic_allowed=2 must be rejected")
+	}
 }
 
 func TestCatalogContainsCoreDefaults(t *testing.T) {
@@ -34,6 +40,8 @@ func TestCatalogContainsCoreDefaults(t *testing.T) {
 		"windows_telemetry",
 		"do_max_bg_kbps",
 		"do_max_fg_kbps",
+		"chrome_quic_allowed",
+		"edge_quic_allowed",
 	}
 	for _, id := range required {
 		if _, ok := Find(id); !ok {

@@ -108,6 +108,26 @@ func Catalog() []Spec {
 			Optional:  true,
 			Caveat:    "Value is in KB/s (1000 KB/s = 8 Mbps). 0 restores dynamic bandwidth.",
 		},
+		{
+			ID:        "chrome_quic_allowed",
+			Label:     "Chrome QUIC",
+			Hive:      "HKLM",
+			Key:       `SOFTWARE\Policies\Google\Chrome`,
+			ValueName: "QuicAllowed",
+			SaveValue: 0,
+			Optional:  true,
+			Caveat:    "Value 0 disables QUIC/HTTP3 UDP/443 to prevent ERR_QUIC_PROTOCOL_ERROR on PPPoE/CGNAT fiber.",
+		},
+		{
+			ID:        "edge_quic_allowed",
+			Label:     "Edge QUIC",
+			Hive:      "HKLM",
+			Key:       `SOFTWARE\Policies\Microsoft\Edge`,
+			ValueName: "QuicAllowed",
+			SaveValue: 0,
+			Optional:  true,
+			Caveat:    "Value 0 disables QUIC/HTTP3 UDP/443 to prevent ERR_QUIC_PROTOCOL_ERROR on PPPoE/CGNAT fiber.",
+		},
 	}
 }
 
@@ -133,6 +153,11 @@ func ValidateValue(id string, value uint32) error {
 		}
 		if value != DODownloadModeHTTPOnly && value != DODownloadModeLANPeering {
 			return fmt.Errorf("DODownloadMode must be 0 or 1, got %d", value)
+		}
+	}
+	if spec.ID == "chrome_quic_allowed" || spec.ID == "edge_quic_allowed" {
+		if value != 0 && value != 1 {
+			return fmt.Errorf("%s must be 0 or 1, got %d", spec.ID, value)
 		}
 	}
 	return nil

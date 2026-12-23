@@ -1,0 +1,125 @@
+//go:build windows
+
+package winapi
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"strconv"
+	"strings"
+)
+
+// ListSubinterfaceMTUs queries current IPv4 MTU values via netsh.exe.
+func ListSubinterfaceMTUs(ctx context.Context) ([]SubinterfaceMTU, error) {
+	out, err := exec.CommandContext(ctx, "netsh.exe", "interface", "ipv4", "show", "subinterfaces").CombinedOutput()
+	if err != nil {
+		return nil, fmt.Errorf("netsh show subinterfaces: %w (%s)", err, strings.TrimSpace(string(out)))
+	}
+	return ParseNetshSubinterfaces(string(out)), nil
+}
+
+// ProbePathMTU detects the largest non-fragmenting IPv4 path MTU to host using
+// ping.exe -n 1 -f -l <payload>. Returns an error if ICMP is completely blocked
+// so callers never confuse filtered ICMP with a low MTU.
+func ProbePathMTU(ctx context.Context, host string) (int, error) {
+	target, err := ValidateProbeHost(host)
+	if err != nil {
+		return 0, err
+	}
+	// Confirm ICMP replies work before stepping large DF payloads.
+	checkOut, _ := exec.CommandContext(ctx, "ping.exe", "-n", "1", "-f", "-l", "64", "-w", "1200", target).CombinedOutput()
+	if !IsPingReplyOK(string(checkOut)) {
+		return 0, fmt.Errorf("ICMP echo blocked or unreachable to %s (common PPPoE fiber MTU default: 1492)", target)
+	}
+	for _, mtu := range CandidateMTUs {
+		payload := mtu - ICMPHeaderBytes
+		out, _ := exec.CommandContext(ctx, "ping.exe", "-n", "1", "-f", "-l", strconv.Itoa(payload), "-w", "1200", target).CombinedOutput()
+		if IsPingReplyOK(string(out)) {
+			return mtu, nil
+		}
+	}
+	return 0, fmt.Errorf("no DF-bit ICMP payload passed down to %d bytes", MinSafeMTU)
+}
+
+// SetInterfaceMTU sets a persistent IPv4 MTU for the named interface alias via netsh.exe.
+func SetInterfaceMTU(ctx context.Context, alias string, mtu int) error {
+	if err := ValidateMTU(mtu); err != nil {
+		return err
+	}
+	name := strings.TrimSpace(alias)
+	if name == "" {
+		return fmt.Errorf("interface alias must not be empty")
+	}
+	out, err := exec.CommandContext(ctx, "netsh.exe", "interface", "ipv4", "set", "subinterface", name, "mtu="+strconv.Itoa(mtu), "store=persistent").CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("netsh set mtu %s=%d: %w (%s)", name, mtu, err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+// BackupAndApplyMTU preserves the original MTU for alias (without overwriting an
+// earlier backup entry for the same adapter) and applies newMTU persistently.
+func BackupAndApplyMTU(ctx context.Context, alias string, newMTU int, backupPath string) (int, error) {
+	if err := ValidateMTU(newMTU); err != nil {
+		return 0, err
+	}
+	subs, err := ListSubinterfaceMTUs(ctx)
+	if err != nil {
+		return 0, err
+	}
+	curMTU := 0
+	for _, s := range subs {
+		if strings.EqualFold(s.Name, alias) {
+			curMTU = s.MTU
+			break
+		}
+	}
+	if curMTU == 0 {
+		return 0, fmt.Errorf("interface %q not found in netsh subinterfaces", alias)
+	}
+	if curMTU == newMTU {
+		return curMTU, nil
+	}
+
+	b, err := LoadMTUBackup(backupPath)
+	if errors.Is(err, os.ErrNotExist) {
+		b = MTUBackup{Version: 1}
+	} else if err != nil {
+		return 0, err
+	}
+	alreadySaved := false
+	for _, e := range b.Entries {
+		if strings.EqualFold(e.Alias, alias) {
+			alreadySaved = true
+			break
+		}
+	}
+	if !alreadySaved {
+		b.Entries = append(b.Entries, MTUBackupEntry{Alias: alias, PreviousMTU: curMTU})
+		if err := SaveMTUBackup(backupPath, b); err != nil {
+			return 0, err
+		}
+	}
+	if err := SetInterfaceMTU(ctx, alias, newMTU); err != nil {
+		return 0, err
+	}
+	return curMTU, nil
+}
+
+// RevertSavedMTU restores every backed-up adapter MTU and removes backupPath.
+func RevertSavedMTU(ctx context.Context, backupPath string) (int, error) {
+	b, err := LoadMTUBackup(backupPath)
+	if err != nil {
+		return 0, err
+	}
+	for _, e := range b.Entries {
+		if err := SetInterfaceMTU(ctx, e.Alias, e.PreviousMTU); err != nil {
+			return 0, err
+		}
+	}
+	_ = os.Remove(backupPath)
+	return len(b.Entries), nil
+}
