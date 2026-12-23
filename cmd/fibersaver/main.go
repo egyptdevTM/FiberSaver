@@ -1332,7 +1332,7 @@ func runPAC(args []string) int {
 	}
 	fs := flag.NewFlagSet("pac serve", flag.ContinueOnError)
 	listen := fs.String("listen", pacproxy.DefaultListenAddr, "loopback HTTP/1.1 listen address")
-	capMbps := fs.Float64("cap-mbps", pacproxy.DefaultCapMbps, "video CDN pacing cap in Mbps (2.0=480p, 3.5=720p, 5.5=1080p)")
+	capMbps := fs.Float64("cap-mbps", pacproxy.DefaultCapMbps, "video CDN pacing cap in Mbps (1.0=360p, 2.0=480p, 3.5=720p, 5.5=1080p)")
 	if err := fs.Parse(args[1:]); err != nil {
 		return 2
 	}

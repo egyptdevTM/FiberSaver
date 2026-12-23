@@ -148,6 +148,7 @@ const (
 	idMenuRenew15   = 1021
 	idMenuRenew25   = 1022
 	idMenuQUIC      = 1023
+	idMenuPAC360    = 1024
 
 	idBtnRefresh = 2001
 	idBtnPause   = 2002
@@ -155,6 +156,7 @@ const (
 	idBtnDash    = 2004
 	idBtnDNS     = 2005
 	idBtnPAC     = 2006
+	idBtn360     = 2013
 	idBtn480     = 2007
 	idBtn720     = 2008
 	idBtn1080    = 2009
@@ -1298,7 +1300,7 @@ func (a *trayApp) render(cw, ch int) {
 
 	// Video quality segmented selector
 	a.drawText(a.scale(34), a.scale(391), a.scale(84), a.scale(26), "Video quality", a.fonts.small, p.textMuted, dtLeft|dtVCenter|dtSingleLine)
-	b.drawRoundRect(a.scale(124), a.scale(391), a.scale(210), a.scale(26), a.scale(7), p.segBg, p.segBg, p.cardBorder, 1.0)
+	b.drawRoundRect(a.scale(124), a.scale(391), a.scale(244), a.scale(26), a.scale(7), p.segBg, p.segBg, p.cardBorder, 1.0)
 	curCapMbps := 0.0
 	if st != nil && st.Savings != nil {
 		curCapMbps = st.Savings.VideoCapMbps
@@ -1308,12 +1310,13 @@ func (a *trayApp) render(cw, ch int) {
 		label string
 		sel   bool
 	}{
-		{idBtn480, "480p", pacOn && curCapMbps > 0 && curCapMbps <= 2.1},
+		{idBtn360, "360p", pacOn && curCapMbps > 0 && curCapMbps <= 1.2},
+		{idBtn480, "480p", pacOn && curCapMbps > 1.2 && curCapMbps <= 2.1},
 		{idBtn720, "720p", pacOn && curCapMbps > 2.1 && curCapMbps <= 3.6},
 		{idBtn1080, "1080p", pacOn && curCapMbps > 3.6},
 	}
 	for i, sg := range segs {
-		sx, sy, sw, sh := a.regBtn(sg.id, 127+i*69, 394, 67, 20)
+		sx, sy, sw, sh := a.regBtn(sg.id, 127+i*60, 394, 58, 20)
 		fg := p.textMuted
 		if sg.sel {
 			b.drawRoundRect(sx, sy, sw, sh, a.scale(5), p.accent, p.accent, rgba{}, 0)
@@ -1336,7 +1339,7 @@ func (a *trayApp) render(cw, ch int) {
 			rateCol = p.textMuted
 		}
 	}
-	a.drawText(a.scale(342), a.scale(391), a.scale(164), a.scale(26), rateNote, a.fonts.small, rateCol, dtRight|dtVCenter|dtSingleLine|dtEndEllipsis)
+	a.drawText(a.scale(376), a.scale(391), a.scale(130), a.scale(26), rateNote, a.fonts.small, rateCol, dtRight|dtVCenter|dtSingleLine|dtEndEllipsis)
 
 	// 5. Top Apps Card
 	a.drawCard(18, 436, 504, 96, false)
@@ -1542,10 +1545,12 @@ func (a *trayApp) showContextMenu() {
 	_, _, _ = procAppendMenuW.Call(menu, pacFlags, idMenuPAC, uintptr(unsafe.Pointer(utf16Ptr("Video Pacer"))))
 	_, _, _ = procAppendMenuW.Call(menu, quicFlags, idMenuQUIC, uintptr(unsafe.Pointer(utf16Ptr("QUIC Guard"))))
 	if a.lastStatus != nil && a.lastStatus.PACActive {
-		var f480, f720, f1080 uintptr = mfString, mfString, mfString
+		var f360, f480, f720, f1080 uintptr = mfString, mfString, mfString, mfString
 		if a.lastStatus.Savings != nil {
 			c := a.lastStatus.Savings.VideoCapMbps
 			switch {
+			case c > 0 && c <= 1.2:
+				f360 |= mfChecked
 			case c <= 2.1:
 				f480 |= mfChecked
 			case c <= 3.6:
@@ -1554,6 +1559,7 @@ func (a *trayApp) showContextMenu() {
 				f1080 |= mfChecked
 			}
 		}
+		_, _, _ = procAppendMenuW.Call(menu, f360, idMenuPAC360, uintptr(unsafe.Pointer(utf16Ptr("  Video: 360p (1.0 Mbps)"))))
 		_, _, _ = procAppendMenuW.Call(menu, f480, idMenuPAC480, uintptr(unsafe.Pointer(utf16Ptr("  Video: 480p (2.0 Mbps)"))))
 		_, _, _ = procAppendMenuW.Call(menu, f720, idMenuPAC720, uintptr(unsafe.Pointer(utf16Ptr("  Video: 720p (3.5 Mbps)"))))
 		_, _, _ = procAppendMenuW.Call(menu, f1080, idMenuPAC1080, uintptr(unsafe.Pointer(utf16Ptr("  Video: 1080p (5.5 Mbps)"))))
@@ -1673,6 +1679,11 @@ func (a *trayApp) handleCommand(id int) {
 			a.toastDone = "QUIC guard OFF"
 		}
 		a.dispatchIPC(ipc.Request{Cmd: "set_quic_guard", Value: &next}, false)
+		a.invalidate()
+	case idMenuPAC360, idBtn360:
+		a.setToast("Updating video cap...", false, 0)
+		a.toastDone = "Video cap: 360p"
+		a.dispatchIPC(ipc.Request{Cmd: "set_pac_cap", Mbps: 1.0}, false)
 		a.invalidate()
 	case idMenuPAC480, idBtn480:
 		a.setToast("Updating video cap...", false, 0)

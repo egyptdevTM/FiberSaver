@@ -5,6 +5,7 @@ dist/
 *.dll
 *.sys
 *.zip
+*.apk
 *.log
 
 # Local runtime state

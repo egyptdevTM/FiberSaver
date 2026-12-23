@@ -3,7 +3,7 @@
 Single-binary, driverless, HVCI-safe Tier 1 + Tier 1.5 Windows bandwidth saver built with Go 1.27 (`CGO_ENABLED=0`, zero WebView2/Electron/GPU overhead, `requireAdministrator` manifest with Common Controls v6 and Per-Monitor v2 DPI).
 
 One executable (`FiberSaver.exe`) provides every mode:
-- **Double-click (no args):** Native Win32 system tray icon (`x64` + `arm64`, `RT_ICON` 16..256 px) and double-buffered antialiased status UI (`CreateDIBSection` + ClearType Segoe UI, live light/dark + `WM_SETTINGCHANGE` + `WM_DPICHANGED`) with hero savings card, quota progress bar, inline custom Cap GB and Renewal Day editors, DNS/PAC/Pause toggle pills, `480p`/`720p`/`1080p` segmented selector, live `QUIC` / `MTU` chip, live Top Apps with category pills and bars, `Open Dashboard`, `Restart`, `Hide` (frees DIB buffer), plus full tray context menu (`QUIC Guard`, `Revert Policies`, `Uninstall Service`).
+- **Double-click (no args):** Native Win32 system tray icon (`x64` + `arm64`, `RT_ICON` 16..256 px) and double-buffered antialiased status UI (`CreateDIBSection` + ClearType Segoe UI, live light/dark + `WM_SETTINGCHANGE` + `WM_DPICHANGED`) with hero savings card, quota progress bar, inline custom Cap GB and Renewal Day editors, DNS/PAC/Pause toggle pills, `360p`/`480p`/`720p`/`1080p` segmented selector, live `QUIC` / `MTU` chip, live Top Apps with category pills and bars, `Open Dashboard`, `Restart`, `Hide` (frees DIB buffer), plus full tray context menu (`QUIC Guard`, `Revert Policies`, `Uninstall Service`).
 - **`-show`:** Launch tray and open the status window immediately.
 - **Windows SCM launch / `-service`:** Elevated background service (`GOMEMLIMIT=20MiB`, `GOGC=25`) running live `Microsoft-Windows-Kernel-Network` ETW per-PID accounting (8 MB ring, `recMu` isolated), `GetIfTable2` reconciliation clamped to physical NIC deltas, LAN exclusion, SQLite WAL rollups (90-day auto-prune + 7-day diagnostic prune), graceful shutdown flush, adaptive Tier 1.5 video pacing, optional Ethernet auto-metering, dynamic WFP session (`FWPM_SESSION_FLAG_DYNAMIC`), Defender RTP health monitoring, and SDDL-locked Named Pipe IPC (`\\.\pipe\FiberSaverService` with `FILE_FLAG_FIRST_PIPE_INSTANCE`, `PIPE_REJECT_REMOTE_CLIENTS`, and `ImpersonateNamedPipeClient`).
 - **`-console`:** Run the same service loop interactively in the foreground.
@@ -46,6 +46,9 @@ go build -trimpath -ldflags="-H=windowsgui -s -w" -o bin/FiberSaver.exe ./cmd/fi
 # Undo all policy, browser proxy, and NRPT changes anytime
 .\bin\FiberSaver.exe -recover -revert-policies
 ```
+
+## Android Build (Kotlin, Native APIs)
+Build the zero-root, zero-MITM native Kotlin Android APK (`dev.egyptdev.fibersaver`, local `VpnService` DNS + `8.8.8.8` DoH, `NetworkStatsManager` quota tracking, `360p`/`480p`/`720p`/`1080p` loopback video pacer, Quick Settings tile, English/Arabic RTL) on Google Colab using [FiberSaver_Android_Build.ipynb](FiberSaver_Android_Build.ipynb), or download the built APK from [GitHub Releases](https://github.com/egyptdevTM/FiberSaver/releases).
 
 ## Security & Scope Note
 FiberSaver complements (does not replace) Microsoft Defender antivirus. It uses zero third-party kernel drivers in Tier 1/1.5, zero TLS MITM decryption, zero custom root certificates, and zero telemetry.

@@ -20,6 +20,10 @@ import (
 const (
 	DefaultListenAddr = "127.0.0.1:18881"
 	DefaultCapMbps    = 3.5 // 720p ABR preset
+	CapMbps360p       = 1.0
+	CapMbps480p       = 2.0
+	CapMbps720p       = 3.5
+	CapMbps1080p      = 5.5
 	chunkBytes        = 8 * 1024
 	maxConcurrentConn = 64
 )
