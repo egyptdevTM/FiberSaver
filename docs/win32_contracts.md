@@ -112,6 +112,8 @@ Fields consumed in `internal/winapi/counters_windows.go`:
 | Chrome Preload | `HKLM\SOFTWARE\Policies\Google\Chrome\NetworkPredictionOptions` | `REG_DWORD = 2` | Delete or restore backup | `0` forces preloading on. |
 | Edge Preload | `HKLM\SOFTWARE\Policies\Microsoft\Edge\NetworkPredictionOptions` | `REG_DWORD = 2` | Delete or restore backup | `0` forces preloading on. |
 | Windows Telemetry (opt-in) | `HKLM\SOFTWARE\Policies\Microsoft\Windows\DataCollection\AllowTelemetry` | `REG_DWORD = 1` (Home/Pro) or `0` (Ent/Edu) | Delete or restore backup | Optional; note Home/Pro behavior. |
+| Search Highlights | `HKLM\SOFTWARE\Policies\Microsoft\Windows\Windows Search\EnableDynamicContentInWSB` | `REG_DWORD = 0` | Delete or restore backup | Applied in `max-saver`/`strict`. |
+| Widgets (`Microsoft\Dsh`) | `HKLM\SOFTWARE\Policies\Microsoft\Dsh\AllowNewsAndInterests` | `REG_DWORD = 0` | Delete or restore backup | Windows protects this key on Win 11 builds (`Access is denied`); excluded from auto-setup. |
 
 ## Verified WFP Session Structures (`fwpmtypes.h`, `fwpmu.h`)
 
@@ -192,6 +194,7 @@ typedef struct {
 ### Runtime Verification Constants
 - Verified with compile-time `unsafe.Sizeof` and `unsafe.Offsetof` assertions in `internal/winapi/windivert_windows.go`.
 - `Outbound` direction bit in `WINDIVERT_ADDRESS.Flags`: `1 << 17` (`Layer:8`, `Event:8`, `Sniffed:1`, `Outbound:1`) used for bidirectional `UploadBytes` / `DownloadBytes` tracking.
-- `WinDivertDefaultWANFilter` covers both IPv4 and IPv6 while excluding loopback (`127.0.0.0/8`, `::1`), impostor, RFC 1918 LAN, IPv6 ULA (`fc00::/7`), and IPv6 link-local (`fe80::/10`).
+- `WinDivertDefaultWANFilter` covers both IPv4 and IPv6 while excluding loopback (`127.0.0.0/8`, `::1`), impostor, RFC 1918 LAN, link-local (`169.254.0.0/16`, `fe80::/10`), multicast (`224.0.0.0/4`, `ff00::/8`), broadcast (`255.255.255.255`), and IPv6 ULA (`fc00::/7`).
+- Nested Go pointers passed to ETW (`etw_windows.go`) and WFP (`wfp_windows.go`, `wfp_sublayer_windows.go`) syscalls are pinned with `runtime.KeepAlive`.
 - `WinDivertHelperCalcChecksums` is called before reinjection via `WinDivertSendEx`.
 - Overflow queue uses the dynamic 60 ms sojourn formula `Q_bytes = max(4 * MTU, (R_bps / 8) * 0.060)` (never a fixed 256-packet or 1 MiB queue).

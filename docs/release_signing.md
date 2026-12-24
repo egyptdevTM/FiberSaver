@@ -3,7 +3,7 @@
 ## 1. Windows Code Signing (SignPath Foundation)
 - Sign every inner EXE (`FiberSaver.exe`, recovery helpers) **before** packaging inside Inno Setup 7.
 - Apply an RFC 3161 SHA-256 timestamp and run `signtool verify /pa /all` as a hard CI gate.
-- Build with `CGO_ENABLED=0 -trimpath` and zero UPX/packers; publish Sigstore SLSA Level 3 provenance alongside `SHA256SUMS.txt` and static `latest.json` (never poll `api.github.com` from the updater).
+- Build release artifacts with `CGO_ENABLED=0 -trimpath` and zero UPX/packers (dev-only `scripts/build-dev.ps1` with `-tags dev` is never shipped; `CGO_ENABLED=1` is used only for `go test -race`). Publish Sigstore SLSA Level 3 provenance alongside `SHA256SUMS.txt` and static `latest.json` (never poll `api.github.com` from the updater).
 
 ## 2. Package Managers
 - **Winget:** Submit via Komac v2.17.2 pointing at the immutable GitHub Release URL and SHA-256.
