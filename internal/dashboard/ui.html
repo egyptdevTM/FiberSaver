@@ -639,8 +639,8 @@ async function poll() {
     const rawRows = data.top_processes || [];
     const merged = new Map();
     for (const r of rawRows) {
-      const label = r.name || ("pid " + r.pid);
-      const key = r.name ? r.name.toLowerCase() : label;
+      const label = r.name || (r.pid === 0 ? "unattributed" : "Older closed apps");
+      const key = label.toLowerCase();
       const prev = merged.get(key);
       if (prev) {
         prev.rx_bytes += r.rx_bytes;
@@ -663,7 +663,13 @@ async function poll() {
       for (const r of rows) {
         const tr = document.createElement("tr");
         const name = document.createElement("td");
-        name.textContent = r.name;
+        if (lang === "ar" && r.name === "Older closed apps") {
+          name.textContent = "تطبيقات قديمة اتقفلت";
+        } else if (lang === "ar" && r.name === "unattributed") {
+          name.textContent = "استهلاك تاني";
+        } else {
+          name.textContent = r.name;
+        }
         const rx = document.createElement("td");
         rx.className = "num"; rx.textContent = fmtMB(r.rx_bytes);
         const tx = document.createElement("td");

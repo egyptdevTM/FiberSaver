@@ -35,7 +35,7 @@ import (
 )
 
 const (
-	Version             = "0.15.1"
+	Version             = "0.15.2"
 	metaLastNICCounters = "last_nic_counters"
 	metaSavingsCycle    = "savings_cycle_v1"
 
@@ -1167,26 +1167,50 @@ func (e *Engine) HandleIPCWithAuth(req ipc.Request, callerAdmin bool) ipc.Respon
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		rows, err := e.store.TopProcesses(ctx, win.Start, win.End, 10)
+		rows, err := e.store.TopProcesses(ctx, win.Start, win.End, 60)
 		if err != nil {
 			return ipc.Response{OK: false, Error: err.Error()}
 		}
 		svcOwners := winapi.ServiceOwnersByPID()
-		out := make([]ipc.TopProcessEntry, 0, len(rows))
+		merged := make(map[string]*ipc.TopProcessEntry, len(rows))
 		for _, r := range rows {
 			name := resolveProcessName(r.PID, svcOwners)
 			if name == "" {
 				name = r.Name
 			}
+			// Collapse unresolvable pre-0.15.1 exited PIDs into one honest label instead of spamming "pid XXXX".
 			if name == "" {
-				name = fmt.Sprintf("pid %d", r.PID)
+				name = "Older closed apps"
 			}
-			out = append(out, ipc.TopProcessEntry{
-				PID:     r.PID,
-				Name:    name,
-				RxBytes: r.RxBytes,
-				TxBytes: r.TxBytes,
-			})
+			key := strings.ToLower(name)
+			if existing, ok := merged[key]; ok {
+				existing.RxBytes += r.RxBytes
+				existing.TxBytes += r.TxBytes
+				if key == "older closed apps" {
+					existing.PID = 0
+				}
+			} else {
+				pid := r.PID
+				if key == "older closed apps" {
+					pid = 0
+				}
+				merged[key] = &ipc.TopProcessEntry{
+					PID:     pid,
+					Name:    name,
+					RxBytes: r.RxBytes,
+					TxBytes: r.TxBytes,
+				}
+			}
+		}
+		out := make([]ipc.TopProcessEntry, 0, len(merged))
+		for _, entry := range merged {
+			out = append(out, *entry)
+		}
+		sort.Slice(out, func(i, j int) bool {
+			return (out[i].RxBytes + out[i].TxBytes) > (out[j].RxBytes + out[j].TxBytes)
+		})
+		if len(out) > 10 {
+			out = out[:10]
 		}
 		return ipc.Response{OK: true, TopProcesses: out}
 
