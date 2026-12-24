@@ -171,6 +171,32 @@ func TestReconcilerClampsETWOvercountToNICDelta(t *testing.T) {
 	}
 }
 
+func TestIsPublicSSRFTarget(t *testing.T) {
+	tests := []struct {
+		addr string
+		want bool
+	}{
+		{"1.1.1.1", true},
+		{"8.8.8.8", true},
+		{"2606:4700:4700::1111", true},
+		{"100.64.0.1", false},
+		{"100.127.255.254", false},
+		{"0.1.2.3", false},
+		{"240.0.0.1", false},
+		{"255.255.255.255", false},
+		{"127.0.0.1", false},
+		{"192.168.1.1", false},
+		{"10.0.0.1", false},
+		{"::1", false},
+	}
+	for _, tc := range tests {
+		ip := netip.MustParseAddr(tc.addr)
+		if got := IsPublicSSRFTarget(ip); got != tc.want {
+			t.Fatalf("IsPublicSSRFTarget(%q) = %v, want %v", tc.addr, got, tc.want)
+		}
+	}
+}
+
 func TestReconcilerRejectsZeroTime(t *testing.T) {
 	r := NewReconciler()
 	if _, err := r.Flush(time.Time{}, nil); err == nil {

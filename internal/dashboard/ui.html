@@ -101,7 +101,13 @@
     padding: 12px 14px; border-radius: 10px; margin-bottom: 14px;
     background: var(--bad-soft); color: var(--bad); border: 1px solid transparent; display: none;
   }
+  .banner.warn { background: var(--warn-soft); color: var(--warn); }
   .banner.show { display: block; }
+  .ratio-wrap { margin-top: 10px; padding: 10px 12px; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; }
+  .ratio-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12px; }
+  .boost-btn { background: var(--accent); color: #fff; border-color: transparent; font-weight: 600; padding: 5px 10px; font-size: 12px; }
+  @media (prefers-color-scheme: dark) { .boost-btn { color: #05201e; } }
+  .suggest-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 8px; }
   .split { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin-top: 10px; }
   .mini { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; }
   .mini-label { font-size: 11px; color: var(--muted); }
@@ -136,6 +142,7 @@
     </div>
   </header>
 
+  <div class="banner warn" id="warnBanner" role="status"></div>
   <div class="banner" id="errorBanner" role="alert"></div>
 
   <div class="grid">
@@ -160,6 +167,22 @@
           <div class="mini-label"><span data-i18n="videoRate">Live Video</span> · <span class="tag-est" data-i18n="live">LIVE</span></div>
           <div class="mini-val" id="videoRate">idle</div>
         </div>
+        <div class="mini">
+          <div class="mini-label"><span data-i18n="bulkPaced">Updates Slowed</span> · <span class="tag-exact" data-i18n="exact">EXACT</span></div>
+          <div class="mini-val" id="bulkPaced">0.0 MB</div>
+        </div>
+      </div>
+      <div class="ratio-wrap" id="ratioWrap">
+        <div class="ratio-head">
+          <span id="ratioLabel">-</span>
+          <button type="button" class="boost-btn" id="boostBtn" style="display:none" data-i18n="boostSavings">Boost Savings</button>
+        </div>
+        <div class="bar-bg" style="height:8px;margin:6px 0 4px">
+          <div class="bar-fill" id="ratioBar" style="width:0%"></div>
+        </div>
+        <div class="pills" id="shieldPills" style="margin-top:6px"></div>
+        <div class="note" id="topAppNote" style="margin-top:4px"></div>
+        <div class="suggest-row" id="suggestRow" style="display:none"></div>
       </div>
     </section>
 
@@ -192,6 +215,7 @@
       <div class="kicker" data-i18n="healthTitle">Status</div>
       <div class="pills" id="statusPills"></div>
       <div class="pills" style="margin-top:10px">
+        <button type="button" data-profile="max-saver" data-i18n="profMax">Max Saver</button>
         <button type="button" data-profile="we-home" data-i18n="profWE">WE Home</button>
         <button type="button" data-profile="vodafone-hotspot" data-i18n="profVoda">Hotspot</button>
         <button type="button" data-profile="study" data-i18n="profStudy">Study</button>
@@ -243,6 +267,7 @@ const I18N = {
     lanExcluded: "Local Network",
     dnsBlocked: "Ads Blocked",
     videoPaced: "Video Slowed",
+    bulkPaced: "Updates Slowed",
     videoRate: "Video Speed",
     exact: "EXACT",
     live: "LIVE",
@@ -258,10 +283,34 @@ const I18N = {
     saveCap: "Save Cap",
     saveRenewal: "Save Day",
     syncIsp: "Sync ISP",
+    profMax: "Max Saver",
     profWE: "WE Home",
     profVoda: "Hotspot",
     profStudy: "Study",
     profBalanced: "Balanced",
+    boostSavings: "Boost Savings",
+    savedVsUsed: "Saved vs Used",
+    ofCap: "of cap",
+    bonusShields: "Extra shields (unmeasured)",
+    topBurner: "Top app",
+    suggestVideo: "Approve video host",
+    approve: "Approve",
+    offWord: "off",
+    idleWord: "idle",
+    activeWord: "active",
+    meteredWord: "metered",
+    syncedWord: "synced",
+    runsOutPrefix: "runs out",
+    earlySuffix: "d early",
+    schedNote: "saver schedule",
+    hotspotNote: "hotspot auto-save",
+    sessionExpired: "Session expired. Reopen Dashboard from FiberSaver tray.",
+    capPlaceholder: "Custom GB",
+    capAria: "Custom quota cap in GB",
+    renewPlaceholder: "Renewal day",
+    renewAria: "Monthly renewal day 1 to 31",
+    ispPlaceholder: "WE/Voda GB",
+    ispAria: "Used GB from My WE or Ana Vodafone",
     autoQ: "Auto Quality",
     socialVid: "Social Video",
     studyToggle: "Study Block",
@@ -297,6 +346,7 @@ const I18N = {
     lanExcluded: "الشبكة البيتية",
     dnsBlocked: "إعلانات اتمنعت",
     videoPaced: "فيديو متنظّم",
+    bulkPaced: "تحديثات متنظّمة",
     videoRate: "سرعة الفيديو",
     exact: "بالظبط",
     live: "دلوقتي",
@@ -312,10 +362,34 @@ const I18N = {
     saveCap: "حفظ الباقة",
     saveRenewal: "حفظ اليوم",
     syncIsp: "زامن مع الشركة",
+    profMax: "أقصى توفير",
     profWE: "WE بيت",
     profVoda: "هوت سبوت",
     profStudy: "مذاكرة",
     profBalanced: "متوازن",
+    boostSavings: "زوّد التوفير",
+    savedVsUsed: "التوفير قصاد السحب",
+    ofCap: "من الباقة",
+    bonusShields: "حماية إضافية (مش محسوبة)",
+    topBurner: "أكتر تطبيق بيسحب",
+    suggestVideo: "وافق على موقع فيديو",
+    approve: "موافق",
+    offWord: "مقفول",
+    idleWord: "واقف",
+    activeWord: "شغال",
+    meteredWord: "محدود",
+    syncedWord: "متزامن",
+    runsOutPrefix: "هتخلص بدري",
+    earlySuffix: " يوم",
+    schedNote: "ميعاد التوفير",
+    hotspotNote: "توفير الهوت سبوت",
+    sessionExpired: "الجلسة خلصت. افتح الداشبورد تاني من أيقونة FiberSaver.",
+    capPlaceholder: "جيجا الباقة",
+    capAria: "حجم الباقة الشهري بالجيجا",
+    renewPlaceholder: "يوم التجديد",
+    renewAria: "يوم تجديد الباقة من 1 لـ 31",
+    ispPlaceholder: "سحب WE/فودافون",
+    ispAria: "المستهلك من تطبيق My WE أو Ana Vodafone",
     autoQ: "جودة أوتوماتيك",
     socialVid: "فيديو السوشيال",
     studyToggle: "قفل التشتيت",
@@ -354,6 +428,12 @@ function applyLang() {
     if (dict[k]) el.textContent = dict[k];
   });
   document.getElementById("langBtn").textContent = dict.toggleLabel;
+  const capEl = document.getElementById("capInput");
+  if (capEl) { capEl.placeholder = dict.capPlaceholder; capEl.setAttribute("aria-label", dict.capAria); }
+  const renEl = document.getElementById("renewalInput");
+  if (renEl) { renEl.placeholder = dict.renewPlaceholder; renEl.setAttribute("aria-label", dict.renewAria); }
+  const ispEl = document.getElementById("ispInput");
+  if (ispEl) { ispEl.placeholder = dict.ispPlaceholder; ispEl.setAttribute("aria-label", dict.ispAria); }
 }
 document.getElementById("langBtn").addEventListener("click", () => {
   lang = lang === "en" ? "ar" : "en";
@@ -382,10 +462,31 @@ function pill(label, cls) {
   return el;
 }
 
+async function readErrorJSON(res) {
+  if (res.status === 401 || res.status === 403) {
+    return { ok: false, error: I18N[lang].sessionExpired };
+  }
+  const text = await res.text().catch(() => "");
+  if (text) {
+    try {
+      return JSON.parse(text);
+    } catch (_) {
+      return { ok: false, error: text.trim() || ("HTTP " + res.status) };
+    }
+  }
+  return { ok: false, error: "HTTP " + res.status };
+}
+
 async function poll() {
   const banner = document.getElementById("errorBanner");
+  const warnBanner = document.getElementById("warnBanner");
   try {
     const res = await fetch("/api/status", { cache: "no-store" });
+    if (res.status === 401 || res.status === 403) {
+      banner.textContent = I18N[lang].sessionExpired;
+      banner.classList.add("show");
+      return;
+    }
     if (!res.ok) throw new Error("HTTP " + res.status);
     const data = await res.json();
     if (!data.service_ok || !data.status) {
@@ -407,14 +508,54 @@ async function poll() {
       const qPct = (sav.quota_saved_pct || 0).toFixed(2);
       const ePct = (sav.effective_avoided_pct || 0).toFixed(1);
       document.getElementById("savedPct").textContent =
-        "~" + ePct + "% (" + qPct + "% of cap)";
+        "~" + ePct + "% (" + qPct + "% " + d.ofCap + ")";
       document.getElementById("lanExcluded").textContent = fmtMB(sav.lan_excluded_bytes);
       document.getElementById("dnsBlocked").textContent = String(sav.dns_blocked_count);
       document.getElementById("videoPaced").textContent = fmtMB(sav.video_paced_bytes);
+      const bulkEl = document.getElementById("bulkPaced");
+      if (bulkEl) bulkEl.textContent = fmtMB(sav.bulk_paced_bytes || 0);
       document.getElementById("videoRate").textContent =
         sav.active_video_tunnels > 0
           ? sav.video_live_mbps.toFixed(1) + " / " + sav.video_cap_mbps.toFixed(1) + " Mbps"
-          : (s.pac_active ? "0.0 / " + sav.video_cap_mbps.toFixed(1) + " Mbps" : "off");
+          : (s.pac_active ? "0.0 / " + sav.video_cap_mbps.toFixed(1) + " Mbps" : d.offWord);
+
+      const savedB = Number(sav.total_saved_est_bytes) || 0;
+      const usedB = Number(s.used_bytes) || 0;
+      const avoidedPct = Math.min(100, Math.max(0, Number(sav.effective_avoided_pct) || 0));
+      document.getElementById("ratioLabel").textContent =
+        d.savedVsUsed + ": ~" + fmtMB(savedB) + " / " + fmtMB(usedB) + " (" + avoidedPct.toFixed(1) + "%)";
+      const rBar = document.getElementById("ratioBar");
+      rBar.style.width = avoidedPct + "%";
+      rBar.className = "bar-fill" + (avoidedPct >= 50 ? "" : avoidedPct >= 30 ? " warn" : " bad");
+      const boostBtn = document.getElementById("boostBtn");
+      boostBtn.style.display = (savedB < usedB && s.active_profile !== "max-saver") ? "inline-block" : "none";
+    }
+    const spShields = document.getElementById("shieldPills");
+    spShields.textContent = "";
+    if (s.active_policy_shields && s.active_policy_shields.length) {
+      spShields.appendChild(pill(d.bonusShields + ": " + s.active_policy_shields.join(", "), "on"));
+    }
+    const topNote = document.getElementById("topAppNote");
+    topNote.textContent = s.top_app_name
+      ? (d.topBurner + ": " + s.top_app_name + " (" + fmtMB(s.top_app_bytes) + ")")
+      : "";
+    const sugRow = document.getElementById("suggestRow");
+    sugRow.textContent = "";
+    if (s.suggested_video_hosts && s.suggested_video_hosts.length) {
+      sugRow.style.display = "flex";
+      const lbl = document.createElement("span");
+      lbl.className = "note";
+      lbl.textContent = d.suggestVideo + ":";
+      sugRow.appendChild(lbl);
+      for (const h of s.suggested_video_hosts) {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.textContent = d.approve + " " + h;
+        b.addEventListener("click", () => approveHost(h));
+        sugRow.appendChild(b);
+      }
+    } else {
+      sugRow.style.display = "none";
     }
 
     const usedGB = (s.used_bytes / 1e9).toFixed(3);
@@ -430,21 +571,23 @@ async function poll() {
     if (s.days_left) {
       const bLbl = s.budget_level === "save_hard" ? d.budgetHard : s.budget_level === "slow_down" ? d.budgetSlow : d.budgetSafe;
       const perDay = (s.daily_allowance_bytes / 1e9).toFixed(2);
-      const offNote = s.household_offset_bytes ? " · synced" : "";
+      const offNote = s.household_offset_bytes ? " · " + d.syncedWord : "";
       const emptyNote = s.runs_out_early_days > 0
-        ? " · ⚠ runs out " + s.runs_out_early_days + "d early"
+        ? " · ⚠ " + d.runsOutPrefix + " " + s.runs_out_early_days + d.earlySuffix
         : "";
-      const schedNote = s.schedule_active ? " · saver schedule" : "";
+      const schedNote = s.schedule_active ? " · " + d.schedNote : "";
       const hrNote = s.hourly_burn_gb >= 0.1 ? " · " + s.hourly_burn_gb.toFixed(1) + " GB/hr" : "";
-      const tierNote = s.network_tier === "mobile_hotspot" ? " · hotspot auto-save" : "";
+      const tierNote = s.network_tier === "mobile_hotspot" ? " · " + d.hotspotNote : "";
       document.getElementById("budgetText").textContent = bLbl + ": " + perDay + " GB/day · " + s.days_left + "d left" + hrNote + tierNote + offNote + emptyNote + schedNote;
     }
     if (s.hourly_brake_active && s.hourly_warning) {
-      banner.textContent = s.hourly_warning;
-      banner.classList.add("show");
+      warnBanner.textContent = s.hourly_warning;
+      warnBanner.classList.add("show");
     } else if (s.burst_alert && s.burst_alert.hint) {
-      banner.textContent = s.burst_alert.hint;
-      banner.classList.add("show");
+      warnBanner.textContent = s.burst_alert.hint;
+      warnBanner.classList.add("show");
+    } else {
+      warnBanner.classList.remove("show");
     }
     document.getElementById("btnAutoQ").textContent = d.autoQ + (s.auto_quality ? " ✓" : "");
     document.getElementById("btnSocial").textContent = d.socialVid + (s.social_video ? " ✓" : "");
@@ -465,7 +608,7 @@ async function poll() {
       sp.appendChild(pill(d.safeGames, "on"));
     }
     document.getElementById("statusHint").textContent =
-      s.adapters_active + " active · " + s.adapters_metered + " metered";
+      s.adapters_active + " " + d.activeWord + " · " + s.adapters_metered + " " + d.meteredWord;
 
     const pills = document.getElementById("enginePills");
     pills.textContent = "";
@@ -475,6 +618,7 @@ async function poll() {
     pills.appendChild(pill("DNS", s.dns_active ? "on" : ""));
     pills.appendChild(pill(s.pac_active ? (s.browser_pac_wired ? "PAC ON" : "PAC (unwired)") : "PAC OFF", s.pac_active ? (s.browser_pac_wired ? "on" : "warn") : ""));
     pills.appendChild(pill("HVCI " + (s.hvci_enabled ? "ON" : "OFF"), s.hvci_enabled ? "warn" : "on"));
+    pills.appendChild(pill(s.tier2_allowed ? "Tier 2 READY" : "Tier 2 OFF", s.tier2_allowed ? "on" : ""));
     pills.appendChild(pill(s.defender_ok ? "Defender ON" : "Defender OFF", s.defender_ok ? "on" : "warn"));
     if (s.anticheat_active && s.anticheat_active.length) {
       pills.appendChild(pill("Anti-Cheat: " + s.anticheat_active.join(", "), "on"));
@@ -550,7 +694,7 @@ document.getElementById("saveCapBtn").addEventListener("click", async () => {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ cap_gb: val })
     });
-    const out = await res.json().catch(() => ({ ok: false, error: "HTTP " + res.status }));
+    const out = await readErrorJSON(res);
     msg.textContent = out.ok ? I18N[lang].saved : (out.error || I18N[lang].failed);
     if (out.ok) poll();
   } catch (e) {
@@ -571,7 +715,7 @@ document.getElementById("saveRenewalBtn").addEventListener("click", async () => 
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ renewal_day: val })
     });
-    const out = await res.json().catch(() => ({ ok: false, error: "HTTP " + res.status }));
+    const out = await readErrorJSON(res);
     msg.textContent = out.ok ? I18N[lang].saved : (out.error || I18N[lang].failed);
     if (out.ok) {
       document.getElementById("renewalInput").value = "";
@@ -594,35 +738,57 @@ document.getElementById("saveIspBtn").addEventListener("click", async () => {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ isp_used_gb: val })
     });
-    const out = await res.json().catch(() => ({ ok: false, error: "HTTP " + res.status }));
+    const out = await readErrorJSON(res);
     msg.textContent = out.ok ? I18N[lang].saved : (out.error || I18N[lang].failed);
     if (out.ok) poll();
   } catch (e) {
     msg.textContent = I18N[lang].failed + ": " + e.message;
   }
 });
-document.querySelectorAll("[data-profile]").forEach(btn => {
-  btn.addEventListener("click", async () => {
-    const banner = document.getElementById("errorBanner");
-    try {
-      const res = await fetch("/api/profile", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ profile: btn.getAttribute("data-profile") })
-      });
-      const out = await res.json().catch(() => ({ ok: false, error: "HTTP " + res.status }));
-      if (!res.ok || !out.ok) {
-        showActionError(out.error || I18N[lang].failed);
-        return;
-      }
-      actionErrUntil = 0;
-      banner.classList.remove("show");
-      poll();
-    } catch (e) {
-      showActionError(I18N[lang].failed + ": " + e.message);
+async function selectProfile(prof) {
+  const banner = document.getElementById("errorBanner");
+  try {
+    const res = await fetch("/api/profile", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ profile: prof })
+    });
+    const out = await readErrorJSON(res);
+    if (!res.ok || !out.ok) {
+      showActionError(out.error || I18N[lang].failed);
+      return;
     }
-  });
+    actionErrUntil = 0;
+    banner.classList.remove("show");
+    poll();
+  } catch (e) {
+    showActionError(I18N[lang].failed + ": " + e.message);
+  }
+}
+document.querySelectorAll("[data-profile]").forEach(btn => {
+  btn.addEventListener("click", () => selectProfile(btn.getAttribute("data-profile")));
 });
+document.getElementById("boostBtn").addEventListener("click", () => selectProfile("max-saver"));
+async function approveHost(host) {
+  const banner = document.getElementById("errorBanner");
+  try {
+    const res = await fetch("/api/approve-host", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ host })
+    });
+    const out = await readErrorJSON(res);
+    if (!res.ok || !out.ok) {
+      showActionError(out.error || I18N[lang].failed);
+      return;
+    }
+    actionErrUntil = 0;
+    banner.classList.remove("show");
+    poll();
+  } catch (e) {
+    showActionError(I18N[lang].failed + ": " + e.message);
+  }
+}
 async function sendToggle(cmd, cur) {
   const banner = document.getElementById("errorBanner");
   try {
@@ -631,7 +797,7 @@ async function sendToggle(cmd, cur) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ cmd, value: !cur })
     });
-    const out = await res.json().catch(() => ({ ok: false, error: "HTTP " + res.status }));
+    const out = await readErrorJSON(res);
     if (!res.ok || !out.ok) {
       showActionError(out.error || I18N[lang].failed);
       return;

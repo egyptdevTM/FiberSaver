@@ -34,9 +34,10 @@ type Server struct {
 	setCap     func(ctx context.Context, capGB float64) (ipc.Response, error)
 	setRenewal func(ctx context.Context, day int) (ipc.Response, error)
 	setISPUsed func(ctx context.Context, gb float64) (ipc.Response, error)
-	setProfile func(ctx context.Context, profile string) (ipc.Response, error)
-	setToggle  func(ctx context.Context, cmd string, on bool) (ipc.Response, error)
-	httpSrv    *http.Server
+	setProfile     func(ctx context.Context, profile string) (ipc.Response, error)
+	setToggle      func(ctx context.Context, cmd string, on bool) (ipc.Response, error)
+	setApproveHost func(ctx context.Context, host string) (ipc.Response, error)
+	httpSrv        *http.Server
 	addr       string
 }
 
@@ -79,6 +80,11 @@ func (s *Server) SetToggleSetter(fn func(ctx context.Context, cmd string, on boo
 	s.setToggle = fn
 }
 
+// SetApproveHostSetter registers an optional callback approving a learned video host.
+func (s *Server) SetApproveHostSetter(fn func(ctx context.Context, host string) (ipc.Response, error)) {
+	s.setApproveHost = fn
+}
+
 // Start binds an ephemeral loopback port and returns the authenticated launch URL.
 func (s *Server) Start(ctx context.Context) (string, error) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -94,6 +100,7 @@ func (s *Server) Start(ctx context.Context) (string, error) {
 	mux.HandleFunc("/api/isp-used", s.handleSetISPUsed)
 	mux.HandleFunc("/api/profile", s.handleSetProfile)
 	mux.HandleFunc("/api/toggle", s.handleToggle)
+	mux.HandleFunc("/api/approve-host", s.handleApproveHost)
 
 	s.httpSrv = &http.Server{
 		Handler:           s.guardHost(mux),
@@ -327,7 +334,7 @@ func (s *Server) handleSetProfile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch body.Profile {
-	case "we-home", "vodafone-hotspot", "study", "balanced":
+	case "max-saver", "we-home", "vodafone-hotspot", "study", "balanced":
 	default:
 		http.Error(w, "invalid profile", http.StatusBadRequest)
 		return
@@ -368,6 +375,37 @@ func (s *Server) handleToggle(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 	defer cancel()
 	resp, err := s.setToggle(ctx, body.Cmd, body.Value)
+	s.writeJSONResp(w, resp, err)
+}
+
+func (s *Server) handleApproveHost(w http.ResponseWriter, r *http.Request) {
+	if !s.authorized(r) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if s.setApproveHost == nil {
+		http.Error(w, "host approval unavailable", http.StatusNotImplemented)
+		return
+	}
+	var body struct {
+		Host string `json:"host"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024)).Decode(&body); err != nil {
+		http.Error(w, "invalid JSON", http.StatusBadRequest)
+		return
+	}
+	host := strings.TrimSpace(body.Host)
+	if len(host) < 6 || len(host) > 253 {
+		http.Error(w, "invalid host", http.StatusBadRequest)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+	defer cancel()
+	resp, err := s.setApproveHost(ctx, host)
 	s.writeJSONResp(w, resp, err)
 }
 

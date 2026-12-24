@@ -21,7 +21,7 @@ import (
 
 func runSetup(args []string) int {
 	fs := flag.NewFlagSet("setup", flag.ContinueOnError)
-	profile := fs.String("profile", "balanced", "setup profile: basic, balanced, strict, we-home, vodafone-hotspot, or study")
+	profile := fs.String("profile", "balanced", "setup profile: basic, balanced, strict, max-saver, we-home, vodafone-hotspot, or study")
 	dataDir := fs.String("data-dir", defaultDataDir(), "FiberSaver data directory")
 	capGB := fs.Float64("cap-gb", 0, "optional monthly quota cap in GB (preserves existing if 0)")
 	renewalDay := fs.Int("renewal-day", 0, "optional billing cycle renewal day 1-31 (preserves existing if 0)")
@@ -33,9 +33,9 @@ func runSetup(args []string) int {
 
 	prof := strings.ToLower(strings.TrimSpace(*profile))
 	switch prof {
-	case "basic", "balanced", "strict", "we-home", "vodafone-hotspot", "study":
+	case "basic", "balanced", "strict", "max-saver", "we-home", "vodafone-hotspot", "study":
 	default:
-		fmt.Fprintf(os.Stderr, "error: invalid -profile %q (use basic, balanced, strict, we-home, vodafone-hotspot, or study)\n", *profile)
+		fmt.Fprintf(os.Stderr, "error: invalid -profile %q (use basic, balanced, strict, max-saver, we-home, vodafone-hotspot, or study)\n", *profile)
 		return 2
 	}
 	if !*dryRun && !winapi.IsElevated() {
@@ -97,9 +97,14 @@ func runSetup(args []string) int {
 			"do_max_fg_kbps",
 		}
 		preset = "hagezi-pro"
+		cfg.Profile = prof
 		cfg.PACEnabled = true
 		cfg.PACListenAddr = pacproxy.DefaultListenAddr
 		cfg.PACCapMbps = 3.5 // 720p ABR preset
+		cfg.HourlyCapGB = 3.0
+		cfg.AutoQuality = false
+		cfg.SocialVideo = false
+		cfg.StudyMode = false
 		cfg.AutoMeterEthernet = true
 		cfg.CutoffEnabled = false
 	case "strict":
@@ -133,6 +138,48 @@ func runSetup(args []string) int {
 		cfg.PACCapMbps = pacproxy.CapMbps480p
 		cfg.HourlyCapGB = 2.0
 		cfg.AutoQuality = true
+		cfg.AutoMeterEthernet = true
+		cfg.CutoffEnabled = false
+	case "max-saver":
+		policyIDs = []string{
+			"do_download_mode",
+			"store_auto_download",
+			"onedrive_metered_pause",
+			"chrome_network_prediction",
+			"edge_network_prediction",
+			"brave_network_prediction",
+			"chrome_background_mode",
+			"edge_background_mode",
+			"brave_background_mode",
+			"edge_startup_boost",
+			"chrome_metrics_off",
+			"edge_metrics_off",
+			"chrome_quic_allowed",
+			"edge_quic_allowed",
+			"brave_quic_allowed",
+			"firefox_doh_disabled",
+			"do_max_bg_kbps",
+			"do_max_fg_kbps",
+			"bits_bandwidth_enable",
+			"bits_max_kbps",
+			"bits_max_off_kbps",
+			"win_search_web_off",
+			"win_consumer_features_off",
+			"edge_sidebar_off",
+			"edge_ntp_content_off",
+			"edge_shopping_off",
+			"win_cloud_content_off",
+			"win_soft_landing_off",
+		}
+		preset = "hagezi-pro-plus"
+		cfg.Profile = prof
+		cfg.PACEnabled = true
+		cfg.PACListenAddr = pacproxy.DefaultListenAddr
+		cfg.PACCapMbps = pacproxy.CapMbps480p // Smooth default; tightens to 360p on hotspot or when budget warns
+		cfg.HourlyCapGB = 3.0
+		cfg.SocialVideo = true
+		cfg.AutoQuality = true
+		cfg.StudyMode = false
 		cfg.AutoMeterEthernet = true
 		cfg.CutoffEnabled = false
 	case "we-home":
@@ -329,6 +376,16 @@ func runSetup(args []string) int {
 				fmt.Printf("browsers: warning disabling DoH override: %v\n", dErr)
 			} else {
 				fmt.Printf("browsers: disabled built-in DoH override (backup: %s)\n", dBackup)
+			}
+			if ffPath := winapi.DefaultFirefoxPoliciesPath(); ffPath != "" {
+				ffBackup := filepath.Join(cfg.DataDir, "backups", "firefox-policies-backup.json")
+				if applied, fErr := winapi.ApplyFirefoxPolicies(ffPath, ffBackup); fErr != nil {
+					fmt.Printf("browsers: warning applying Firefox policies.json: %v\n", fErr)
+				} else if applied {
+					fmt.Printf("browsers: applied reversible Firefox policies.json (backup: %s)\n", ffBackup)
+				} else {
+					fmt.Println("browsers: Firefox policies.json already configured")
+				}
 			}
 		}
 	}

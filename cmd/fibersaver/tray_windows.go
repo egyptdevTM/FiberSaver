@@ -158,6 +158,7 @@ const (
 	idMenuProfVoda  = 1030
 	idMenuProfStudy = 1031
 	idMenuProfBal   = 1032
+	idMenuProfMax   = 1033
 
 	idBtnRefresh = 2001
 	idBtnPause   = 2002
@@ -385,9 +386,13 @@ type hitBtn struct {
 }
 
 type ipcOutcome struct {
-	resp ipc.Response
-	top  []ipc.TopProcessEntry
-	err  error
+	resp    ipc.Response
+	top     []ipc.TopProcessEntry
+	err     error
+	doneMsg string
+	isBg    bool
+	bgMsg   string
+	bgErr   bool
 }
 
 type uiFonts struct {
@@ -504,13 +509,12 @@ type trayApp struct {
 	capNote    string
 	renNote    string
 	toast      string
-	toastDone  string
 	toastErr   bool
 	toastUntil time.Time
 
 	inFlight atomic.Bool
 	mu       sync.Mutex
-	pending  *ipcOutcome
+	pending  []ipcOutcome
 }
 
 var activeTray *trayApp
@@ -621,7 +625,7 @@ func (a *trayApp) run(startOpen bool) error {
 	}
 	defer a.deleteTrayIcon()
 
-	a.dispatchIPC(ipc.Request{Cmd: "status"}, true)
+	a.dispatchIPC(ipc.Request{Cmd: "status"}, true, "")
 	_, _, _ = procSetTimer.Call(a.hWnd, idTimerPoll, 5000, 0)
 	defer procKillTimer.Call(a.hWnd, idTimerPoll)
 
@@ -646,7 +650,7 @@ func (a *trayApp) run(startOpen bool) error {
 				continue
 			}
 			if m.WParam == vkF5 {
-				a.dispatchIPC(ipc.Request{Cmd: "status"}, true)
+				a.dispatchIPC(ipc.Request{Cmd: "status"}, true, "")
 				continue
 			}
 			if m.WParam == vkReturn {
@@ -774,21 +778,25 @@ func (a *trayApp) invalidate() {
 	}
 }
 
-func (a *trayApp) dispatchIPC(req ipc.Request, fetchTop bool) {
+func (a *trayApp) dispatchIPC(req ipc.Request, fetchTop bool, doneMsg string) bool {
 	if !a.inFlight.CompareAndSwap(false, true) {
-		return
+		return false
 	}
 	pipe := a.pipeName
 	hWnd := a.hWnd
+	timeout := 1500 * time.Millisecond
+	if req.Cmd != "status" && req.Cmd != "top_processes" {
+		timeout = 3500 * time.Millisecond
+	}
 	go func() {
 		defer a.inFlight.Store(false)
-		ctx, cancel := context.WithTimeout(context.Background(), 1200*time.Millisecond)
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
 		resp, err := ipc.Call(ctx, pipe, req)
 		cancel()
 
 		var top []ipc.TopProcessEntry
 		if fetchTop && err == nil && resp.OK {
-			tctx, tcancel := context.WithTimeout(context.Background(), 800*time.Millisecond)
+			tctx, tcancel := context.WithTimeout(context.Background(), 1000*time.Millisecond)
 			tresp, terr := ipc.Call(tctx, pipe, ipc.Request{Cmd: "top_processes"})
 			tcancel()
 			if terr == nil && tresp.OK {
@@ -797,21 +805,53 @@ func (a *trayApp) dispatchIPC(req ipc.Request, fetchTop bool) {
 		}
 
 		a.mu.Lock()
-		a.pending = &ipcOutcome{resp: resp, top: top, err: err}
+		a.pending = append(a.pending, ipcOutcome{resp: resp, top: top, err: err, doneMsg: doneMsg})
 		a.mu.Unlock()
 		_, _, _ = procPostMessageW.Call(hWnd, wmAppIPCResult, 0, 0)
 	}()
+	return true
+}
+
+func (a *trayApp) postBgToast(msg string, isErr bool) {
+	if a.hWnd == 0 {
+		return
+	}
+	a.mu.Lock()
+	a.pending = append(a.pending, ipcOutcome{isBg: true, bgMsg: msg, bgErr: isErr})
+	a.mu.Unlock()
+	_, _, _ = procPostMessageW.Call(a.hWnd, wmAppIPCResult, 0, 0)
+}
+
+func (a *trayApp) sendAction(req ipc.Request, fetchTop bool, pendingMsg, doneMsg string) {
+	if !a.dispatchIPC(req, fetchTop, doneMsg) {
+		a.setToast("Busy, try again", true, 3*time.Second)
+		a.invalidate()
+		return
+	}
+	if pendingMsg != "" {
+		a.setToast(pendingMsg, false, 0)
+	}
+	a.invalidate()
 }
 
 func (a *trayApp) applyPendingOutcome() {
 	a.mu.Lock()
-	out := a.pending
-	a.pending = nil
-	a.mu.Unlock()
-	if out == nil {
+	if len(a.pending) == 0 {
+		a.mu.Unlock()
 		return
 	}
-	a.applyResponse(out.resp, out.top, out.err)
+	items := make([]ipcOutcome, len(a.pending))
+	copy(items, a.pending)
+	a.pending = a.pending[:0]
+	a.mu.Unlock()
+	for _, out := range items {
+		if out.isBg {
+			a.setToast(out.bgMsg, out.bgErr, 5*time.Second)
+			a.invalidate()
+			continue
+		}
+		a.applyResponse(out.resp, out.top, out.err, out.doneMsg)
+	}
 }
 
 func (a *trayApp) setToast(msg string, isErr bool, ttl time.Duration) {
@@ -824,10 +864,9 @@ func (a *trayApp) setToast(msg string, isErr bool, ttl time.Duration) {
 	}
 }
 
-func (a *trayApp) applyResponse(resp ipc.Response, top []ipc.TopProcessEntry, err error) {
+func (a *trayApp) applyResponse(resp ipc.Response, top []ipc.TopProcessEntry, err error, doneMsg string) {
 	if err != nil || !resp.OK || resp.Status == nil {
 		if err == nil && !resp.OK && resp.Error != "" && a.lastStatus != nil {
-			a.toastDone = ""
 			msg := resp.Error
 			if strings.Contains(msg, "administrator privileges required") {
 				msg = "Admin required"
@@ -843,7 +882,7 @@ func (a *trayApp) applyResponse(resp ipc.Response, top []ipc.TopProcessEntry, er
 		} else {
 			a.lastErr = "Service stopped"
 		}
-		a.toastDone = ""
+		a.setToast("", false, 0)
 		a.updateTrayIcon(nimModify, "FiberSaver: service stopped")
 		a.invalidate()
 		return
@@ -855,9 +894,8 @@ func (a *trayApp) applyResponse(resp ipc.Response, top []ipc.TopProcessEntry, er
 	if top != nil {
 		a.lastTop = aggregateTopApps(top)
 	}
-	if a.toastDone != "" {
-		a.setToast(a.toastDone, false, 4*time.Second)
-		a.toastDone = ""
+	if doneMsg != "" {
+		a.setToast(doneMsg, false, 4*time.Second)
 	} else if !a.toastUntil.IsZero() && time.Now().After(a.toastUntil) {
 		a.toast = ""
 		a.toastErr = false
@@ -895,11 +933,14 @@ func (a *trayApp) saveCapFromEdit() {
 		return
 	}
 	a.capNote = ""
+	if !a.dispatchIPC(ipc.Request{Cmd: "set_cap_gb", CapGB: val}, false, fmt.Sprintf("Cap saved: %.1f GB", val)) {
+		a.setToast("Busy, try again", true, 3*time.Second)
+		a.invalidate()
+		return
+	}
 	a.setToast(fmt.Sprintf("Saving cap %.1f GB...", val), false, 0)
-	a.toastDone = fmt.Sprintf("Cap saved: %.1f GB", val)
 	setText(a.editCap, "")
 	_, _, _ = procSetFocus.Call(a.hWnd)
-	a.dispatchIPC(ipc.Request{Cmd: "set_cap_gb", CapGB: val}, false)
 	a.invalidate()
 }
 
@@ -913,11 +954,14 @@ func (a *trayApp) saveRenewalFromEdit() {
 		return
 	}
 	a.renNote = ""
+	if !a.dispatchIPC(ipc.Request{Cmd: "set_renewal_day", RenewalDay: val}, false, fmt.Sprintf("Renewal day saved: %d", val)) {
+		a.setToast("Busy, try again", true, 3*time.Second)
+		a.invalidate()
+		return
+	}
 	a.setToast(fmt.Sprintf("Saving renewal day %d...", val), false, 0)
-	a.toastDone = fmt.Sprintf("Renewal day saved: %d", val)
 	setText(a.editRenewal, "")
 	_, _, _ = procSetFocus.Call(a.hWnd)
-	a.dispatchIPC(ipc.Request{Cmd: "set_renewal_day", RenewalDay: val}, false)
 	a.invalidate()
 }
 
@@ -1364,11 +1408,11 @@ func (a *trayApp) render(cw, ch int) {
 		label string
 		sel   bool
 	}{
-		{idBtn240, "240p", pacOn && curCapMbps > 0 && curCapMbps <= 0.7},
-		{idBtn360, "360p", pacOn && curCapMbps > 0.7 && curCapMbps <= 1.2},
-		{idBtn480, "480p", pacOn && curCapMbps > 1.2 && curCapMbps <= 2.1},
-		{idBtn720, "720p", pacOn && curCapMbps > 2.1 && curCapMbps <= 3.6},
-		{idBtn1080, "1080p", pacOn && curCapMbps > 3.6},
+		{idBtn240, "240p", pacOn && !paused && curCapMbps > 0 && curCapMbps <= 0.7},
+		{idBtn360, "360p", pacOn && !paused && curCapMbps > 0.7 && curCapMbps <= 1.2},
+		{idBtn480, "480p", pacOn && !paused && curCapMbps > 1.2 && curCapMbps <= 2.1},
+		{idBtn720, "720p", pacOn && !paused && curCapMbps > 2.1 && curCapMbps <= 3.6},
+		{idBtn1080, "1080p", pacOn && !paused && curCapMbps > 3.6},
 	}
 	for i, sg := range segs {
 		sx, sy, sw, sh := a.regBtn(sg.id, 119+i*51, 394, 50, 20)
@@ -1386,7 +1430,10 @@ func (a *trayApp) render(cw, ch int) {
 	rateNote := "Pacer off"
 	rateCol := p.textSubtle
 	if pacOn && st != nil && st.Savings != nil {
-		if len(st.AntiCheatActive) > 0 {
+		if paused {
+			rateNote = "Paused"
+			rateCol = p.warn
+		} else if len(st.AntiCheatActive) > 0 {
 			rateNote = "Game safe: " + strings.Join(st.AntiCheatActive, ", ")
 			rateCol = p.accent
 		} else {
@@ -1614,7 +1661,7 @@ func (a *trayApp) showContextMenu() {
 	_, _, _ = procAppendMenuW.Call(menu, quicFlags, idMenuQUIC, uintptr(unsafe.Pointer(utf16Ptr("QUIC Guard"))))
 	if a.lastStatus != nil && a.lastStatus.PACActive {
 		var f240, f360, f480, f720, f1080 uintptr = mfString, mfString, mfString, mfString, mfString
-		if a.lastStatus.Savings != nil {
+		if !a.lastStatus.PauseForGames && a.lastStatus.Savings != nil {
 			c := a.lastStatus.Savings.VideoCapMbps
 			switch {
 			case c > 0 && c <= 0.7:
@@ -1653,6 +1700,7 @@ func (a *trayApp) showContextMenu() {
 	_, _, _ = procAppendMenuW.Call(menu, socFlags, idMenuSocial, uintptr(unsafe.Pointer(utf16Ptr("Social Video (Reels/IG)"))))
 	_, _, _ = procAppendMenuW.Call(menu, studyFlags, idMenuStudy, uintptr(unsafe.Pointer(utf16Ptr("Study Mode"))))
 	_, _, _ = procAppendMenuW.Call(menu, mfSeparator, 0, 0)
+	_, _, _ = procAppendMenuW.Call(menu, mfString, idMenuProfMax, uintptr(unsafe.Pointer(utf16Ptr("Profile: Max Saver"))))
 	_, _, _ = procAppendMenuW.Call(menu, mfString, idMenuProfWE, uintptr(unsafe.Pointer(utf16Ptr("Profile: WE Home"))))
 	_, _, _ = procAppendMenuW.Call(menu, mfString, idMenuProfVoda, uintptr(unsafe.Pointer(utf16Ptr("Profile: Vodafone Hotspot"))))
 	_, _, _ = procAppendMenuW.Call(menu, mfString, idMenuProfStudy, uintptr(unsafe.Pointer(utf16Ptr("Profile: Study"))))
@@ -1710,30 +1758,24 @@ func (a *trayApp) showContextMenu() {
 func (a *trayApp) handleCommand(id int) {
 	switch id {
 	case idMenuOpen:
-		a.dispatchIPC(ipc.Request{Cmd: "status"}, true)
+		a.dispatchIPC(ipc.Request{Cmd: "status"}, true, "")
 		_, _, _ = procShowWindow.Call(a.hWnd, swRestore)
 		_, _, _ = procSetForegroundWin.Call(a.hWnd)
 		a.invalidate()
 	case idMenuDashboard, idBtnDash:
 		a.openDashboard()
 	case idMenuRefr, idBtnRefresh:
-		a.setToast("Refreshing...", false, 0)
-		a.toastDone = "Updated"
-		a.dispatchIPC(ipc.Request{Cmd: "status"}, true)
-		a.invalidate()
+		a.sendAction(ipc.Request{Cmd: "status"}, true, "Refreshing...", "Updated")
 	case idMenuPause, idBtnPause:
 		next := true
 		if a.lastStatus != nil {
 			next = !a.lastStatus.PauseForGames
 		}
-		a.setToast("Updating pause state...", false, 0)
+		done := "Rules resumed"
 		if next {
-			a.toastDone = "Paused for games"
-		} else {
-			a.toastDone = "Rules resumed"
+			done = "Paused for games"
 		}
-		a.dispatchIPC(ipc.Request{Cmd: "pause_games", Value: &next}, false)
-		a.invalidate()
+		a.sendAction(ipc.Request{Cmd: "pause_games", Value: &next}, false, "Updating pause state...", done)
 	case idBtnDetails:
 		a.showDetails = !a.showDetails
 		a.invalidate()
@@ -1742,211 +1784,166 @@ func (a *trayApp) handleCommand(id int) {
 		if a.lastStatus != nil && a.lastStatus.DNSActive {
 			next = false
 		}
-		a.setToast("Updating ad blocker...", false, 0)
+		done := "Ad blocker OFF"
 		if next {
-			a.toastDone = "Ad blocker ON"
-		} else {
-			a.toastDone = "Ad blocker OFF"
+			done = "Ad blocker ON"
 		}
-		a.dispatchIPC(ipc.Request{Cmd: "set_dns", Value: &next}, false)
-		a.invalidate()
+		a.sendAction(ipc.Request{Cmd: "set_dns", Value: &next}, false, "Updating ad blocker...", done)
 	case idMenuPAC, idBtnPAC:
 		next := true
 		if a.lastStatus != nil && a.lastStatus.PACActive {
 			next = false
 		}
-		a.setToast("Updating video saver...", false, 0)
+		done := "Video saver OFF"
 		if next {
-			a.toastDone = "Video saver ON"
-		} else {
-			a.toastDone = "Video saver OFF"
+			done = "Video saver ON"
 		}
-		a.dispatchIPC(ipc.Request{Cmd: "set_pac", Value: &next}, false)
-		a.invalidate()
+		a.sendAction(ipc.Request{Cmd: "set_pac", Value: &next}, false, "Updating video saver...", done)
 	case idMenuQUIC:
 		next := true
 		if a.lastStatus != nil && a.lastStatus.QUICGuardActive {
 			next = false
 		}
-		a.setToast("Toggling QUIC guard...", false, 0)
+		done := "QUIC guard OFF"
 		if next {
-			a.toastDone = "QUIC guard ON"
-		} else {
-			a.toastDone = "QUIC guard OFF"
+			done = "QUIC guard ON"
 		}
-		a.dispatchIPC(ipc.Request{Cmd: "set_quic_guard", Value: &next}, false)
-		a.invalidate()
+		a.sendAction(ipc.Request{Cmd: "set_quic_guard", Value: &next}, false, "Toggling QUIC guard...", done)
 	case idMenuPAC240, idBtn240:
-		a.setToast("Updating video cap...", false, 0)
-		a.toastDone = "Video cap: 240p"
-		a.dispatchIPC(ipc.Request{Cmd: "set_pac_cap", Mbps: 0.5}, false)
-		a.invalidate()
+		a.sendAction(ipc.Request{Cmd: "set_pac_cap", Mbps: 0.5}, false, "Updating video cap...", "Video cap: 240p")
 	case idMenuPAC360, idBtn360:
-		a.setToast("Updating video cap...", false, 0)
-		a.toastDone = "Video cap: 360p"
-		a.dispatchIPC(ipc.Request{Cmd: "set_pac_cap", Mbps: 1.0}, false)
-		a.invalidate()
+		a.sendAction(ipc.Request{Cmd: "set_pac_cap", Mbps: 1.0}, false, "Updating video cap...", "Video cap: 360p")
 	case idMenuSocial:
 		next := true
 		if a.lastStatus != nil && a.lastStatus.SocialVideo {
 			next = false
 		}
-		a.setToast("Updating social video...", false, 0)
+		done := "Social video OFF"
 		if next {
-			a.toastDone = "Social video ON"
-		} else {
-			a.toastDone = "Social video OFF"
+			done = "Social video ON"
 		}
-		a.dispatchIPC(ipc.Request{Cmd: "set_social_video", Value: &next}, false)
-		a.invalidate()
+		a.sendAction(ipc.Request{Cmd: "set_social_video", Value: &next}, false, "Updating social video...", done)
 	case idMenuAutoQ:
 		next := true
 		if a.lastStatus != nil && a.lastStatus.AutoQuality {
 			next = false
 		}
-		a.setToast("Updating auto quality...", false, 0)
+		done := "Auto quality OFF"
 		if next {
-			a.toastDone = "Auto quality ON"
-		} else {
-			a.toastDone = "Auto quality OFF"
+			done = "Auto quality ON"
 		}
-		a.dispatchIPC(ipc.Request{Cmd: "set_auto_quality", Value: &next}, false)
-		a.invalidate()
+		a.sendAction(ipc.Request{Cmd: "set_auto_quality", Value: &next}, false, "Updating auto quality...", done)
 	case idMenuStudy:
 		next := true
 		if a.lastStatus != nil && a.lastStatus.StudyMode {
 			next = false
 		}
-		a.setToast("Updating study mode...", false, 0)
+		done := "Study mode OFF"
 		if next {
-			a.toastDone = "Study mode ON"
-		} else {
-			a.toastDone = "Study mode OFF"
+			done = "Study mode ON"
 		}
-		a.dispatchIPC(ipc.Request{Cmd: "set_study_mode", Value: &next}, false)
-		a.invalidate()
+		a.sendAction(ipc.Request{Cmd: "set_study_mode", Value: &next}, false, "Updating study mode...", done)
+	case idMenuProfMax:
+		a.sendAction(ipc.Request{Cmd: "set_profile", Profile: "max-saver"}, false, "Switching profile...", "Profile: Max Saver")
 	case idMenuProfWE:
-		a.setToast("Switching profile...", false, 0)
-		a.toastDone = "Profile: WE Home"
-		a.dispatchIPC(ipc.Request{Cmd: "set_profile", Profile: "we-home"}, false)
-		a.invalidate()
+		a.sendAction(ipc.Request{Cmd: "set_profile", Profile: "we-home"}, false, "Switching profile...", "Profile: WE Home")
 	case idMenuProfVoda:
-		a.setToast("Switching profile...", false, 0)
-		a.toastDone = "Profile: Vodafone Hotspot"
-		a.dispatchIPC(ipc.Request{Cmd: "set_profile", Profile: "vodafone-hotspot"}, false)
-		a.invalidate()
+		a.sendAction(ipc.Request{Cmd: "set_profile", Profile: "vodafone-hotspot"}, false, "Switching profile...", "Profile: Vodafone Hotspot")
 	case idMenuProfStudy:
-		a.setToast("Switching profile...", false, 0)
-		a.toastDone = "Profile: Study"
-		a.dispatchIPC(ipc.Request{Cmd: "set_profile", Profile: "study"}, false)
-		a.invalidate()
+		a.sendAction(ipc.Request{Cmd: "set_profile", Profile: "study"}, false, "Switching profile...", "Profile: Study")
 	case idMenuProfBal:
-		a.setToast("Switching profile...", false, 0)
-		a.toastDone = "Profile: Balanced"
-		a.dispatchIPC(ipc.Request{Cmd: "set_profile", Profile: "balanced"}, false)
-		a.invalidate()
+		a.sendAction(ipc.Request{Cmd: "set_profile", Profile: "balanced"}, false, "Switching profile...", "Profile: Balanced")
 	case idMenuPAC480, idBtn480:
-		a.setToast("Updating video cap...", false, 0)
-		a.toastDone = "Video cap: 480p"
-		a.dispatchIPC(ipc.Request{Cmd: "set_pac_cap", Mbps: 2.0}, false)
-		a.invalidate()
+		a.sendAction(ipc.Request{Cmd: "set_pac_cap", Mbps: 2.0}, false, "Updating video cap...", "Video cap: 480p")
 	case idMenuPAC720, idBtn720:
-		a.setToast("Updating video cap...", false, 0)
-		a.toastDone = "Video cap: 720p"
-		a.dispatchIPC(ipc.Request{Cmd: "set_pac_cap", Mbps: 3.5}, false)
-		a.invalidate()
+		a.sendAction(ipc.Request{Cmd: "set_pac_cap", Mbps: 3.5}, false, "Updating video cap...", "Video cap: 720p")
 	case idMenuPAC1080, idBtn1080:
-		a.setToast("Updating video cap...", false, 0)
-		a.toastDone = "Video cap: 1080p"
-		a.dispatchIPC(ipc.Request{Cmd: "set_pac_cap", Mbps: 5.5}, false)
-		a.invalidate()
+		a.sendAction(ipc.Request{Cmd: "set_pac_cap", Mbps: 5.5}, false, "Updating video cap...", "Video cap: 1080p")
 	case idBtnSaveCap:
 		a.saveCapFromEdit()
 	case idBtnSaveRen:
 		a.saveRenewalFromEdit()
 	case idMenuCap100:
-		a.dispatchIPC(ipc.Request{Cmd: "set_cap_gb", CapGB: 100}, false)
+		a.sendAction(ipc.Request{Cmd: "set_cap_gb", CapGB: 100}, false, "Saving cap...", "Cap saved: 100 GB")
 	case idMenuCap250:
-		a.dispatchIPC(ipc.Request{Cmd: "set_cap_gb", CapGB: 250}, false)
+		a.sendAction(ipc.Request{Cmd: "set_cap_gb", CapGB: 250}, false, "Saving cap...", "Cap saved: 250 GB")
 	case idMenuCap500:
-		a.dispatchIPC(ipc.Request{Cmd: "set_cap_gb", CapGB: 500}, false)
+		a.sendAction(ipc.Request{Cmd: "set_cap_gb", CapGB: 500}, false, "Saving cap...", "Cap saved: 500 GB")
 	case idMenuCap1000:
-		a.dispatchIPC(ipc.Request{Cmd: "set_cap_gb", CapGB: 1000}, false)
+		a.sendAction(ipc.Request{Cmd: "set_cap_gb", CapGB: 1000}, false, "Saving cap...", "Cap saved: 1000 GB")
 	case idMenuRenew1:
-		a.dispatchIPC(ipc.Request{Cmd: "set_renewal_day", RenewalDay: 1}, false)
+		a.sendAction(ipc.Request{Cmd: "set_renewal_day", RenewalDay: 1}, false, "Saving renewal day...", "Renewal day: 1")
 	case idMenuRenew15:
-		a.dispatchIPC(ipc.Request{Cmd: "set_renewal_day", RenewalDay: 15}, false)
+		a.sendAction(ipc.Request{Cmd: "set_renewal_day", RenewalDay: 15}, false, "Saving renewal day...", "Renewal day: 15")
 	case idMenuRenew25:
-		a.dispatchIPC(ipc.Request{Cmd: "set_renewal_day", RenewalDay: 25}, false)
+		a.sendAction(ipc.Request{Cmd: "set_renewal_day", RenewalDay: 25}, false, "Saving renewal day...", "Renewal day: 25")
 	case idBtnHide:
 		a.hideToTray()
 	case idMenuDataDir:
 		dir := defaultDataDir()
 		_ = os.MkdirAll(dir, 0o700)
-		shellOpenPath(dir)
+		if !shellOpenPath(dir) {
+			a.setToast("Could not open folder", true, 4*time.Second)
+			a.invalidate()
+		}
 	case idMenuDiag:
 		go func() {
 			outPath := filepath.Join(defaultDataDir(), "diagnostics-"+time.Now().UTC().Format("20060102-150405")+".json")
 			note := "Diagnostics saved"
+			isErr := false
 			if err := writeDiagnosticFile(outPath, a.pipeName); err != nil {
 				note = fmt.Sprintf("Diagnostics failed: %v", err)
+				isErr = true
 			} else {
 				shellOpenPath(filepath.Dir(outPath))
 			}
-			a.mu.Lock()
-			a.bootstrapNote = note
-			a.mu.Unlock()
-			a.dispatchIPC(ipc.Request{Cmd: "status"}, false)
+			a.postBgToast(note, isErr)
 		}()
 	case idMenuRestart, idBtnRestart:
 		a.setToast("Restarting service...", false, 0)
 		a.invalidate()
 		go func() {
 			note := "Service restarted"
+			isErr := false
 			if !winapi.IsElevated() {
 				if err := winapi.SelfElevate([]string{"-restart"}); err != nil {
 					note = fmt.Sprintf("Admin needed: %v", err)
+					isErr = true
 				} else {
 					note = "Restart requested"
 				}
 			} else if err := restartWindowsService(); err != nil {
 				note = fmt.Sprintf("Restart failed: %v", err)
+				isErr = true
 			}
-			a.mu.Lock()
-			a.bootstrapNote = note
-			a.mu.Unlock()
-			a.dispatchIPC(ipc.Request{Cmd: "status"}, true)
+			a.postBgToast(note, isErr)
+			a.dispatchIPC(ipc.Request{Cmd: "status"}, true, "")
 		}()
 	case idMenuRevert:
 		go func() {
 			dataDir := defaultDataDir()
 			if !winapi.IsElevated() {
 				if err := winapi.SelfElevate([]string{"-recover", "-data-dir", dataDir, "-revert-policies"}); err != nil {
-					a.mu.Lock()
-					a.bootstrapNote = fmt.Sprintf("Elevation cancelled: %v", err)
-					a.mu.Unlock()
+					a.postBgToast(fmt.Sprintf("Elevation cancelled: %v", err), true)
 				} else {
 					_ = disableAutoApply(dataDir)
-					a.mu.Lock()
-					a.bootstrapNote = "Elevated revert requested"
-					a.mu.Unlock()
+					a.postBgToast("Elevated revert requested", false)
 				}
-				a.dispatchIPC(ipc.Request{Cmd: "status"}, false)
 				return
 			}
 			code := runRecover(dataDir, false, true)
 			note := "Revert failed"
+			isErr := true
 			if code == 0 {
 				if err := disableAutoApply(dataDir); err != nil {
 					note = fmt.Sprintf("Reverted; config error: %v", err)
 				} else {
 					note = "Policies and DNS restored"
+					isErr = false
 				}
 			}
-			a.mu.Lock()
-			a.bootstrapNote = note
-			a.mu.Unlock()
-			a.dispatchIPC(ipc.Request{Cmd: "status"}, false)
+			a.postBgToast(note, isErr)
+			a.dispatchIPC(ipc.Request{Cmd: "status"}, false, "")
 		}()
 	case idMenuUninstall:
 		hWnd := a.hWnd
@@ -1954,17 +1951,17 @@ func (a *trayApp) handleCommand(id int) {
 			dataDir := defaultDataDir()
 			if !winapi.IsElevated() {
 				if err := winapi.SelfElevate([]string{"-uninstall", "-data-dir", dataDir, "-revert-policies"}); err != nil {
-					a.mu.Lock()
-					a.bootstrapNote = fmt.Sprintf("Uninstall needs admin: %v", err)
-					a.mu.Unlock()
-					a.dispatchIPC(ipc.Request{Cmd: "status"}, false)
+					a.postBgToast(fmt.Sprintf("Uninstall needs admin: %v", err), true)
 					return
 				}
 				_, _, _ = procPostMessageW.Call(hWnd, wmClose, 0, 0)
 				return
 			}
 			_ = runRecover(dataDir, false, true)
-			_ = uninstallWindowsService()
+			if err := uninstallWindowsService(); err != nil {
+				a.postBgToast(fmt.Sprintf("Uninstall failed: %v", err), true)
+				return
+			}
 			_, _, _ = procPostMessageW.Call(hWnd, wmDestroy, 0, 0)
 		}()
 	case idMenuExit:
@@ -2094,7 +2091,7 @@ func trayWndProc(hWnd uintptr, message uint32, wParam, lParam uintptr) uintptr {
 		return 0
 	case wmTimer:
 		if wParam == idTimerPoll {
-			a.dispatchIPC(ipc.Request{Cmd: "status"}, true)
+			a.dispatchIPC(ipc.Request{Cmd: "status"}, true, "")
 		}
 		return 0
 	case wmQueryEndSess:
@@ -2240,10 +2237,11 @@ func trimWorkingSet() {
 	}
 }
 
-func shellOpenPath(path string) {
+func shellOpenPath(path string) bool {
 	verbPtr := utf16Ptr("open")
 	pathPtr := utf16Ptr(path)
-	_, _, _ = procShellExecuteW.Call(0, uintptr(unsafe.Pointer(verbPtr)), uintptr(unsafe.Pointer(pathPtr)), 0, 0, swShow)
+	ret, _, _ := procShellExecuteW.Call(0, uintptr(unsafe.Pointer(verbPtr)), uintptr(unsafe.Pointer(pathPtr)), 0, 0, swShow)
+	return ret > 32
 }
 
 func disableAutoApply(dataDir string) error {
@@ -2260,7 +2258,10 @@ func disableAutoApply(dataDir string) error {
 
 func (a *trayApp) openDashboard() {
 	if a.dashURL != "" {
-		shellOpenPath(a.dashURL)
+		if !shellOpenPath(a.dashURL) {
+			a.setToast("Could not open browser", true, 4*time.Second)
+			a.invalidate()
+		}
 		return
 	}
 	pipe := a.pipeName
@@ -2273,6 +2274,8 @@ func (a *trayApp) openDashboard() {
 		return st, top, nil
 	})
 	if err != nil {
+		a.setToast("Dashboard init failed", true, 4*time.Second)
+		a.invalidate()
 		return
 	}
 	srv.SetCapSetter(func(ctx context.Context, capGB float64) (ipc.Response, error) {
@@ -2291,15 +2294,23 @@ func (a *trayApp) openDashboard() {
 		v := on
 		return ipc.Call(ctx, pipe, ipc.Request{Cmd: cmd, Value: &v})
 	})
+	srv.SetApproveHostSetter(func(ctx context.Context, host string) (ipc.Response, error) {
+		return ipc.Call(ctx, pipe, ipc.Request{Cmd: "approve_video_host", Host: host})
+	})
 	ctx, cancel := context.WithCancel(context.Background())
 	url, err := srv.Start(ctx)
 	if err != nil {
 		cancel()
+		a.setToast("Dashboard failed to start", true, 4*time.Second)
+		a.invalidate()
 		return
 	}
 	a.dashCancel = cancel
 	a.dashURL = url
-	shellOpenPath(url)
+	if !shellOpenPath(url) {
+		a.setToast("Could not open browser", true, 4*time.Second)
+		a.invalidate()
+	}
 }
 
 func isWin11DarkMode() bool {

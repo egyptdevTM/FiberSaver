@@ -11,6 +11,8 @@ import (
 
 	"github.com/egyptdevTM/FiberSaver/internal/core/accounting"
 	"github.com/egyptdevTM/FiberSaver/internal/core/config"
+	"github.com/egyptdevTM/FiberSaver/internal/core/dnsfilter"
+	"github.com/egyptdevTM/FiberSaver/internal/core/dnsproxy"
 	"github.com/egyptdevTM/FiberSaver/internal/core/pacproxy"
 	"github.com/egyptdevTM/FiberSaver/internal/ipc"
 	"github.com/egyptdevTM/FiberSaver/internal/store/sqlite"
@@ -340,5 +342,66 @@ func TestEngineQUICGuardLiveToggleAndGamePause(t *testing.T) {
 	}
 	if st := eng.HandleIPCWithAuth(ipc.Request{Cmd: "set_quic_guard", Value: &off}, true).Status; st.QUICGuardActive || len(fw.deleted) != 4 {
 		t.Fatalf("expected set_quic_guard=false to disable guard, got active=%t deleted=%v", st.QUICGuardActive, fw.deleted)
+	}
+}
+
+func TestEngineMaxSaverApproveHostAndSuggested(t *testing.T) {
+	dir := t.TempDir()
+	cfg := config.Default(dir)
+	eng := NewEngine(cfg, nil, nil, nil, nil, time.Minute, false)
+
+	// Switch to max-saver profile.
+	profResp := eng.HandleIPCWithAuth(ipc.Request{Cmd: "set_profile", Profile: "max-saver"}, true)
+	if !profResp.OK || profResp.Status == nil || profResp.Status.ActiveProfile != "max-saver" {
+		t.Fatalf("expected max-saver profile OK, got %+v", profResp)
+	}
+	loaded, err := config.Load(filepath.Join(dir, "config.json"))
+	if err != nil || loaded.PACCapMbps != 2.0 || loaded.HourlyCapGB != 3.0 || !loaded.SocialVideo || !loaded.AutoQuality || loaded.DNSBlocklistPreset != "hagezi-pro-plus" {
+		t.Fatalf("unexpected persisted max-saver config: %+v err=%v", loaded, err)
+	}
+
+	// approve_video_host rejects banking/auth hosts and accepts high-confidence video hosts.
+	if eng.HandleIPCWithAuth(ipc.Request{Cmd: "approve_video_host", Host: "login.mybank.com"}, true).OK {
+		t.Fatal("expected banking/login host to be rejected")
+	}
+	if eng.HandleIPC(ipc.Request{Cmd: "approve_video_host", Host: "video.example.org"}).OK {
+		t.Fatal("expected unprivileged approve_video_host to be rejected")
+	}
+	if okResp := eng.HandleIPCWithAuth(ipc.Request{Cmd: "approve_video_host", Host: "video.example.org"}, true); !okResp.OK {
+		t.Fatalf("expected video.example.org approval OK, got %+v", okResp)
+	}
+
+	// pickSuggestedVideoHosts excludes already-covered hosts and unsafe domains.
+	got := pickSuggestedVideoHosts(
+		[]string{"bank.example.com", "rr1.googlevideo.com", "video.example.org", "hls.newstream.net"},
+		pacproxy.BuildSuffixes(true, []string{"video.example.org"}),
+		5,
+	)
+	if len(got) != 1 || got[0] != "hls.newstream.net" {
+		t.Fatalf("pickSuggestedVideoHosts = %v, want [hls.newstream.net]", got)
+	}
+
+	// autoLearnSafeVideoHosts adds safe matches automatically and blocks banking/auth hosts.
+	cfg2 := config.Default(t.TempDir())
+	cfg2.PACEnabled = true
+	eng2 := NewEngine(cfg2, nil, nil, nil, nil, time.Minute, false)
+	dc := dnsfilter.NewDomainCache()
+	now := time.Now().UTC()
+	dc.Put(netip.MustParseAddr("1.2.3.4"), "hls.autolearn.net", 5*time.Minute, now)
+	dc.Put(netip.MustParseAddr("1.2.3.5"), "login.mybank.com", 5*time.Minute, now)
+	dp, err := dnsproxy.New(dnsproxy.Config{
+		ListenAddr: "127.0.0.1:0",
+		Upstreams:  []string{"1.1.1.1:53"},
+	}, dnsfilter.New(false), dc)
+	if err != nil {
+		t.Fatalf("dnsproxy.New: %v", err)
+	}
+	eng2.autoLearnSafeVideoHosts(now, dp)
+	saved, err := config.Load(filepath.Join(cfg2.DataDir, "config.json"))
+	if err != nil {
+		t.Fatalf("load saved config: %v", err)
+	}
+	if len(saved.CustomVideoDomains) != 1 || saved.CustomVideoDomains[0] != "hls.autolearn.net" {
+		t.Fatalf("expected only hls.autolearn.net auto-learned, got %v", saved.CustomVideoDomains)
 	}
 }

@@ -321,6 +321,24 @@ func (c *DomainCache) Lookup(ip netip.Addr, now time.Time) (string, bool) {
 	return e.domain, true
 }
 
+func (c *DomainCache) Domains(now time.Time) []string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	seen := make(map[string]struct{}, len(c.entries))
+	out := make([]string, 0, len(c.entries))
+	for _, e := range c.entries {
+		if !now.Before(e.expiresAt) {
+			continue
+		}
+		if _, dup := seen[e.domain]; dup {
+			continue
+		}
+		seen[e.domain] = struct{}{}
+		out = append(out, e.domain)
+	}
+	return out
+}
+
 func (c *DomainCache) PruneExpired(now time.Time) int {
 	c.mu.Lock()
 	defer c.mu.Unlock()

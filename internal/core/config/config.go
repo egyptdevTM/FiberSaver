@@ -65,8 +65,14 @@ func (c *Config) EnsureZeroKnowledgeDefaults() bool {
 	if c.ZeroKnowledgeV14Applied {
 		return false
 	}
+	if c.Profile == "" {
+		c.Profile = "max-saver"
+	}
 	if c.PACCapMbps <= 0 {
 		c.PACCapMbps = 2.0
+	}
+	if c.DNSBlocklistPreset == "" {
+		c.DNSBlocklistPreset = "hagezi-pro-plus"
 	}
 	c.ZeroKnowledgeV14Applied = true
 	return true
@@ -94,21 +100,23 @@ func (c *Config) UpgradeLegacyUpstreams() bool {
 }
 
 // Default returns a valid baseline configuration rooted at dataDir.
+// Max Saver is the default profile with smooth, non-jarring limits (480p home / 360p hotspot).
 // AutoApplyDefaults stays false so registry policies change only after explicit opt-in.
 func Default(dataDir string) Config {
 	return Config{
-		Version:            SchemaVersion,
-		DataDir:            dataDir,
-		CapGB:              DefaultCapGB,
-		RenewalDay:         DefaultDay,
-		AutoApplyDefaults:  false,
-		DNSListenAddr:      "127.0.0.1:53",
-		DNSUpstreams:       []string{"https://8.8.8.8/dns-query", "https://8.8.4.4/dns-query", "https://1.1.1.1/dns-query"},
-		DNSBlocklistPreset: "hagezi-pro",
+		Version:                 SchemaVersion,
+		DataDir:                 dataDir,
+		CapGB:                   DefaultCapGB,
+		RenewalDay:              DefaultDay,
+		AutoApplyDefaults:       false,
+		DNSListenAddr:           "127.0.0.1:53",
+		DNSUpstreams:            []string{"https://8.8.8.8/dns-query", "https://8.8.4.4/dns-query", "https://1.1.1.1/dns-query"},
+		DNSBlocklistPreset:      "hagezi-pro-plus",
 		PACListenAddr:           "127.0.0.1:18881",
-		PACCapMbps:              2.0, // 480p smooth default for WE/Vodafone quota savings
+		PACCapMbps:              2.0, // 480p smooth default (crisp on screens, ~75% saved vs 1080p/4K)
 		SocialVideo:             true,
 		AutoQuality:             true,
+		Profile:                 "max-saver",
 		HourlyCapGB:             3.0,
 		ZeroKnowledgeV14Applied: true,
 	}

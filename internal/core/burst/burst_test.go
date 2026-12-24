@@ -59,3 +59,13 @@ func TestDetectorClearsHistoryOnCounterReset(t *testing.T) {
 		t.Fatalf("pre-reset burst leaked into post-reset delta: %+v", a)
 	}
 }
+
+func TestDetectorUploadBurstAlert(t *testing.T) {
+	d := NewDetector(5*time.Minute, 500_000_000)
+	t0 := time.Date(2026, 12, 24, 15, 0, 0, 0, time.UTC)
+	_ = d.Record(t0, []Sample{{Name: "OneDrive.exe", TotalBytes: 100_000_000, TxBytes: 100_000_000}})
+	a := d.Record(t0.Add(time.Minute), []Sample{{Name: "OneDrive.exe", TotalBytes: 380_000_000, TxBytes: 380_000_000}})
+	if a == nil || !a.IsUpload || !strings.Contains(a.Hint, "uploaded") {
+		t.Fatalf("expected upload burst alert for OneDrive.exe, got %+v", a)
+	}
+}

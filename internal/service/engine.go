@@ -28,13 +28,14 @@ import (
 	"github.com/egyptdevTM/FiberSaver/internal/core/pacproxy"
 	"github.com/egyptdevTM/FiberSaver/internal/core/savings"
 	"github.com/egyptdevTM/FiberSaver/internal/core/schedule"
+	"github.com/egyptdevTM/FiberSaver/internal/core/tier2"
 	"github.com/egyptdevTM/FiberSaver/internal/ipc"
 	"github.com/egyptdevTM/FiberSaver/internal/store/sqlite"
 	"github.com/egyptdevTM/FiberSaver/internal/winapi"
 )
 
 const (
-	Version             = "0.14.2"
+	Version             = "0.15.0"
 	metaLastNICCounters = "last_nic_counters"
 	metaSavingsCycle    = "savings_cycle_v1"
 
@@ -42,6 +43,8 @@ const (
 	DiskCriticalBytes uint64 = 256 << 20
 	HighRAMLoadPct    uint32 = 90
 	LowAvailPhysMB    uint64 = 512
+
+	maxAutoLearnedVideoHosts = 64
 )
 
 // SystemHealth holds sampled free disk space and RAM pressure metrics.
@@ -80,6 +83,10 @@ type Engine struct {
 	mtuProbe    func(ctx context.Context, host string) (int, error)
 
 	mu               sync.Mutex
+	burstMu          sync.Mutex
+	hourlyMu         sync.Mutex
+	quicMu           sync.Mutex
+	dotMu            sync.Mutex
 	runCtx           context.Context
 	pauseForGames    bool
 	etwActive        bool
@@ -117,6 +124,8 @@ type Engine struct {
 	burstAlert        *burst.Alert
 	hourlyStatus      hourly.Status
 	networkTier       autocover.NetworkTier
+	topAppName        string
+	topAppBytes       int64
 	lastSavedSavJSON  string
 	lastSavedCounters string
 }
@@ -222,6 +231,9 @@ func (e *Engine) EnableAutoMTUProbe(probe func(ctx context.Context, host string)
 // syncQUICGuard arms or removes the crash-safe dynamic WFP UDP/443 block so open
 // browsers fall back instantaneously to TCP/HTTP2 with zero restart or TLS MITM.
 func (e *Engine) syncQUICGuard() {
+	e.quicMu.Lock()
+	defer e.quicMu.Unlock()
+
 	e.mu.Lock()
 	want := e.cfg.AutoFixQUICEnabled() && !e.pauseForGames
 	fw := e.wfp
@@ -280,6 +292,9 @@ func (e *Engine) syncQUICGuard() {
 // WFP session while FiberSaver's local encrypted DoH proxy is active so apps cannot
 // silently leak to an ISP-blackholed resolver. Drops immediately on pause or crash.
 func (e *Engine) syncDoTGuard() {
+	e.dotMu.Lock()
+	defer e.dotMu.Unlock()
+
 	e.mu.Lock()
 	want := e.dnsActive && !e.pauseForGames
 	fw := e.wfp
@@ -555,9 +570,11 @@ func (e *Engine) HandleIPCWithAuth(req ipc.Request, callerAdmin bool) ipc.Respon
 			e.ClearDynamicFilters()
 			if pacSrv != nil {
 				_ = pacSrv.SetCapMbps(100.0)
+				_ = pacSrv.SetBulkCapMbps(100.0)
 			}
 		} else if pacSrv != nil && baseCap > 0 {
 			_ = pacSrv.SetCapMbps(e.computeEffectiveVideoCap(time.Now().UTC(), usedNow))
+			_ = pacSrv.SetBulkCapMbps(e.computeEffectiveBulkCap())
 		}
 		_ = capBytes
 		e.syncQUICGuard()
@@ -574,13 +591,17 @@ func (e *Engine) HandleIPCWithAuth(req ipc.Request, callerAdmin bool) ipc.Respon
 		}
 		v := *req.Value
 		e.mu.Lock()
-		e.cfg.AutoFixQUIC = &v
 		cfgCopy := e.cfg
-		e.lastAdapterSig = "" // force re-probe on next snapshot when re-enabled
+		cfgCopy.AutoFixQUIC = &v
+		dataDir := cfgCopy.DataDir
 		e.mu.Unlock()
-		if err := config.Save(filepath.Join(e.cfg.DataDir, "config.json"), cfgCopy); err != nil {
+		if err := config.Save(filepath.Join(dataDir, "config.json"), cfgCopy); err != nil {
 			return ipc.Response{OK: false, Error: fmt.Sprintf("save auto_fix_quic: %v", err)}
 		}
+		e.mu.Lock()
+		e.cfg = cfgCopy
+		e.lastAdapterSig = "" // force re-probe on next snapshot when re-enabled
+		e.mu.Unlock()
 		e.syncQUICGuard()
 		st := e.statusPayload()
 		return ipc.Response{OK: true, Status: &st}
@@ -592,53 +613,65 @@ func (e *Engine) HandleIPCWithAuth(req ipc.Request, callerAdmin bool) ipc.Respon
 		if req.Value == nil {
 			return ipc.Response{OK: false, Error: "set_dns requires boolean value"}
 		}
+		want := *req.Value
 		e.mu.Lock()
-		prevEnabled := e.cfg.DNSEnabled
-		e.cfg.DNSEnabled = *req.Value
+		prevCfg := e.cfg
 		cfgCopy := e.cfg
+		cfgCopy.DNSEnabled = want
 		runCtx := e.runCtx
 		dnsFac := e.dnsFactory
-		prevCancel := e.dnsCancel
-		e.dnsCancel = nil
 		e.mu.Unlock()
-		cfgPath := filepath.Join(e.cfg.DataDir, "config.json")
+		cfgPath := filepath.Join(cfgCopy.DataDir, "config.json")
 		if err := config.Save(cfgPath, cfgCopy); err != nil {
-			e.mu.Lock()
-			e.cfg.DNSEnabled = prevEnabled
-			e.mu.Unlock()
 			return ipc.Response{OK: false, Error: fmt.Sprintf("save dns config: %v", err)}
 		}
-		if prevCancel != nil {
-			prevCancel()
-		}
-		if *req.Value && runCtx != nil && dnsFac != nil {
-			rollback := func() {
-				e.mu.Lock()
-				e.cfg.DNSEnabled = prevEnabled
-				rbCfg := e.cfg
-				e.mu.Unlock()
-				_ = config.Save(cfgPath, rbCfg)
-				e.syncDoTGuard()
-			}
-			if srv, dErr := dnsFac(cfgCopy); dErr != nil {
-				rollback()
+		if want && runCtx != nil && dnsFac != nil {
+			newSrv, dErr := dnsFac(cfgCopy)
+			if dErr != nil {
+				_ = config.Save(cfgPath, prevCfg)
 				e.SetError(fmt.Sprintf("DNS proxy start failed: %v", dErr))
 				return ipc.Response{OK: false, Error: fmt.Sprintf("start DNS proxy: %v", dErr)}
-			} else if sErr := e.startDNS(runCtx, srv); sErr != nil {
-				rollback()
-				e.SetError(fmt.Sprintf("DNS proxy bind failed: %v", sErr))
-				return ipc.Response{OK: false, Error: fmt.Sprintf("DNS bind failed: %v", sErr)}
-			} else {
-				e.SetError("")
 			}
-		} else if !*req.Value {
 			e.mu.Lock()
+			prevCancel := e.dnsCancel
+			e.dnsCancel = nil
+			e.mu.Unlock()
+			if prevCancel != nil {
+				prevCancel()
+			}
+			if sErr := e.startDNS(runCtx, newSrv); sErr != nil {
+				// Restore previous running DNS proxy best-effort on bind failure.
+				if prevCfg.DNSEnabled {
+					if restoreSrv, rErr := dnsFac(prevCfg); rErr == nil {
+						_ = e.startDNS(runCtx, restoreSrv)
+					}
+				}
+				_ = config.Save(cfgPath, prevCfg)
+				e.SetError(fmt.Sprintf("DNS proxy bind failed: %v", sErr))
+				e.syncDoTGuard()
+				return ipc.Response{OK: false, Error: fmt.Sprintf("DNS bind failed: %v", sErr)}
+			}
+			e.mu.Lock()
+			e.cfg = cfgCopy
+			e.lastErr = ""
+			e.mu.Unlock()
+		} else if !want {
+			e.mu.Lock()
+			e.cfg = cfgCopy
+			prevCancel := e.dnsCancel
+			e.dnsCancel = nil
 			e.dnsActive = false
 			e.dns = nil
 			e.lastErr = ""
 			e.mu.Unlock()
+			if prevCancel != nil {
+				prevCancel()
+			}
 		} else {
-			e.SetError("DNS preference saved; restart FiberSaver service to apply")
+			e.mu.Lock()
+			e.cfg = cfgCopy
+			e.lastErr = "DNS preference saved; restart FiberSaver service to apply"
+			e.mu.Unlock()
 		}
 		e.syncDoTGuard()
 		st := e.statusPayload()
@@ -651,58 +684,74 @@ func (e *Engine) HandleIPCWithAuth(req ipc.Request, callerAdmin bool) ipc.Respon
 		if req.Value == nil {
 			return ipc.Response{OK: false, Error: "set_pac requires boolean value"}
 		}
+		want := *req.Value
 		e.mu.Lock()
-		prevEnabled := e.cfg.PACEnabled
-		e.cfg.PACEnabled = *req.Value
-		if e.cfg.PACListenAddr == "" {
-			e.cfg.PACListenAddr = pacproxy.DefaultListenAddr
-		}
-		if e.cfg.PACCapMbps <= 0 {
-			e.cfg.PACCapMbps = pacproxy.DefaultCapMbps
-		}
+		prevCfg := e.cfg
 		cfgCopy := e.cfg
+		cfgCopy.PACEnabled = want
+		if cfgCopy.PACListenAddr == "" {
+			cfgCopy.PACListenAddr = pacproxy.DefaultListenAddr
+		}
+		if cfgCopy.PACCapMbps <= 0 {
+			cfgCopy.PACCapMbps = pacproxy.DefaultCapMbps
+		}
 		runCtx := e.runCtx
 		pacFac := e.pacFactory
-		prevCancel := e.pacCancel
-		e.pacCancel = nil
 		e.mu.Unlock()
-		cfgPath := filepath.Join(e.cfg.DataDir, "config.json")
+		cfgPath := filepath.Join(cfgCopy.DataDir, "config.json")
 		if err := config.Save(cfgPath, cfgCopy); err != nil {
-			e.mu.Lock()
-			e.cfg.PACEnabled = prevEnabled
-			e.mu.Unlock()
 			return ipc.Response{OK: false, Error: fmt.Sprintf("save PAC config: %v", err)}
 		}
-		if prevCancel != nil {
-			prevCancel()
-		}
-		if *req.Value && runCtx != nil && pacFac != nil {
-			rollback := func() {
-				e.mu.Lock()
-				e.cfg.PACEnabled = prevEnabled
-				rbCfg := e.cfg
-				e.mu.Unlock()
-				_ = config.Save(cfgPath, rbCfg)
-			}
-			if srv, pErr := pacFac(cfgCopy); pErr != nil {
-				rollback()
+		if want && runCtx != nil && pacFac != nil {
+			newSrv, pErr := pacFac(cfgCopy)
+			if pErr != nil {
+				_ = config.Save(cfgPath, prevCfg)
 				e.SetError(fmt.Sprintf("PAC pacer start failed: %v", pErr))
 				return ipc.Response{OK: false, Error: fmt.Sprintf("start PAC pacer: %v", pErr)}
-			} else if sErr := e.startPAC(runCtx, srv); sErr != nil {
-				rollback()
+			}
+			e.mu.Lock()
+			prevCancel := e.pacCancel
+			e.pacCancel = nil
+			e.mu.Unlock()
+			if prevCancel != nil {
+				prevCancel()
+			}
+			if sErr := e.startPAC(runCtx, newSrv); sErr != nil {
+				if prevCfg.PACEnabled {
+					if restoreSrv, rErr := pacFac(prevCfg); rErr == nil {
+						_ = e.startPAC(runCtx, restoreSrv)
+					}
+				}
+				_ = config.Save(cfgPath, prevCfg)
 				e.SetError(fmt.Sprintf("PAC pacer bind failed: %v", sErr))
 				return ipc.Response{OK: false, Error: fmt.Sprintf("PAC bind failed: %v", sErr)}
-			} else {
-				e.SetError("")
 			}
-		} else if !*req.Value {
 			e.mu.Lock()
+			e.cfg = cfgCopy
+			usedNow := e.lastUsedBytes
+			paused := e.pauseForGames
+			e.lastErr = ""
+			e.mu.Unlock()
+			if !paused {
+				_ = newSrv.SetCapMbps(e.computeEffectiveVideoCap(time.Now().UTC(), usedNow))
+			}
+		} else if !want {
+			e.mu.Lock()
+			e.cfg = cfgCopy
+			prevCancel := e.pacCancel
+			e.pacCancel = nil
 			e.pacActive = false
 			e.pac = nil
 			e.lastErr = ""
 			e.mu.Unlock()
+			if prevCancel != nil {
+				prevCancel()
+			}
 		} else {
-			e.SetError("Video pacer preference saved; restart FiberSaver service to apply")
+			e.mu.Lock()
+			e.cfg = cfgCopy
+			e.lastErr = "Video pacer preference saved; restart FiberSaver service to apply"
+			e.mu.Unlock()
 		}
 		st := e.statusPayload()
 		return ipc.Response{OK: true, Status: &st}
@@ -715,15 +764,19 @@ func (e *Engine) HandleIPCWithAuth(req ipc.Request, callerAdmin bool) ipc.Respon
 			return ipc.Response{OK: false, Error: "set_pac_cap requires mbps between 0 and 1000"}
 		}
 		e.mu.Lock()
-		e.cfg.PACCapMbps = req.Mbps
 		cfgCopy := e.cfg
+		cfgCopy.PACCapMbps = req.Mbps
+		dataDir := cfgCopy.DataDir
+		e.mu.Unlock()
+		if err := config.Save(filepath.Join(dataDir, "config.json"), cfgCopy); err != nil {
+			return ipc.Response{OK: false, Error: fmt.Sprintf("save PAC cap: %v", err)}
+		}
+		e.mu.Lock()
+		e.cfg = cfgCopy
 		pacSrv := e.pac
 		paused := e.pauseForGames
 		usedNow := e.lastUsedBytes
 		e.mu.Unlock()
-		if err := config.Save(filepath.Join(e.cfg.DataDir, "config.json"), cfgCopy); err != nil {
-			return ipc.Response{OK: false, Error: fmt.Sprintf("save PAC cap: %v", err)}
-		}
 		// Respect active game pause, hourly brake, schedule, and mobile hotspot caps.
 		if pacSrv != nil && !paused {
 			_ = pacSrv.SetCapMbps(e.computeEffectiveVideoCap(time.Now().UTC(), usedNow))
@@ -739,16 +792,20 @@ func (e *Engine) HandleIPCWithAuth(req ipc.Request, callerAdmin bool) ipc.Respon
 			return ipc.Response{OK: false, Error: "set_cap_gb requires cap_gb between 0.1 and 100000"}
 		}
 		e.mu.Lock()
-		e.cfg.CapGB = req.CapGB
 		cfgCopy := e.cfg
+		cfgCopy.CapGB = req.CapGB
+		dataDir := cfgCopy.DataDir
+		e.mu.Unlock()
+		if err := config.Save(filepath.Join(dataDir, "config.json"), cfgCopy); err != nil {
+			return ipc.Response{OK: false, Error: fmt.Sprintf("save cap_gb: %v", err)}
+		}
+		e.mu.Lock()
+		e.cfg = cfgCopy
 		pacSrv := e.pac
 		usedNow := e.lastUsedBytes
 		paused := e.pauseForGames
 		baseCap := e.cfg.PACCapMbps
 		e.mu.Unlock()
-		if err := config.Save(filepath.Join(e.cfg.DataDir, "config.json"), cfgCopy); err != nil {
-			return ipc.Response{OK: false, Error: fmt.Sprintf("save cap_gb: %v", err)}
-		}
 		if pacSrv != nil && baseCap > 0 && !paused {
 			_ = pacSrv.SetCapMbps(e.computeEffectiveVideoCap(time.Now().UTC(), usedNow))
 		}
@@ -768,16 +825,24 @@ func (e *Engine) HandleIPCWithAuth(req ipc.Request, callerAdmin bool) ipc.Respon
 			return ipc.Response{OK: false, Error: err.Error()}
 		}
 		e.mu.Lock()
-		e.cfg.RenewalDay = req.RenewalDay
 		cfgCopy := e.cfg
+		cfgCopy.RenewalDay = req.RenewalDay
+		dataDir := cfgCopy.DataDir
+		e.mu.Unlock()
+		if err := config.Save(filepath.Join(dataDir, "config.json"), cfgCopy); err != nil {
+			return ipc.Response{OK: false, Error: fmt.Sprintf("save renewal_day: %v", err)}
+		}
+		e.mu.Lock()
+		e.cfg = cfgCopy
 		pacSrv := e.pac
 		paused := e.pauseForGames
 		baseCap := e.cfg.PACCapMbps
 		usedNow := e.lastUsedBytes
+		e.hourlyStatus = hourly.Status{}
 		e.mu.Unlock()
-		if err := config.Save(filepath.Join(e.cfg.DataDir, "config.json"), cfgCopy); err != nil {
-			return ipc.Response{OK: false, Error: fmt.Sprintf("save renewal_day: %v", err)}
-		}
+		e.hourlyMu.Lock()
+		e.hourlyGuard = hourly.NewGuard()
+		e.hourlyMu.Unlock()
 		if e.store != nil {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			total, tErr := e.store.TotalBetween(ctx, win.Start, win.End)
@@ -814,19 +879,30 @@ func (e *Engine) HandleIPCWithAuth(req ipc.Request, callerAdmin bool) ipc.Respon
 		}
 		now := time.Now().UTC()
 		e.mu.Lock()
-		win, _ := ledger.MonthlyCycle(now, e.cfg.RenewalDay)
+		cfgCopy := e.cfg
+		win, _ := ledger.MonthlyCycle(now, cfgCopy.RenewalDay)
 		cycleKey := win.Start.Format("2006-01-02")
-		off, err := budget.ComputeOffset(int64(req.ISPUsedGB*1_000_000_000), e.lastUsedBytes)
+		usedNow := e.lastUsedBytes
+		off, err := budget.ComputeOffset(int64(req.ISPUsedGB*1_000_000_000), usedNow)
 		if err != nil {
 			e.mu.Unlock()
 			return ipc.Response{OK: false, Error: err.Error()}
 		}
-		e.cfg.HouseholdOffsetBytes = off
-		e.cfg.HouseholdOffsetCycle = cycleKey
-		cfgCopy := e.cfg
+		cfgCopy.HouseholdOffsetBytes = off
+		cfgCopy.HouseholdOffsetCycle = cycleKey
+		dataDir := cfgCopy.DataDir
 		e.mu.Unlock()
-		if err := config.Save(filepath.Join(e.cfg.DataDir, "config.json"), cfgCopy); err != nil {
+		if err := config.Save(filepath.Join(dataDir, "config.json"), cfgCopy); err != nil {
 			return ipc.Response{OK: false, Error: fmt.Sprintf("save household offset: %v", err)}
+		}
+		e.mu.Lock()
+		e.cfg = cfgCopy
+		pacSrv := e.pac
+		paused := e.pauseForGames
+		baseCap := e.cfg.PACCapMbps
+		e.mu.Unlock()
+		if pacSrv != nil && baseCap > 0 && !paused {
+			_ = pacSrv.SetCapMbps(e.computeEffectiveVideoCap(now, usedNow))
 		}
 		st := e.statusPayload()
 		return ipc.Response{OK: true, Status: &st}
@@ -839,15 +915,19 @@ func (e *Engine) HandleIPCWithAuth(req ipc.Request, callerAdmin bool) ipc.Respon
 			return ipc.Response{OK: false, Error: "set_auto_quality requires boolean value"}
 		}
 		e.mu.Lock()
-		e.cfg.AutoQuality = *req.Value
 		cfgCopy := e.cfg
+		cfgCopy.AutoQuality = *req.Value
+		dataDir := cfgCopy.DataDir
+		e.mu.Unlock()
+		if err := config.Save(filepath.Join(dataDir, "config.json"), cfgCopy); err != nil {
+			return ipc.Response{OK: false, Error: fmt.Sprintf("save auto_quality: %v", err)}
+		}
+		e.mu.Lock()
+		e.cfg = cfgCopy
 		pacSrv := e.pac
 		paused := e.pauseForGames
 		usedNow := e.lastUsedBytes
 		e.mu.Unlock()
-		if err := config.Save(filepath.Join(e.cfg.DataDir, "config.json"), cfgCopy); err != nil {
-			return ipc.Response{OK: false, Error: fmt.Sprintf("save auto_quality: %v", err)}
-		}
 		if pacSrv != nil && !paused {
 			_ = pacSrv.SetCapMbps(e.computeEffectiveVideoCap(time.Now().UTC(), usedNow))
 		}
@@ -863,14 +943,18 @@ func (e *Engine) HandleIPCWithAuth(req ipc.Request, callerAdmin bool) ipc.Respon
 		}
 		on := *req.Value
 		e.mu.Lock()
-		e.cfg.StudyMode = on
 		cfgCopy := e.cfg
+		cfgCopy.StudyMode = on
+		dataDir := cfgCopy.DataDir
+		e.mu.Unlock()
+		if err := config.Save(filepath.Join(dataDir, "config.json"), cfgCopy); err != nil {
+			return ipc.Response{OK: false, Error: fmt.Sprintf("save study_mode: %v", err)}
+		}
+		e.mu.Lock()
+		e.cfg = cfgCopy
 		dnsSrv := e.dns
 		paused := e.pauseForGames
 		e.mu.Unlock()
-		if err := config.Save(filepath.Join(e.cfg.DataDir, "config.json"), cfgCopy); err != nil {
-			return ipc.Response{OK: false, Error: fmt.Sprintf("save study_mode: %v", err)}
-		}
 		if dnsSrv != nil {
 			if on && !paused {
 				dnsSrv.SetExtraBlocked(dnsfilter.StudyModeDomains)
@@ -890,16 +974,59 @@ func (e *Engine) HandleIPCWithAuth(req ipc.Request, callerAdmin bool) ipc.Respon
 		}
 		on := *req.Value
 		e.mu.Lock()
-		e.cfg.SocialVideo = on
+		prevCfg := e.cfg
 		cfgCopy := e.cfg
+		cfgCopy.SocialVideo = on
+		dataDir := cfgCopy.DataDir
 		e.mu.Unlock()
-		if err := config.Save(filepath.Join(e.cfg.DataDir, "config.json"), cfgCopy); err != nil {
+		cfgPath := filepath.Join(dataDir, "config.json")
+		if err := config.Save(cfgPath, cfgCopy); err != nil {
 			return ipc.Response{OK: false, Error: fmt.Sprintf("save social_video: %v", err)}
 		}
 		if err := e.reloadPAC(cfgCopy); err != nil {
+			_ = config.Save(cfgPath, prevCfg)
 			e.SetError(fmt.Sprintf("PAC reload failed: %v", err))
 			return ipc.Response{OK: false, Error: fmt.Sprintf("PAC reload failed: %v", err)}
 		}
+		e.mu.Lock()
+		e.cfg = cfgCopy
+		e.mu.Unlock()
+		st := e.statusPayload()
+		return ipc.Response{OK: true, Status: &st}
+
+	case "approve_video_host":
+		if !callerAdmin {
+			return ipc.Response{OK: false, Error: "administrator privileges required for approve_video_host"}
+		}
+		host := strings.ToLower(strings.Trim(strings.TrimSpace(req.Host), "."))
+		if !autocover.SafeVideoHost(host) {
+			return ipc.Response{OK: false, Error: fmt.Sprintf("host %q is not eligible for video pacing", req.Host)}
+		}
+		e.mu.Lock()
+		prevCfg := e.cfg
+		cfgCopy := e.cfg
+		for _, existing := range cfgCopy.CustomVideoDomains {
+			if strings.EqualFold(existing, host) {
+				e.mu.Unlock()
+				st := e.statusPayload()
+				return ipc.Response{OK: true, Status: &st}
+			}
+		}
+		cfgCopy.CustomVideoDomains = append(append([]string(nil), cfgCopy.CustomVideoDomains...), host)
+		dataDir := cfgCopy.DataDir
+		e.mu.Unlock()
+		cfgPath := filepath.Join(dataDir, "config.json")
+		if err := config.Save(cfgPath, cfgCopy); err != nil {
+			return ipc.Response{OK: false, Error: fmt.Sprintf("save custom video host: %v", err)}
+		}
+		if err := e.reloadPAC(cfgCopy); err != nil {
+			_ = config.Save(cfgPath, prevCfg)
+			e.SetError(fmt.Sprintf("PAC reload failed: %v", err))
+			return ipc.Response{OK: false, Error: fmt.Sprintf("PAC reload failed: %v", err)}
+		}
+		e.mu.Lock()
+		e.cfg = cfgCopy
+		e.mu.Unlock()
 		st := e.statusPayload()
 		return ipc.Response{OK: true, Status: &st}
 
@@ -915,21 +1042,29 @@ func (e *Engine) HandleIPCWithAuth(req ipc.Request, callerAdmin bool) ipc.Respon
 			return ipc.Response{OK: false, Error: "hourly_cap_gb must be between 0 (off) and 500"}
 		}
 		e.mu.Lock()
-		e.cfg.HourlyCapGB = val
 		cfgCopy := e.cfg
+		cfgCopy.HourlyCapGB = val
+		dataDir := cfgCopy.DataDir
+		e.mu.Unlock()
+		if err := config.Save(filepath.Join(dataDir, "config.json"), cfgCopy); err != nil {
+			return ipc.Response{OK: false, Error: fmt.Sprintf("save hourly_cap_gb: %v", err)}
+		}
+		e.mu.Lock()
+		e.cfg = cfgCopy
 		usedNow := e.lastUsedBytes
 		pacSrv := e.pac
 		paused := e.pauseForGames
+		tierNow := e.networkTier
 		e.mu.Unlock()
-		if err := config.Save(filepath.Join(e.cfg.DataDir, "config.json"), cfgCopy); err != nil {
-			return ipc.Response{OK: false, Error: fmt.Sprintf("save hourly_cap_gb: %v", err)}
-		}
+		e.hourlyMu.Lock()
 		if e.hourlyGuard != nil {
-			hSt := e.hourlyGuard.Record(time.Now().UTC(), usedNow, val, "")
+			_, effHourly := autocover.AutoTightenTargets(tierNow, cfgCopy.PACCapMbps, val)
+			hSt := e.hourlyGuard.Record(time.Now().UTC(), usedNow, effHourly, "")
 			e.mu.Lock()
 			e.hourlyStatus = hSt
 			e.mu.Unlock()
 		}
+		e.hourlyMu.Unlock()
 		if pacSrv != nil && !paused {
 			_ = pacSrv.SetCapMbps(e.computeEffectiveVideoCap(time.Now().UTC(), usedNow))
 		}
@@ -944,7 +1079,16 @@ func (e *Engine) HandleIPCWithAuth(req ipc.Request, callerAdmin bool) ipc.Respon
 		e.mu.Lock()
 		cfgCopy := e.cfg
 		prevSocial := cfgCopy.SocialVideo
+		e.mu.Unlock()
 		switch prof {
+		case "max-saver":
+			cfgCopy.Profile = prof
+			cfgCopy.PACCapMbps = budget.CapMbps480p // Smooth default; tightens to 360p on hotspot or when budget warns
+			cfgCopy.HourlyCapGB = 3.0
+			cfgCopy.AutoQuality = true
+			cfgCopy.SocialVideo = true
+			cfgCopy.StudyMode = false
+			cfgCopy.DNSBlocklistPreset = "hagezi-pro-plus"
 		case "we-home":
 			cfgCopy.Profile = prof
 			cfgCopy.PACCapMbps = budget.CapMbps480p
@@ -972,18 +1116,19 @@ func (e *Engine) HandleIPCWithAuth(req ipc.Request, callerAdmin bool) ipc.Respon
 			cfgCopy.SocialVideo = false
 			cfgCopy.StudyMode = false
 		default:
-			e.mu.Unlock()
 			return ipc.Response{OK: false, Error: fmt.Sprintf("unknown profile %q", req.Profile)}
 		}
+		if err := config.Save(filepath.Join(cfgCopy.DataDir, "config.json"), cfgCopy); err != nil {
+			return ipc.Response{OK: false, Error: fmt.Sprintf("save profile: %v", err)}
+		}
+		e.mu.Lock()
 		e.cfg = cfgCopy
 		dnsSrv := e.dns
 		pacSrv := e.pac
 		paused := e.pauseForGames
 		usedNow := e.lastUsedBytes
+		tierNow := e.networkTier
 		e.mu.Unlock()
-		if err := config.Save(filepath.Join(e.cfg.DataDir, "config.json"), cfgCopy); err != nil {
-			return ipc.Response{OK: false, Error: fmt.Sprintf("save profile: %v", err)}
-		}
 		if dnsSrv != nil {
 			if cfgCopy.StudyMode && !paused {
 				dnsSrv.SetExtraBlocked(dnsfilter.StudyModeDomains)
@@ -991,16 +1136,15 @@ func (e *Engine) HandleIPCWithAuth(req ipc.Request, callerAdmin bool) ipc.Respon
 				dnsSrv.SetExtraBlocked(nil)
 			}
 		}
+		e.hourlyMu.Lock()
 		if e.hourlyGuard != nil {
-			e.mu.Lock()
-			tierNow := e.networkTier
-			e.mu.Unlock()
 			_, effHourly := autocover.AutoTightenTargets(tierNow, cfgCopy.PACCapMbps, cfgCopy.HourlyCapGB)
 			hSt := e.hourlyGuard.Record(time.Now().UTC(), usedNow, effHourly, "")
 			e.mu.Lock()
 			e.hourlyStatus = hSt
 			e.mu.Unlock()
 		}
+		e.hourlyMu.Unlock()
 		if prevSocial != cfgCopy.SocialVideo {
 			if err := e.reloadPAC(cfgCopy); err != nil {
 				e.SetError(fmt.Sprintf("PAC reload failed: %v", err))
@@ -1139,7 +1283,9 @@ func (e *Engine) startPAC(parent context.Context, pacSrv *pacproxy.Server) error
 	select {
 	case <-ready:
 		e.mu.Lock()
-		e.pacActive = true
+		if e.pac == pacSrv {
+			e.pacActive = true
+		}
 		e.mu.Unlock()
 	case err := <-errCh:
 		cancel()
@@ -1155,9 +1301,18 @@ func (e *Engine) startPAC(parent context.Context, pacSrv *pacproxy.Server) error
 		e.mu.Unlock()
 		return err
 	case <-time.After(600 * time.Millisecond):
-		e.mu.Lock()
-		e.pacActive = true
-		e.mu.Unlock()
+		// Keep pacActive false until ready fires rather than reporting an unconfirmed bind.
+		go func() {
+			select {
+			case <-ready:
+				e.mu.Lock()
+				if e.pac == pacSrv && ctx.Err() == nil {
+					e.pacActive = true
+				}
+				e.mu.Unlock()
+			case <-ctx.Done():
+			}
+		}()
 	}
 
 	go func() {
@@ -1229,6 +1384,31 @@ func (e *Engine) statusPayload() ipc.StatusPayload {
 	bAlert := e.burstAlert
 	hStatus := e.hourlyStatus
 	netTier := e.networkTier
+	topName := e.topAppName
+	topBytes := e.topAppBytes
+	socialFlag := e.cfg.SocialVideo
+	customHosts := append([]string(nil), e.cfg.CustomVideoDomains...)
+	e.mu.Unlock()
+
+	var suggestedHosts []string
+	if dnsSrv != nil {
+		suggestedHosts = pickSuggestedVideoHosts(
+			dnsSrv.CachedDomains(now),
+			pacproxy.BuildSuffixes(socialFlag, customHosts),
+			5,
+		)
+	}
+	shields := activePolicyShields(winapi.NewWindowsRegistry())
+	e.mu.Lock()
+	t2Dec := tier2.Evaluate(tier2.GateInput{
+		OptIn:           e.cfg.Tier2OptIn,
+		HVCIEnabled:     hvciOn,
+		AntiCheatActive: acActive,
+		DLLPath:         e.cfg.Tier2DLLPath,
+		ExpectedSHA256:  e.cfg.Tier2ExpectedSHA256,
+		RateMbps:        e.cfg.PACCapMbps,
+		MTU:             pathMTU,
+	})
 	e.mu.Unlock()
 
 	var dnsQueries, dnsBlocked, dnsCacheHits uint64
@@ -1239,8 +1419,12 @@ func (e *Engine) statusPayload() ipc.StatusPayload {
 		dnsCacheHits = ds.CacheHits
 		e.savings.UpdateDNS(ds.Blocked)
 	}
+	var bulkPaced uint64
+	var bulkCap float64
 	if pacSrv != nil {
 		ps := pacSrv.Stats()
+		bulkPaced = ps.BulkPacedBytes
+		bulkCap = ps.BulkCapMbps
 		e.savings.UpdateVideo(ps.PacedBytes, ps.SavedEstBytes, ps.ActiveTunnels, ps.LiveMbps, ps.CapMbps)
 	}
 	browserWired := false
@@ -1291,6 +1475,7 @@ func (e *Engine) statusPayload() ipc.StatusPayload {
 		DNSBlockedCount:     savSnap.DNSBlockedCount,
 		DNSSavedEstBytes:    savSnap.DNSSavedEstBytes,
 		VideoPacedBytes:     savSnap.VideoPacedBytes,
+		BulkPacedBytes:      bulkPaced,
 		VideoSavedEstBytes:  savSnap.VideoSavedEstBytes,
 		TotalSavedEstBytes:  savSnap.TotalSavedEstBytes,
 		QuotaSavedPct:       quotaSavedPct,
@@ -1298,6 +1483,7 @@ func (e *Engine) statusPayload() ipc.StatusPayload {
 		ActiveVideoTunnels:  savSnap.ActiveVideoTunnels,
 		VideoLiveMbps:       savSnap.VideoLiveMbps,
 		VideoCapMbps:        savSnap.VideoCapMbps,
+		BulkCapMbps:         bulkCap,
 	}
 
 	eval, err := ledger.Evaluate(effectiveUsed, capBytes, cutoffEnabled)
@@ -1368,6 +1554,13 @@ func (e *Engine) statusPayload() ipc.StatusPayload {
 		HourlyWarning:        hStatus.WarningMessage,
 		NetworkTier:          netTier.String(),
 		BurstAlert:           bAlert,
+		ActivePolicyShields:  shields,
+		SuggestedVideoHosts:  suggestedHosts,
+		TopAppName:           topName,
+		TopAppBytes:          topBytes,
+		Tier2Allowed:         t2Dec.Allowed,
+		Tier2Reason:          t2Dec.Reason,
+		Tier2QueueBytes:      t2Dec.QueueBytes,
 		ServiceAllocMB:       float64(ms.Alloc) / (1024 * 1024),
 		ServiceSysMB:         float64(ms.Sys) / (1024 * 1024),
 		LastSnapshotUnix:     lastSnap,
@@ -1635,6 +1828,7 @@ func (e *Engine) takeSnapshot(ctx context.Context) {
 		if topRows, rErr := e.store.TopProcesses(ctx, win.Start, win.End, 24); rErr == nil {
 			svcOwners := winapi.ServiceOwnersByPID()
 			merged := make(map[string]int64, len(topRows))
+			mergedTx := make(map[string]int64, len(topRows))
 			displayNames := make(map[string]string, len(topRows))
 			for _, tr := range topRows {
 				nm := winapi.ProcessName(tr.PID)
@@ -1648,26 +1842,33 @@ func (e *Engine) takeSnapshot(ctx context.Context) {
 				}
 				key := strings.ToLower(nm)
 				merged[key] += tr.RxBytes + tr.TxBytes
+				mergedTx[key] += tr.TxBytes
 				if _, ok := displayNames[key]; !ok {
 					displayNames[key] = nm
 				}
 			}
 			samples := make([]burst.Sample, 0, len(merged))
 			var maxB int64
+			var topName string
 			for key, tot := range merged {
 				nm := displayNames[key]
 				if tot > maxB && !strings.EqualFold(nm, "unattributed") {
 					maxB = tot
 					topCulprit = nm
+					topName = nm
 				}
-				samples = append(samples, burst.Sample{Name: nm, TotalBytes: tot})
+				samples = append(samples, burst.Sample{Name: nm, TotalBytes: tot, TxBytes: mergedTx[key]})
 			}
+			e.burstMu.Lock()
 			alert := e.burstDet.Record(now, samples)
+			e.burstMu.Unlock()
 			if alert != nil && alert.AppName != "" {
 				topCulprit = alert.AppName
 			}
 			e.mu.Lock()
 			e.burstAlert = alert
+			e.topAppName = topName
+			e.topAppBytes = maxB
 			e.mu.Unlock()
 		}
 	}
@@ -1683,21 +1884,27 @@ func (e *Engine) takeSnapshot(ctx context.Context) {
 		}
 	}
 	tierVideoCap, tierHourlyCap := autocover.AutoTightenTargets(netTier, baseCap, cfgSnap.HourlyCapGB)
+	if cfgSnap.Profile == "max-saver" && netTier == autocover.TierHotspotOrMobile && tierHourlyCap > 1.5 {
+		tierHourlyCap = 1.5
+	}
 	e.mu.Lock()
 	e.networkTier = netTier
 	e.mu.Unlock()
 
 	var hSt hourly.Status
+	e.hourlyMu.Lock()
 	if e.hourlyGuard != nil {
 		hSt = e.hourlyGuard.Record(now, total, tierHourlyCap, topCulprit)
 		e.mu.Lock()
 		e.hourlyStatus = hSt
 		e.mu.Unlock()
 	}
+	e.hourlyMu.Unlock()
 
-	// Autonomous adaptive video cap based on network tier + monthly quota + daily budget + schedule + hourly brake.
+	// Autonomous adaptive video & bulk caps based on network tier + quota + budget + schedule + hourly brake.
 	if pacSrv != nil && baseCap > 0 {
 		_ = pacSrv.SetCapMbps(e.computeEffectiveVideoCap(now, total))
+		_ = pacSrv.SetBulkCapMbps(e.computeEffectiveBulkCap())
 	}
 	_ = capBytes
 	_ = autoQ
@@ -1723,14 +1930,21 @@ func (e *Engine) takeSnapshot(ctx context.Context) {
 	e.lastLinkSig = linkSig
 	dnsSrvNow := e.dns
 	dnsIsActive := e.dnsActive
+	dnsEnabledNow := e.cfg.DNSEnabled
+	dnsCfgNow := e.cfg
 	dnsFac := e.dnsFactory
 	runCtx := e.runCtx
 	e.mu.Unlock()
 	if linkChanged && dnsSrvNow != nil {
 		dnsSrvNow.ResetConnections()
 	}
-	if cfgSnap.DNSEnabled && !dnsIsActive && dnsFac != nil && runCtx != nil {
-		if newDNS, dErr := dnsFac(cfgSnap); dErr == nil {
+	// Auto-learn high-confidence video/media hosts from live DNS cache while
+	// strictly enforcing autocover.SafeVideoHost banking/auth/gov/game deny-lists.
+	if dnsSrvNow != nil && !pauseWrites {
+		e.autoLearnSafeVideoHosts(now, dnsSrvNow)
+	}
+	if dnsEnabledNow && !dnsIsActive && dnsFac != nil && runCtx != nil {
+		if newDNS, dErr := dnsFac(dnsCfgNow); dErr == nil {
 			if sErr := e.startDNS(runCtx, newDNS); sErr == nil {
 				e.SetError("")
 			}
@@ -1814,6 +2028,20 @@ func loadSavedCounters(ctx context.Context, st *sqlite.Store) (map[uint64]accoun
 	return out, nil
 }
 
+func (e *Engine) computeEffectiveBulkCap() float64 {
+	e.mu.Lock()
+	paused := e.pauseForGames
+	netTier := e.networkTier
+	e.mu.Unlock()
+	if paused {
+		return 100.0
+	}
+	if netTier == autocover.TierHotspotOrMobile {
+		return pacproxy.BulkCapHotspotMbps
+	}
+	return pacproxy.DefaultBulkCapMbps
+}
+
 func (e *Engine) computeEffectiveVideoCap(now time.Time, deviceUsed int64) float64 {
 	e.mu.Lock()
 	cfg := e.cfg
@@ -1830,6 +2058,10 @@ func (e *Engine) computeEffectiveVideoCap(now time.Time, deviceUsed int64) float
 		baseCap = budget.CapMbps480p
 	}
 	tierVideoCap, _ := autocover.AutoTightenTargets(netTier, baseCap, cfg.HourlyCapGB)
+	// Max Saver keeps smooth 480p on home fiber and tightens gently to 360p on hotspots (240p only on hourly brake / save_hard).
+	if cfg.Profile == "max-saver" && netTier == autocover.TierHotspotOrMobile && tierVideoCap > budget.CapMbps360p {
+		tierVideoCap = budget.CapMbps360p
+	}
 	targetCap := tierVideoCap
 
 	capBytes := cfg.CapBytes()
@@ -1938,4 +2170,83 @@ func saveCounters(ctx context.Context, st *sqlite.Store, list []accounting.NICCo
 		return err
 	}
 	return st.SetMeta(ctx, metaLastNICCounters, string(raw))
+}
+
+func (e *Engine) autoLearnSafeVideoHosts(now time.Time, dnsSrv *dnsproxy.Proxy) {
+	e.mu.Lock()
+	if !e.cfg.PACEnabled || len(e.cfg.CustomVideoDomains) >= maxAutoLearnedVideoHosts {
+		e.mu.Unlock()
+		return
+	}
+	prevCfg := e.cfg
+	cfgCopy := e.cfg
+	existing := pacproxy.BuildSuffixes(cfgCopy.SocialVideo, cfgCopy.CustomVideoDomains)
+	e.mu.Unlock()
+
+	candidates := pickSuggestedVideoHosts(dnsSrv.CachedDomains(now), existing, maxAutoLearnedVideoHosts-len(cfgCopy.CustomVideoDomains))
+	if len(candidates) == 0 {
+		return
+	}
+	cfgCopy.CustomVideoDomains = append(append([]string(nil), cfgCopy.CustomVideoDomains...), candidates...)
+	cfgPath := filepath.Join(cfgCopy.DataDir, "config.json")
+	if err := config.Save(cfgPath, cfgCopy); err != nil {
+		return
+	}
+	if err := e.reloadPAC(cfgCopy); err != nil {
+		_ = config.Save(cfgPath, prevCfg)
+		return
+	}
+	e.mu.Lock()
+	e.cfg = cfgCopy
+	e.mu.Unlock()
+}
+
+func pickSuggestedVideoHosts(cached, existing []string, limit int) []string {
+	if limit <= 0 || len(cached) == 0 {
+		return nil
+	}
+	sort.Strings(cached)
+	var out []string
+	for _, raw := range cached {
+		d := strings.ToLower(strings.Trim(strings.TrimSpace(raw), "."))
+		if !autocover.SafeVideoHost(d) {
+			continue
+		}
+		covered := false
+		for _, suf := range existing {
+			s := strings.ToLower(strings.Trim(strings.TrimSpace(suf), "."))
+			if d == s || strings.HasSuffix(d, "."+s) {
+				covered = true
+				break
+			}
+		}
+		if covered {
+			continue
+		}
+		out = append(out, d)
+		if len(out) >= limit {
+			break
+		}
+	}
+	return out
+}
+
+func activePolicyShields(reg winapi.Registry) []string {
+	if reg == nil {
+		return nil
+	}
+	var out []string
+	if v, err := reg.ReadDWORD("HKLM", `SOFTWARE\Policies\Microsoft\Windows\DeliveryOptimization`, "DODownloadMode"); err == nil && v.Exists && v.Value <= 1 {
+		out = append(out, "Windows Update")
+	}
+	if v, err := reg.ReadDWORD("HKLM", `SOFTWARE\Policies\Microsoft\WindowsStore`, "AutoDownload"); err == nil && v.Exists && v.Value == 2 {
+		out = append(out, "Store")
+	}
+	if v, err := reg.ReadDWORD("HKCU", `Software\Microsoft\OneDrive`, "UserSettingMeteredNetworkEnabled"); err == nil && v.Exists && v.Value == 1 {
+		out = append(out, "OneDrive")
+	}
+	if v, err := reg.ReadDWORD("HKLM", `SOFTWARE\Policies\Microsoft\Windows\BITS`, "EnableBITSMaxBandwidth"); err == nil && v.Exists && v.Value == 1 {
+		out = append(out, "BITS Cap")
+	}
+	return out
 }

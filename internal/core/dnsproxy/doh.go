@@ -77,8 +77,8 @@ func dialDoHPublic(ctx context.Context, dialer *net.Dialer, network, addr string
 	cleanHost := strings.TrimSuffix(strings.TrimSpace(host), ".")
 	if ip, pErr := netip.ParseAddr(cleanHost); pErr == nil {
 		u := ip.Unmap()
-		if !accounting.IsWANAddress(u) {
-			return nil, fmt.Errorf("blocked non-WAN DoH target %s", u)
+		if !accounting.IsPublicSSRFTarget(u) {
+			return nil, fmt.Errorf("blocked non-public DoH target %s", u)
 		}
 		return dialer.DialContext(ctx, network, net.JoinHostPort(u.String(), port))
 	}
@@ -109,8 +109,8 @@ func dialDoHPublic(ctx context.Context, dialer *net.Dialer, network, addr string
 		return nil, lastLookupErr
 	}
 	for _, ip := range ips {
-		if !accounting.IsWANAddress(ip) {
-			return nil, fmt.Errorf("blocked non-WAN DoH target %s (%s)", cleanHost, ip)
+		if !accounting.IsPublicSSRFTarget(ip) {
+			return nil, fmt.Errorf("blocked non-public DoH target %s (%s)", cleanHost, ip)
 		}
 	}
 	var lastErr error
@@ -142,8 +142,8 @@ func (p *Proxy) exchangeDoH(ctx context.Context, upstreamURL string, req []byte)
 		return nil, fmt.Errorf("DoH URL credentials are not allowed")
 	}
 	if !p.cfg.allowTestDoH {
-		if ip, pErr := netip.ParseAddr(u.Hostname()); pErr == nil && !accounting.IsWANAddress(ip) {
-			return nil, fmt.Errorf("blocked non-WAN DoH IP %s", ip)
+		if ip, pErr := netip.ParseAddr(u.Hostname()); pErr == nil && !accounting.IsPublicSSRFTarget(ip) {
+			return nil, fmt.Errorf("blocked non-public DoH IP %s", ip)
 		}
 	}
 

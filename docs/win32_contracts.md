@@ -164,5 +164,34 @@ Verified live via `GetExtendedTcpTable(TCP_TABLE_OWNER_MODULE_ALL=8)` and `GetEx
 - `MIB_UDPTABLE_OWNER_PID`: `dwNumEntries` @ `0`, `table[0]` @ `4`, row size `12`, `dwLocalPort` @ `+4` (BE `uint16`), `dwOwningPid` @ `+8`.
 - `MIB_UDP6TABLE_OWNER_PID`: `dwNumEntries` @ `0`, `table[0]` @ `4`, row size `28`, `dwLocalPort` @ `+20` (BE `uint16`), `dwOwningPid` @ `+24`.
 
-## Pending Tier 2 Contract (v1.0)
-- WinDivert 2.2.2 (`windivert.h`): add exact `WINDIVERT_ADDRESS` bitfield layout and SHA-256 verification constants before implementing Tier 2 opt-in loading.
+## Verified WinDivert 2.2.2 C-ABI Contract (`windivert.h`)
+
+Source: Official upstream `basil00/Divert` `v2.2.2` `include/windivert.h` (LGPLv3). Loaded dynamically via `windows.NewLazyDLL` only when explicitly opted in, HVCI is OFF, SHA-256 matches, and no kernel anti-cheat is running. Never bundled inside the base installer.
+
+### Layers, Flags, Params, Shutdown
+- `WINDIVERT_LAYER_NETWORK = 0`, `WINDIVERT_LAYER_FLOW = 2`
+- `WINDIVERT_FLAG_SNIFF = 0x0001`, `WINDIVERT_FLAG_RECV_ONLY = 0x0004`
+- `WINDIVERT_PARAM_QUEUE_LENGTH = 0`, `WINDIVERT_PARAM_QUEUE_TIME = 1`, `WINDIVERT_PARAM_QUEUE_SIZE = 2`
+- `WINDIVERT_SHUTDOWN_BOTH = 0x3`
+- `WINDIVERT_PARAM_QUEUE_LENGTH_MIN = 32`, `WINDIVERT_PARAM_QUEUE_TIME_MIN = 100`, `WINDIVERT_PARAM_QUEUE_SIZE_MIN = 65535`
+
+### `WINDIVERT_ADDRESS` (80 bytes, align 8)
+```c
+typedef struct {
+  INT64  Timestamp;  // offset 0
+  UINT32 Flags;      // offset 8 (Layer:8, Event:8, Sniffed:1, Outbound:1, Loopback:1, Impostor:1, IPv6:1, IPChecksum:1, TCPChecksum:1, UDPChecksum:1, Reserved1:8)
+  UINT32 Reserved2;  // offset 12
+  union {
+    WINDIVERT_DATA_NETWORK Network; // 8 bytes @ offset 16 (IfIdx @ 0, SubIfIdx @ 4)
+    WINDIVERT_DATA_FLOW    Flow;    // 64 bytes @ offset 16 (EndpointId @ 0, ParentEndpointId @ 8, ProcessId @ 16, LocalAddr[4] @ 20, RemoteAddr[4] @ 36, LocalPort @ 52, RemotePort @ 54, Protocol @ 56)
+    UINT8                  Reserved3[64];
+  };
+} WINDIVERT_ADDRESS;
+```
+
+### Runtime Verification Constants
+- Verified with compile-time `unsafe.Sizeof` and `unsafe.Offsetof` assertions in `internal/winapi/windivert_windows.go`.
+- `Outbound` direction bit in `WINDIVERT_ADDRESS.Flags`: `1 << 17` (`Layer:8`, `Event:8`, `Sniffed:1`, `Outbound:1`) used for bidirectional `UploadBytes` / `DownloadBytes` tracking.
+- `WinDivertDefaultWANFilter` covers both IPv4 and IPv6 while excluding loopback (`127.0.0.0/8`, `::1`), impostor, RFC 1918 LAN, IPv6 ULA (`fc00::/7`), and IPv6 link-local (`fe80::/10`).
+- `WinDivertHelperCalcChecksums` is called before reinjection via `WinDivertSendEx`.
+- Overflow queue uses the dynamic 60 ms sojourn formula `Q_bytes = max(4 * MTU, (R_bps / 8) * 0.060)` (never a fixed 256-packet or 1 MiB queue).

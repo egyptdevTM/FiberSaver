@@ -7,21 +7,24 @@ import (
 )
 
 const (
-	DefaultWindow    = 5 * time.Minute
-	DefaultThreshold = int64(500 * 1_000_000) // 500 MB in 5 minutes
+	DefaultWindow          = 5 * time.Minute
+	DefaultThreshold       = int64(500 * 1_000_000) // 500 MB downloaded in 5 minutes
+	DefaultUploadThreshold = int64(250 * 1_000_000) // 250 MB uploaded in 5 minutes
 )
 
 // Sample represents one periodic cumulative byte total for an application.
 type Sample struct {
 	Name       string
 	TotalBytes int64
+	TxBytes    int64
 }
 
-// Alert warns about a large background or update download burst without touching the app.
+// Alert warns about a large background download or upload burst without touching the app.
 type Alert struct {
 	AppName       string `json:"app_name"`
 	BytesInWindow int64  `json:"bytes_in_window"`
 	WindowSeconds int64  `json:"window_seconds"`
+	IsUpload      bool   `json:"is_upload,omitempty"`
 	Hint          string `json:"hint"`
 }
 
@@ -30,12 +33,15 @@ type point struct {
 	bytes int64
 }
 
-// Detector watches sliding-window per-app byte deltas to spot surprise multi-GB downloads.
+// Detector watches sliding-window per-app byte deltas to spot surprise multi-GB downloads and uploads.
 type Detector struct {
-	window    time.Duration
-	threshold int64
-	history   map[string][]point
-	lastSeen  map[string]int64
+	window      time.Duration
+	threshold   int64
+	txThreshold int64
+	history     map[string][]point
+	lastSeen    map[string]int64
+	txHistory   map[string][]point
+	txLastSeen  map[string]int64
 }
 
 func NewDetector(window time.Duration, thresholdBytes int64) *Detector {
@@ -46,14 +52,17 @@ func NewDetector(window time.Duration, thresholdBytes int64) *Detector {
 		thresholdBytes = DefaultThreshold
 	}
 	return &Detector{
-		window:    window,
-		threshold: thresholdBytes,
-		history:   make(map[string][]point),
-		lastSeen:  make(map[string]int64),
+		window:      window,
+		threshold:   thresholdBytes,
+		txThreshold: DefaultUploadThreshold,
+		history:     make(map[string][]point),
+		lastSeen:    make(map[string]int64),
+		txHistory:   make(map[string][]point),
+		txLastSeen:  make(map[string]int64),
 	}
 }
 
-// Record ingests cumulative totals and returns the largest active burst alert, if any.
+// Record ingests cumulative totals and returns the largest active download or upload burst alert.
 func (d *Detector) Record(now time.Time, samples []Sample) *Alert {
 	cutoff := now.Add(-d.window)
 	var top *Alert
@@ -66,34 +75,57 @@ func (d *Detector) Record(now time.Time, samples []Sample) *Alert {
 		key := strings.ToLower(name)
 		prev, hasPrev := d.lastSeen[key]
 		d.lastSeen[key] = s.TotalBytes
-		if !hasPrev {
-			// Seed baseline without alerting on historic cycle totals.
-			continue
+		if hasPrev {
+			delta := s.TotalBytes - prev
+			if delta < 0 {
+				delete(d.history, key)
+			} else if delta == 0 {
+				d.pruneKey(key, cutoff)
+			} else {
+				hist := prunePoints(append(d.history[key], point{at: now, bytes: delta}), cutoff)
+				d.history[key] = hist
+				var sum int64
+				for _, p := range hist {
+					sum += p.bytes
+				}
+				if sum >= d.threshold && (top == nil || sum > top.BytesInWindow) {
+					top = &Alert{
+						AppName:       name,
+						BytesInWindow: sum,
+						WindowSeconds: int64(d.window.Seconds()),
+						Hint:          hintForApp(name, sum),
+					}
+				}
+			}
 		}
-		delta := s.TotalBytes - prev
-		if delta < 0 {
-			// Counter reset or billing rollover: drop prior window history.
-			delete(d.history, key)
-			continue
-		}
-		if delta == 0 {
-			d.pruneKey(key, cutoff)
-			continue
-		}
-		hist := append(d.history[key], point{at: now, bytes: delta})
-		hist = prunePoints(hist, cutoff)
-		d.history[key] = hist
 
-		var sum int64
-		for _, p := range hist {
-			sum += p.bytes
-		}
-		if sum >= d.threshold && (top == nil || sum > top.BytesInWindow) {
-			top = &Alert{
-				AppName:       name,
-				BytesInWindow: sum,
-				WindowSeconds: int64(d.window.Seconds()),
-				Hint:          hintForApp(name, sum),
+		// Track upload bursts separately so silent cloud backups/seeding get surfaced clearly.
+		if s.TxBytes >= 0 {
+			prevTx, hasTx := d.txLastSeen[key]
+			d.txLastSeen[key] = s.TxBytes
+			if hasTx {
+				txDelta := s.TxBytes - prevTx
+				if txDelta < 0 {
+					delete(d.txHistory, key)
+				} else if txDelta == 0 {
+					d.pruneMapKey(d.txHistory, key, cutoff)
+				} else {
+					txHist := prunePoints(append(d.txHistory[key], point{at: now, bytes: txDelta}), cutoff)
+					d.txHistory[key] = txHist
+					var txSum int64
+					for _, p := range txHist {
+						txSum += p.bytes
+					}
+					if txSum >= d.txThreshold && (top == nil || txSum > top.BytesInWindow) {
+						top = &Alert{
+							AppName:       name,
+							BytesInWindow: txSum,
+							WindowSeconds: int64(d.window.Seconds()),
+							IsUpload:      true,
+							Hint:          fmt.Sprintf("%s uploaded %.0f MB recently. Pause cloud sync, backups, or seeding to save quota.", name, float64(txSum)/1_000_000.0),
+						}
+					}
+				}
 			}
 		}
 	}
@@ -101,7 +133,10 @@ func (d *Detector) Record(now time.Time, samples []Sample) *Alert {
 	for key := range d.history {
 		d.pruneKey(key, cutoff)
 	}
-	// Keep lastSeen bounded across months of short-lived executables.
+	for key := range d.txHistory {
+		d.pruneMapKey(d.txHistory, key, cutoff)
+	}
+	// Keep lastSeen maps bounded across months of short-lived executables.
 	const maxTrackedApps = 256
 	if len(d.lastSeen) > maxTrackedApps {
 		for key := range d.lastSeen {
@@ -113,16 +148,30 @@ func (d *Detector) Record(now time.Time, samples []Sample) *Alert {
 			}
 		}
 	}
+	if len(d.txLastSeen) > maxTrackedApps {
+		for key := range d.txLastSeen {
+			if _, active := d.txHistory[key]; !active {
+				delete(d.txLastSeen, key)
+			}
+			if len(d.txLastSeen) <= maxTrackedApps {
+				break
+			}
+		}
+	}
 	return top
 }
 
 func (d *Detector) pruneKey(key string, cutoff time.Time) {
-	hist := prunePoints(d.history[key], cutoff)
+	d.pruneMapKey(d.history, key, cutoff)
+}
+
+func (d *Detector) pruneMapKey(m map[string][]point, key string, cutoff time.Time) {
+	hist := prunePoints(m[key], cutoff)
 	if len(hist) == 0 {
-		delete(d.history, key)
+		delete(m, key)
 		return
 	}
-	d.history[key] = hist
+	m[key] = hist
 }
 
 func prunePoints(pts []point, cutoff time.Time) []point {

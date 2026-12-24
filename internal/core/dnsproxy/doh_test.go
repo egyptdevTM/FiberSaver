@@ -84,9 +84,9 @@ func TestUpstreamCooldownSkipsFailingAndResets(t *testing.T) {
 }
 
 func TestDialDoHPublicRejectsNonWANLiterals(t *testing.T) {
-	for _, addr := range []string{"127.0.0.1:443", "192.168.1.1:443", "10.0.0.1:443"} {
+	for _, addr := range []string{"127.0.0.1:443", "192.168.1.1:443", "10.0.0.1:443", "100.64.0.1:443", "0.1.2.3:443", "240.0.0.1:443"} {
 		if _, err := dialDoHPublic(context.Background(), nil, "tcp", addr); err == nil {
-			t.Fatalf("expected dialDoHPublic to reject non-WAN target %s", addr)
+			t.Fatalf("expected dialDoHPublic to reject non-public target %s", addr)
 		}
 	}
 }

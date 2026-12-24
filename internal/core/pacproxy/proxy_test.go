@@ -159,3 +159,85 @@ func TestBuildSuffixesRejectsIPsAndLocalNames(t *testing.T) {
 		t.Fatal("expected valid custom domain video.example.org to be included")
 	}
 }
+
+func TestIdleTunnelClosesOnContextCancel(t *testing.T) {
+	upLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen upstream: %v", err)
+	}
+	defer func() { _ = upLn.Close() }()
+
+	doneUp := make(chan struct{})
+	go func() {
+		defer close(doneUp)
+		c, aErr := upLn.Accept()
+		if aErr != nil {
+			return
+		}
+		defer func() { _ = c.Close() }()
+		_, _ = io.Copy(io.Discard, c)
+	}()
+
+	_, upPort, _ := net.SplitHostPort(upLn.Addr().String())
+	srv, err := New(Config{
+		ListenAddr:   "127.0.0.1:0",
+		CapMbps:      8.0,
+		Suffixes:     []string{"127.0.0.1"},
+		allowTestNet: true,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	ready := make(chan string, 1)
+	go func() { _ = srv.Serve(ctx, ready) }()
+	proxyAddr := <-ready
+
+	c, err := net.Dial("tcp", proxyAddr)
+	if err != nil {
+		t.Fatalf("dial proxy: %v", err)
+	}
+	defer func() { _ = c.Close() }()
+	_, _ = fmt.Fprintf(c, "CONNECT 127.0.0.1:%s HTTP/1.1\r\nHost: 127.0.0.1:%s\r\n\r\n", upPort, upPort)
+	br := bufio.NewReader(c)
+	line, err := br.ReadString('\n')
+	if err != nil || !strings.Contains(line, "200") {
+		t.Fatalf("CONNECT failed: line=%q err=%v", line, err)
+	}
+	_, _ = br.ReadString('\n')
+
+	cancel()
+	_ = c.SetReadDeadline(time.Now().Add(2 * time.Second))
+	buf := make([]byte, 16)
+	_, rErr := br.Read(buf)
+	if rErr == nil {
+		t.Fatal("expected idle tunnel read to unblock with EOF/error after context cancel")
+	}
+	select {
+	case <-doneUp:
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected upstream side of tunnel to close after context cancel")
+	}
+}
+
+func TestClassifyHostSeparatesVideoAndBulkLanes(t *testing.T) {
+	srv, err := New(Config{ListenAddr: "127.0.0.1:0", CapMbps: 2.0})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if got := srv.classifyHost("rr1.googlevideo.com"); got != laneVideo {
+		t.Fatalf("expected laneVideo for googlevideo, got %v", got)
+	}
+	if got := srv.classifyHost("cache.steamcontent.com"); got != laneBulk {
+		t.Fatalf("expected laneBulk for steamcontent, got %v", got)
+	}
+	if got := srv.classifyHost("dl.delivery.mp.microsoft.com"); got != laneBulk {
+		t.Fatalf("expected laneBulk for windows update delivery, got %v", got)
+	}
+	if got := srv.classifyHost("login.mybank.com"); got != laneNone {
+		t.Fatalf("expected laneNone for banking/login host, got %v", got)
+	}
+	if pac := srv.PACScript("127.0.0.1:18881"); !strings.Contains(pac, "steamcontent.com") {
+		t.Fatalf("expected bulk CDN inside PAC script:\n%s", pac)
+	}
+}

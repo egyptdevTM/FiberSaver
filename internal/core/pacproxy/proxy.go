@@ -19,16 +19,35 @@ import (
 )
 
 const (
-	DefaultListenAddr = "127.0.0.1:18881"
-	DefaultCapMbps    = 3.5 // 720p ABR preset
-	CapMbps240p       = 0.5 // 240p / Audio-First preset
-	CapMbps360p       = 1.0
-	CapMbps480p       = 2.0
-	CapMbps720p       = 3.5
-	CapMbps1080p      = 5.5
-	chunkBytes        = 8 * 1024
-	maxConcurrentConn = 64
+	DefaultListenAddr  = "127.0.0.1:18881"
+	DefaultCapMbps     = 3.5 // 720p ABR preset
+	DefaultBulkCapMbps = 8.0 // Smooth background download/update lane (~3.6 GB/hr home)
+	BulkCapHotspotMbps = 3.0 // Gentler hotspot bulk lane (~1.35 GB/hr)
+	CapMbps240p        = 0.5 // 240p / Audio-First preset
+	CapMbps360p        = 1.0
+	CapMbps480p        = 2.0
+	CapMbps720p        = 3.5
+	CapMbps1080p       = 5.5
+	chunkBytes         = 8 * 1024
+	maxConcurrentConn  = 64
 )
+
+// DefaultBulkDownloadSuffixes lists verified OS update, browser updater, and
+// game-launcher patch CDNs paced on a separate BulkCapMbps lane so background
+// downloads never starve video playback or slow browsing/games/auth/banking.
+var DefaultBulkDownloadSuffixes = []string{
+	"dl.delivery.mp.microsoft.com",
+	"tlu.dl.delivery.mp.microsoft.com",
+	"download.windowsupdate.com",
+	"au.download.windowsupdate.com",
+	"steamcontent.com",
+	"cdn.cloudflare.steamstatic.com",
+	"cdn.akamai.steamstatic.com",
+	"download.epicgames.com",
+	"epicgames-download1.akamaized.net",
+	"blzddist1-a.akamaihd.net",
+	"gvt1.com",
+}
 
 // DefaultVideoCDNSuffixes lists verified video CDN host suffixes paced by Tier 1.5.
 // Everything outside this allowlist returns DIRECT in /proxy.pac and is rejected on CONNECT.
@@ -37,11 +56,16 @@ var DefaultVideoCDNSuffixes = []string{
 	"nflxvideo.net",
 	"ttvnw.net",
 	"jtvnw.net",
+	"twitchcdn.net",
 	"aiv-cdn.net",
 	"aiv-delivery.net",
 	"dssott.com",
 	"tiktokcdn.com",
+	"tiktokcdn-us.com",
+	"tiktokcdn-eu.com",
 	"tiktokv.com",
+	"tiktokv.us",
+	"muscdn.com",
 	"byteoversea.com",
 	"ibytedtos.com",
 	"video.twimg.com",
@@ -49,6 +73,10 @@ var DefaultVideoCDNSuffixes = []string{
 	"dmcdn.net",
 	"vimeocdn.com",
 	"live-video.net",
+	"sndcdn.com",
+	"jwpcdn.com",
+	"jwpsrv.com",
+	"brightcove.net",
 }
 
 // SocialVideoSuffixes are opt-in because these CDNs also serve images and attachments.
@@ -57,6 +85,7 @@ var SocialVideoSuffixes = []string{
 	"cdninstagram.com",
 	"cdn.discordapp.com",
 	"media.discordapp.net",
+	"sc-cdn.net",
 }
 
 // BuildSuffixes combines default video CDNs with optional social and validated custom domains.
@@ -105,12 +134,14 @@ func isSafeSuffix(d string) bool {
 	return !strings.Contains(d, "..") && !strings.HasPrefix(d, "-") && !strings.HasSuffix(d, "-")
 }
 
-// Config configures the driverless Tier 1.5 local PAC + HTTP CONNECT video pacer.
+// Config configures the driverless Tier 1.5 local PAC + HTTP CONNECT video and bulk pacer.
 type Config struct {
 	ListenAddr   string
 	CapMbps      float64
+	BulkCapMbps  float64 // Separate lane for OS/updater/launcher bulk downloads (0 = default, <0 = off)
 	BaselineMbps float64 // Used only to compute transparent estimated savings while saturated.
 	Suffixes     []string
+	BulkSuffixes []string
 	DialTimeout  time.Duration
 	allowTestNet bool // Unit tests only.
 }
@@ -118,34 +149,41 @@ type Config struct {
 // Stats reports real-time exact throughput and transparent estimated savings.
 type Stats struct {
 	PacedBytes       uint64
+	BulkPacedBytes   uint64
 	SavedEstBytes    uint64
 	ActiveTunnels    int64
 	LiveMbps         float64
 	CapMbps          float64
+	BulkCapMbps      float64
 	RejectedRequests uint64
 }
 
-// Server serves /proxy.pac and paces HTTP CONNECT tunnels exclusively for video CDN
-// hosts using lossless TCP receive-window backpressure (zero drivers, zero TLS MITM).
+// Server serves /proxy.pac and paces HTTP CONNECT tunnels exclusively for verified
+// video CDNs and separate bulk update/download CDNs using lossless TCP backpressure.
 type Server struct {
-	cfg      Config
-	suffixes []string
-	sem      chan struct{}
-	dialer   net.Dialer
+	cfg          Config
+	suffixes     []string
+	bulkSuffixes []string
+	sem          chan struct{}
+	dialer       net.Dialer
 
-	capMbpsBits  atomic.Uint64 // float64 bits
-	pacedBytes   atomic.Uint64
-	savedEst     atomic.Uint64
-	active       atomic.Int64
-	rejected     atomic.Uint64
-	throttledSec atomic.Bool
-	windowBytes  atomic.Uint64
-	liveMbpsBits atomic.Uint64 // float64 bits
-	boundAddr    atomic.Value  // string
+	capMbpsBits     atomic.Uint64 // float64 bits
+	bulkCapMbpsBits atomic.Uint64 // float64 bits
+	pacedBytes      atomic.Uint64
+	bulkPacedBytes  atomic.Uint64
+	savedEst        atomic.Uint64
+	active          atomic.Int64
+	rejected        atomic.Uint64
+	throttledSec    atomic.Bool
+	windowBytes     atomic.Uint64
+	liveMbpsBits    atomic.Uint64 // float64 bits
+	boundAddr       atomic.Value  // string
 
-	// Shared pacing clock across concurrent video tunnels so total stream rate stays capped.
-	paceMu    sync.Mutex
-	nextAvail time.Time
+	// Separate pacing clocks so bulk updates never starve smooth video streams.
+	paceMu        sync.Mutex
+	nextAvail     time.Time
+	bulkPaceMu    sync.Mutex
+	bulkNextAvail time.Time
 }
 
 func New(cfg Config) (*Server, error) {
@@ -185,20 +223,58 @@ func New(cfg Config) (*Server, error) {
 	if len(norm) == 0 {
 		return nil, fmt.Errorf("at least one video CDN suffix is required")
 	}
+	bulkCap := cfg.BulkCapMbps
+	if bulkCap == 0 {
+		bulkCap = DefaultBulkCapMbps
+	}
+	var bulkNorm []string
+	if bulkCap > 0 {
+		if math.IsNaN(bulkCap) || math.IsInf(bulkCap, 0) {
+			return nil, fmt.Errorf("bulk_cap_mbps must be finite, got %v", bulkCap)
+		}
+		rawBulk := cfg.BulkSuffixes
+		if len(rawBulk) == 0 && !cfg.allowTestNet {
+			rawBulk = DefaultBulkDownloadSuffixes
+		}
+		for _, s := range rawBulk {
+			s = strings.ToLower(strings.Trim(strings.TrimSpace(s), "."))
+			if s != "" {
+				bulkNorm = append(bulkNorm, s)
+			}
+		}
+	}
 
 	cfg.ListenAddr = addr
 	cfg.CapMbps = capMbps
+	cfg.BulkCapMbps = bulkCap
 	cfg.BaselineMbps = baseMbps
 	cfg.DialTimeout = timeout
 
 	s := &Server{
-		cfg:      cfg,
-		suffixes: norm,
-		sem:      make(chan struct{}, maxConcurrentConn),
-		dialer:   net.Dialer{Timeout: timeout},
+		cfg:          cfg,
+		suffixes:     norm,
+		bulkSuffixes: bulkNorm,
+		sem:          make(chan struct{}, maxConcurrentConn),
+		dialer:       net.Dialer{Timeout: timeout},
 	}
 	s.capMbpsBits.Store(math.Float64bits(capMbps))
+	if bulkCap > 0 {
+		s.bulkCapMbpsBits.Store(math.Float64bits(bulkCap))
+	}
 	return s, nil
+}
+
+// SetBulkCapMbps updates the background bulk download lane ceiling dynamically.
+func (s *Server) SetBulkCapMbps(mbps float64) error {
+	if math.IsNaN(mbps) || math.IsInf(mbps, 0) || mbps <= 0 {
+		return fmt.Errorf("bulk_cap_mbps must be finite and positive, got %v", mbps)
+	}
+	s.bulkCapMbpsBits.Store(math.Float64bits(mbps))
+	return nil
+}
+
+func (s *Server) BulkCapMbps() float64 {
+	return math.Float64frombits(s.bulkCapMbpsBits.Load())
 }
 
 // SetCapMbps updates the shared pacing ceiling dynamically without dropping active streams.
@@ -218,10 +294,12 @@ func (s *Server) CapMbps() float64 {
 func (s *Server) Stats() Stats {
 	return Stats{
 		PacedBytes:       s.pacedBytes.Load(),
+		BulkPacedBytes:   s.bulkPacedBytes.Load(),
 		SavedEstBytes:    s.savedEst.Load(),
 		ActiveTunnels:    s.active.Load(),
 		LiveMbps:         math.Float64frombits(s.liveMbpsBits.Load()),
 		CapMbps:          s.CapMbps(),
+		BulkCapMbps:      s.BulkCapMbps(),
 		RejectedRequests: s.rejected.Load(),
 	}
 }
@@ -232,10 +310,19 @@ func (s *Server) PACScript(proxyHostPort string) string {
 	b.WriteString("function FindProxyForURL(url, host) {\n")
 	b.WriteString("  var h = host.toLowerCase().replace(/\\.+$/, \"\");\n")
 	b.WriteString("  if (")
-	for i, suf := range s.suffixes {
-		if i > 0 {
+	first := true
+	for _, suf := range s.suffixes {
+		if !first {
 			b.WriteString(" || ")
 		}
+		first = false
+		fmt.Fprintf(&b, "dnsDomainIs(h, %q) || h === %q", "."+suf, suf)
+	}
+	for _, suf := range s.bulkSuffixes {
+		if !first {
+			b.WriteString(" || ")
+		}
+		first = false
 		fmt.Fprintf(&b, "dnsDomainIs(h, %q) || h === %q", "."+suf, suf)
 	}
 	b.WriteString(") {\n")
@@ -358,7 +445,8 @@ func (s *Server) handleConn(ctx context.Context, client net.Conn) {
 		_, _ = io.WriteString(client, "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
 		return
 	}
-	if !s.isAllowedHost(host) {
+	lane := s.classifyHost(host)
+	if lane == laneNone {
 		s.rejected.Add(1)
 		_, _ = io.WriteString(client, "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
 		return
@@ -378,9 +466,14 @@ func (s *Server) handleConn(ctx context.Context, client net.Conn) {
 	}
 	defer func() { _ = upstream.Close() }()
 
-	// Clear setup deadline for long-running video streams.
+	// Clear setup deadline for long-running video streams, but close both sides on shutdown.
 	_ = client.SetDeadline(time.Time{})
 	_ = upstream.SetDeadline(time.Time{})
+	stopCancel := context.AfterFunc(ctx, func() {
+		_ = client.Close()
+		_ = upstream.Close()
+	})
+	defer stopCancel()
 	if _, err := io.WriteString(client, "HTTP/1.1 200 Connection Established\r\n\r\n"); err != nil {
 		return
 	}
@@ -394,9 +487,9 @@ func (s *Server) handleConn(ctx context.Context, client net.Conn) {
 		_, _ = io.Copy(upstream, br)
 		errCh <- struct{}{}
 	}()
-	// Downstream media (CDN -> client) is paced to CapMbps with lossless backpressure.
+	// Downstream media or bulk downloads are paced on separate clocks so updates never starve video.
 	go func() {
-		s.copyPaced(ctx, client, upstream)
+		s.copyPaced(ctx, client, upstream, lane == laneBulk)
 		errCh <- struct{}{}
 	}()
 	<-errCh
@@ -409,7 +502,7 @@ var copyBufPool = sync.Pool{
 	},
 }
 
-func (s *Server) copyPaced(ctx context.Context, dst io.Writer, src io.Reader) {
+func (s *Server) copyPaced(ctx context.Context, dst io.Writer, src io.Reader, isBulk bool) {
 	bp := copyBufPool.Get().(*[]byte)
 	buf := *bp
 	defer copyBufPool.Put(bp)
@@ -426,9 +519,11 @@ func (s *Server) copyPaced(ctx context.Context, dst io.Writer, src io.Reader) {
 		}
 		n, err := src.Read(buf)
 		if n > 0 {
-			wait := s.reserveWait(n)
+			wait := s.reserveWait(n, isBulk)
 			if wait > 0 {
-				s.throttledSec.Store(true)
+				if !isBulk {
+					s.throttledSec.Store(true)
+				}
 				if timer == nil {
 					timer = time.NewTimer(wait)
 				} else {
@@ -448,8 +543,13 @@ func (s *Server) copyPaced(ctx context.Context, dst io.Writer, src io.Reader) {
 			}
 			wn, wErr := dst.Write(buf[:n])
 			if wn > 0 {
-				s.pacedBytes.Add(uint64(wn))
-				s.windowBytes.Add(uint64(wn))
+				if isBulk {
+					// Track bulk paced bytes separately; never inflate them into fake video savings.
+					s.bulkPacedBytes.Add(uint64(wn))
+				} else {
+					s.pacedBytes.Add(uint64(wn))
+					s.windowBytes.Add(uint64(wn))
+				}
 			}
 			if wErr != nil {
 				return
@@ -461,37 +561,66 @@ func (s *Server) copyPaced(ctx context.Context, dst io.Writer, src io.Reader) {
 	}
 }
 
-func (s *Server) reserveWait(n int) time.Duration {
-	bytesPerSec := (s.CapMbps() * 1_000_000.0) / 8.0
+func (s *Server) reserveWait(n int, isBulk bool) time.Duration {
+	var mbps float64
+	var mu *sync.Mutex
+	var next *time.Time
+	if isBulk {
+		mbps = s.BulkCapMbps()
+		mu = &s.bulkPaceMu
+		next = &s.bulkNextAvail
+	} else {
+		mbps = s.CapMbps()
+		mu = &s.paceMu
+		next = &s.nextAvail
+	}
+	bytesPerSec := (mbps * 1_000_000.0) / 8.0
 	if bytesPerSec <= 0 {
 		return 0
 	}
 	dur := time.Duration(float64(time.Second) * float64(n) / bytesPerSec)
 	now := time.Now()
-	s.paceMu.Lock()
-	if s.nextAvail.Before(now) {
-		s.nextAvail = now
+	mu.Lock()
+	if next.Before(now) {
+		*next = now
 	}
-	wait := s.nextAvail.Sub(now)
+	wait := next.Sub(now)
 	// Clamp runaway scheduling debt after bursts/cancellations so new tunnels never stall.
 	const maxDebt = 2 * time.Second
 	if wait > maxDebt {
-		s.nextAvail = now.Add(maxDebt)
+		*next = now.Add(maxDebt)
 		wait = maxDebt
 	}
-	s.nextAvail = s.nextAvail.Add(dur)
-	s.paceMu.Unlock()
+	*next = next.Add(dur)
+	mu.Unlock()
 	return wait
 }
 
-func (s *Server) isAllowedHost(host string) bool {
+type hostLane uint8
+
+const (
+	laneNone hostLane = iota
+	laneVideo
+	laneBulk
+)
+
+func (s *Server) classifyHost(host string) hostLane {
 	h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
 	for _, suf := range s.suffixes {
 		if h == suf || strings.HasSuffix(h, "."+suf) {
-			return true
+			return laneVideo
 		}
 	}
-	return false
+	for _, suf := range s.bulkSuffixes {
+		if h == suf || strings.HasSuffix(h, "."+suf) {
+			return laneBulk
+		}
+	}
+	return laneNone
+}
+
+func (s *Server) isAllowedHost(host string) bool {
+	return s.classifyHost(host) != laneNone
 }
 
 func (s *Server) dialChecked(ctx context.Context, host, port string) (net.Conn, error) {

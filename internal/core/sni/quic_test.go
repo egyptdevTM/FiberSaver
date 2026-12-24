@@ -84,3 +84,32 @@ func TestParseQUICv1InitialSNIRoundTrip(t *testing.T) {
 		t.Fatalf("got (%q, %v), want (rr2---sn-quic.googlevideo.com, true)", host, ok)
 	}
 }
+
+func TestExtractSNIFromQUICFramesWithACKAndSplitCrypto(t *testing.T) {
+	rec := buildClientHelloRecord("split-quic.googlevideo.com")
+	hello := rec[5:]
+	split := len(hello) / 2
+	part1 := hello[:split]
+	part2 := hello[split:]
+
+	var plain []byte
+	// Prepend an ACK frame (0x02): largest=5, delay=10, rangeCount=0, firstRange=2.
+	plain = append(plain, 0x02, 0x05, 0x0A, 0x00, 0x02)
+	// Emit second CRYPTO segment first (out of order).
+	plain = append(plain, 0x06)
+	plain = append(plain, byte(0x40|((split>>8)&0x3F)), byte(split))
+	plain = append(plain, byte(0x40|((len(part2)>>8)&0x3F)), byte(len(part2)))
+	plain = append(plain, part2...)
+	// Emit first CRYPTO segment second (offset 0).
+	plain = append(plain, 0x06, 0x00)
+	plain = append(plain, byte(0x40|((len(part1)>>8)&0x3F)), byte(len(part1)))
+	plain = append(plain, part1...)
+
+	host, ok, err := extractSNIFromQUICFrames(plain)
+	if err != nil {
+		t.Fatalf("extractSNIFromQUICFrames: %v", err)
+	}
+	if !ok || host != "split-quic.googlevideo.com" {
+		t.Fatalf("got (%q, %v), want (split-quic.googlevideo.com, true)", host, ok)
+	}
+}

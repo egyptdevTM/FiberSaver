@@ -248,6 +248,76 @@ func Catalog() []Spec {
 			Optional:  true,
 			Caveat:    "Caps unscheduled Windows BITS transfers to 2000 kbps (~2 Mbps).",
 		},
+		{
+			ID:        "win_search_web_off",
+			Label:     "Search Web Off",
+			Hive:      "HKLM",
+			Key:       `SOFTWARE\Policies\Microsoft\Windows\Windows Search`,
+			ValueName: "DisableWebSearch",
+			SaveValue: 1,
+			Optional:  true,
+			Caveat:    "Stops silent Bing web previews and prefetching while typing in Start search.",
+		},
+		{
+			ID:        "win_consumer_features_off",
+			Label:     "Promo Apps Off",
+			Hive:      "HKLM",
+			Key:       `SOFTWARE\Policies\Microsoft\Windows\CloudContent`,
+			ValueName: "DisableWindowsConsumerFeatures",
+			SaveValue: 1,
+			Optional:  true,
+			Caveat:    "Stops silent promoted Store app downloads in the background.",
+		},
+		{
+			ID:        "edge_sidebar_off",
+			Label:     "Edge Sidebar Off",
+			Hive:      "HKLM",
+			Key:       `SOFTWARE\Policies\Microsoft\Edge`,
+			ValueName: "HubsSidebarEnabled",
+			SaveValue: 0,
+			Optional:  true,
+			Caveat:    "Stops Edge sidebar background feeds, shopping checks, and Copilot prefetch.",
+		},
+		{
+			ID:        "edge_ntp_content_off",
+			Label:     "Edge News Feed",
+			Hive:      "HKLM",
+			Key:       `SOFTWARE\Policies\Microsoft\Edge`,
+			ValueName: "NewTabPageContentEnabled",
+			SaveValue: 0,
+			Optional:  true,
+			Caveat:    "Stops Edge New Tab from loading heavy MSN news and video feeds on every tab open.",
+		},
+		{
+			ID:        "edge_shopping_off",
+			Label:     "Edge Shopping",
+			Hive:      "HKLM",
+			Key:       `SOFTWARE\Policies\Microsoft\Edge`,
+			ValueName: "EdgeShoppingAssistantEnabled",
+			SaveValue: 0,
+			Optional:  true,
+			Caveat:    "Stops silent shopping price-check requests in Edge.",
+		},
+		{
+			ID:        "win_cloud_content_off",
+			Label:     "Spotlight Off",
+			Hive:      "HKLM",
+			Key:       `SOFTWARE\Policies\Microsoft\Windows\CloudContent`,
+			ValueName: "DisableCloudOptimizedContent",
+			SaveValue: 1,
+			Optional:  true,
+			Caveat:    "Stops silent 4K lock-screen Spotlight images and cloud tips downloads.",
+		},
+		{
+			ID:        "win_soft_landing_off",
+			Label:     "Win Tips Off",
+			Hive:      "HKLM",
+			Key:       `SOFTWARE\Policies\Microsoft\Windows\CloudContent`,
+			ValueName: "DisableSoftLanding",
+			SaveValue: 1,
+			Optional:  true,
+			Caveat:    "Stops silent Windows tips and promoted feature asset downloads.",
+		},
 	}
 }
 
@@ -275,7 +345,10 @@ func ValidateValue(id string, value uint32) error {
 			return fmt.Errorf("DODownloadMode must be 0 or 1, got %d", value)
 		}
 	}
-	if spec.ID == "chrome_quic_allowed" || spec.ID == "edge_quic_allowed" || spec.ID == "brave_quic_allowed" || spec.ID == "firefox_doh_disabled" {
+	if spec.ID == "chrome_quic_allowed" || spec.ID == "edge_quic_allowed" || spec.ID == "brave_quic_allowed" || spec.ID == "firefox_doh_disabled" ||
+		spec.ID == "win_search_web_off" || spec.ID == "win_consumer_features_off" || spec.ID == "edge_sidebar_off" ||
+		spec.ID == "edge_ntp_content_off" || spec.ID == "edge_shopping_off" ||
+		spec.ID == "win_cloud_content_off" || spec.ID == "win_soft_landing_off" {
 		if value != 0 && value != 1 {
 			return fmt.Errorf("%s must be 0 or 1, got %d", spec.ID, value)
 		}

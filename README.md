@@ -1,73 +1,83 @@
 # <img src="assets/fibersaver.svg" width="32" height="32" align="absmiddle" alt="FiberSaver"> FiberSaver
 
-Stretch your home or mobile internet quota on Windows and Android. No extra drivers, no spying, no ads, and one click to pause for games or undo everything.
+Stretch your home or mobile internet quota on Windows and Android (`v0.15.0`). No extra drivers in default mode, no spying, no ads, and one click to pause for games or undo everything.
 
-> بالعربي (مصر): برنامج مجاني وخفيف يساعدك تحافظ على باقة النت في البيت أو الموبايل: بيمنع الإعلانات، بينظم جودة الفيديو (`360p` لحد `1080p`)، وفيه زرار **وقّف للعب** وترجيع كل حاجة زي ما كانت في ثانية.
+> بالعربي (مصر): برنامج مجاني وخفيف يساعدك تحافظ على باقة النت في البيت أو الموبايل: بيمنع الإعلانات والتتبع، بينظم جودة الفيديو (`480p` للبيت و `360p` للهوت سبوت) وتحديثات البرامج والألعاب عشان الباقة تكمل معاك، وفيه زرار **وقّف للعب** وترجيع كل حاجة زي ما كانت في ثانية.
 
 ## Quick Start (Windows)
 1. Download `FiberSaver-*-win-x64-portable.zip` (or `win-arm64`) from [GitHub Releases](https://github.com/egyptdevTM/FiberSaver/releases) and extract it.
 2. Double-click `FiberSaver.exe` (it asks for administrator access once to protect your connection).
-3. Pick your monthly quota (`Cap GB`) and renewal day (`Renew day`), then choose video quality (`240p`, `360p`, `480p`, `720p`, or `1080p`). Right-click the tray for one-tap profiles (**WE Home**, **Vodafone Hotspot**, **Study**), **Auto Quality**, and **Social Video**.
-4. Playing a game? Tap **Pause for Games**. Need to check technical internals? Click **Details**.
-5. Protect Smart TVs, PlayStation, and iPhones too: see [docs/router_setup_egypt.md](docs/router_setup_egypt.md).
-6. Want to undo everything? Right-click the tray icon and choose **Revert Policies** or **Uninstall Service**.
+3. Pick your monthly quota (`Cap GB`) and renewal day (`Renew day`). Fresh installs start on **Max Saver** (`480p` smooth video on home fiber, `360p` on mobile hotspot, `hagezi-pro-plus` ad/tracker blocking, auto-learned safe video hosts, and a separate update/download pacing lane).
+4. Want to switch quality or modes? Choose `240p`, `360p`, `480p`, `720p`, or `1080p`, or right-click the tray for **Max Saver**, **WE Home**, **Vodafone Hotspot**, **Study**, **Balanced**, **Auto Quality**, and **Social Video**.
+5. Playing a game? Tap **Pause for Games**. It also pauses video and background download pacing immediately. Need technical details? Click **Details**.
+6. Protect Smart TVs, PlayStation, and iPhones too: see [docs/router_setup_egypt.md](docs/router_setup_egypt.md).
+7. Want to undo everything? Right-click the tray icon and choose **Revert Policies** or **Uninstall Service**.
 
 ## Android App (Kotlin, No Root)
-Build the native Kotlin Android APK (`dev.egyptdev.fibersaver`) on Google Colab using [FiberSaver_Android_Build.ipynb](FiberSaver_Android_Build.ipynb), or grab the latest APK from [GitHub Releases](https://github.com/egyptdevTM/FiberSaver/releases). Includes English and light Egyptian Arabic RTL, `360p` to `1080p` video saving, **Pause for Games**, a Quick Settings tile, and a collapsed **Details** section for technical info.
+Build the native Kotlin Android APK (`dev.egyptdev.fibersaver` `0.15.0`, `versionCode 150`) on Google Colab using [FiberSaver_Android_Build.ipynb](FiberSaver_Android_Build.ipynb), or grab the latest APK from [GitHub Releases](https://github.com/egyptdevTM/FiberSaver/releases). Includes:
+- English and light Egyptian Arabic RTL (`values-ar`)
+- Local DNS filtering defaulting to `hagezi-pro-plus` (16 MB max list cap, tab-separated hosts support, IP-literal Google DoH `https://8.8.8.8/dns-query`, per-upstream cooldown, UDP/53 failover)
+- Android 10+ (API 29+) `VpnService.Builder.setHttpProxy` enabled by default with fail-open `; DIRECT` PAC and an in-app toggle
+- Separate video pacing (`240p` to `1080p`) and bulk update download lane (`8.0 Mbps`)
+- Honest **Saved vs Used** card, one-tap **Boost Savings**, clickable top-5 data-burner shortcuts to app Data Usage settings, **Pause for Games**, and a Quick Settings tile
 
 ---
 
 ## For Developers
 
-Single-binary, driverless, HVCI-safe Tier 1 + Tier 1.5 Windows bandwidth saver built with Go 1.27 (`CGO_ENABLED=0`, zero WebView2/Electron/GPU overhead, `requireAdministrator` manifest with Common Controls v6 and Per-Monitor v2 DPI).
+Single-binary, driverless-default, HVCI-safe Tier 1 + Tier 1.5 Windows bandwidth saver (plus opt-in dynamic LGPLv3 Tier 2 `WinDivert 2.2.2`) built with Go 1.27 (`CGO_ENABLED=0`, zero WebView2/Electron/GPU overhead, `requireAdministrator` manifest with Common Controls v6 and Per-Monitor v2 DPI).
 
 One executable (`FiberSaver.exe`) provides every mode:
-- **Double-click (no args):** Native Win32 system tray icon (`x64` + `arm64`, `RT_ICON` 16..256 px) and double-buffered antialiased status UI (`CreateDIBSection` + ClearType Segoe UI, live light/dark + `WM_SETTINGCHANGE` + `WM_DPICHANGED`) with hero savings card, quota progress bar, inline custom Cap GB and Renewal Day editors, Ad Blocker / Video Saver / Pause toggle pills, `360p`/`480p`/`720p`/`1080p` segmented selector, collapsed **Details** toggle (showing `WFP`, `ETW`, `Def`, `QUIC`/`MTU`, meter counts, and heap/RAM), live Top Apps with category pills and bars, `Dashboard`, `Restart`, `Hide` (frees DIB buffer), plus full tray context menu (`QUIC Guard`, `Revert Policies`, `Uninstall Service`).
+- **Double-click (no args):** Native Win32 system tray icon (`x64` + `arm64`, `RT_ICON` 16..256 px) and double-buffered antialiased status UI (`CreateDIBSection` + ClearType Segoe UI, live light/dark + `WM_SETTINGCHANGE` + `WM_DPICHANGED`) with hero savings card, quota progress bar, inline custom Cap GB and Renewal Day editors, Ad Blocker / Video Saver / Pause toggle pills, `240p` to `1080p` segmented selector (unchecked and marked `Paused` during `Pause for Games`), collapsed **Details** toggle (showing `WFP`, `ETW`, `Def`, `QUIC`/`MTU`, meter counts, and heap/RAM), live Top Apps, `Dashboard`, `Restart`, `Hide` (frees DIB buffer), plus full tray context menu (`Max Saver`, `WE Home`, `Vodafone Hotspot`, `Study`, `Balanced`, `QUIC Guard`, `Revert Policies`, `Uninstall Service`).
 - **`-show`:** Launch tray and open the status window immediately.
-- **Windows SCM launch / `-service`:** Elevated background service (`GOMEMLIMIT=20MiB`, `GOGC=25`) running live `Microsoft-Windows-Kernel-Network` ETW per-PID accounting (8 MB ring, `recMu` isolated), `GetIfTable2` reconciliation clamped to physical NIC deltas, LAN exclusion, SQLite WAL rollups (90-day auto-prune + 7-day diagnostic prune), graceful shutdown flush, adaptive Tier 1.5 video pacing, optional Ethernet auto-metering, dynamic WFP session (`FWPM_SESSION_FLAG_DYNAMIC`), Defender RTP health monitoring, and SDDL-locked Named Pipe IPC (`\\.\pipe\FiberSaverService` with `FILE_FLAG_FIRST_PIPE_INSTANCE`, `PIPE_REJECT_REMOTE_CLIENTS`, and `ImpersonateNamedPipeClient`).
+- **Windows SCM launch / `-service`:** Elevated background service (`GOMEMLIMIT=20MiB`, `GOGC=25`) running live `Microsoft-Windows-Kernel-Network` ETW per-PID accounting (8 MB ring, `recMu` isolated), `GetIfTable2` reconciliation clamped to physical NIC deltas, LAN exclusion, SQLite WAL rollups (90-day auto-prune + 7-day diagnostic prune), graceful shutdown flush, adaptive Tier 1.5 video + bulk download pacing, auto-learned safe video hosts (capped at `64`, preserving banking/auth/gov/mail/payment/game deny-lists), download + upload burst detection (`500 MB` down / `250 MB` up in 5 min), dual-stack local DNS (`127.0.0.1:53` + best-effort `[::1]:53`), dynamic WFP session (`FWPM_SESSION_FLAG_DYNAMIC`), Defender RTP health monitoring, and SDDL-locked Named Pipe IPC (`\\.\pipe\FiberSaverService` with `FILE_FLAG_FIRST_PIPE_INSTANCE`, `PIPE_REJECT_REMOTE_CLIENTS`, and `ImpersonateNamedPipeClient`).
 - **`-console`:** Run the same service loop interactively in the foreground.
 - **`-install` / `-restart` / `-uninstall [-revert-policies]`:** Register, restart, or remove the `FiberSaver` Windows SCM service, with crash-3 recovery wired to `FiberSaver.exe -recover`.
-- **`-recover [-dry-run] [-revert-policies]`:** Fast `advapi32` NRPT cleanup (no PowerShell), DHCP restoration only on saved adapters, and reversible policy + browser `ProxySettings` + WinINet `AutoConfigURL` revert (with instant `InternetSetOptionW` refresh).
+- **`-recover [-dry-run] [-revert-policies]`:** Fast `advapi32` NRPT cleanup (no PowerShell), DHCP restoration only on saved adapters, and reversible policy + browser `ProxySettings` + WinINet `AutoConfigURL` (with `InternetSetOptionW` refresh) + Firefox `distribution/policies.json` + MTU revert.
 - **CLI subcommands:**
-  - `setup [-profile basic|balanced|strict] [-cap-gb N] [-renewal-day D] [-dry-run]`
+  - `setup [-profile basic|balanced|strict|max-saver|we-home|vodafone-hotspot|study] [-cap-gb N] [-renewal-day D] [-dry-run]`
   - `apps status` (live per-app protection layers across system background, browsers, cloud sync, desktop apps, and games)
-  - `fix quic status|probe|apply|revert [-apply-mtu] [-mtu auto|1492]` (live automatic zero-knowledge `ERR_QUIC_PROTOCOL_ERROR` guard: dynamic WFP UDP/443 block for instant zero-restart TCP/HTTP2 fallback + jitter-proof path MTU probing & reversible PPPoE/FTTH MTU self-healing on link switch; opt out via `"auto_fix_quic": false` or tray `QUIC Guard`)
+  - `fix quic status|probe|apply|revert [-apply-mtu] [-mtu auto|1492]` (live automatic `ERR_QUIC_PROTOCOL_ERROR` guard: dynamic WFP UDP/443 block + jitter-proof path MTU probing & reversible PPPoE/FTTH MTU self-healing)
+  - `tier2 status` (read-only opt-in LGPLv3 `WinDivert 2.2.2` safety-gate check: HVCI, anti-cheat, regular file `<= 16 MB`, constant-time SHA-256, dynamic 60 ms queue bytes)
   - `games status` (driverless anti-cheat guard status and safe launcher rate-cap hints)
-  - `dashboard [-pipe path]` (embedded on-demand localhost HTTP/1.1 dashboard, 0 MB idle, 256-bit token, English + Arabic RTL)
-  - `pac serve|apply-browsers|revert-browsers` (Tier 1.5 driverless video CDN PAC/CONNECT pacer + Chrome/Edge `ProxySettings` + WinINet `AutoConfigURL` with `InternetSetOptionW` refresh)
-  - `dns check|list-fetch|serve` (presets: `hagezi-pro`, `hagezi-pro-plus`, `hagezi-ultimate`, `hagezi-tif`, `oisd-big`; pointer-free sorted `domainIndex` keeping live service heap ~6.2 to 6.4 MB; bounded TTL response cache cuts repeat DoH round-trips; UDP + `TC=1` TCP retry + RFC 8484 DoH upstreams)
+  - `dashboard [-pipe path]` (embedded on-demand localhost HTTP/1.1 dashboard, 0 MB idle, 256-bit token, English + Arabic RTL, honest **Saved vs Used** bar, unmeasured bonus shield badge, top burning app, one-tap **Boost Savings**, separate warning/error banners, `Updates Slowed` exact counter)
+  - `pac serve|apply-browsers|revert-browsers` (Tier 1.5 driverless video CDN + separate bulk update/launcher download PAC/CONNECT pacer + Chrome/Edge/Brave `ProxySettings` + WinINet `AutoConfigURL`)
+  - `dns check|list-fetch|serve` (presets: `hagezi-pro`, `hagezi-pro-plus`, `hagezi-ultimate`, `hagezi-tif`, `oisd-big`; pointer-free sorted `domainIndex`; 4096-entry TTL-decrementing response cache keyed by `domain|qtype` requiring `QDCOUNT==1 && qclass==1 && ANCOUNT>0 && TTL>0`; RFC 2181 MSB-set TTL guard; dual-stack `[::1]:53`; UDP + `TC=1` TCP retry + RFC 8484 DoH upstreams with bootstrap IP literals and 10s cooldown)
   - `usage snapshot|status|prune|reset -yes`
-  - `policy list|plan|apply|revert|validate|backup-verify` (merges backups to preserve original pre-FiberSaver values)
+  - `policy list|plan|apply|revert|validate|backup-verify` (includes reversible background-suppression policies: `win_search_web_off`, `win_consumer_features_off`, `win_cloud_content_off`, `win_soft_landing_off`, `edge_sidebar_off`, `edge_ntp_content_off`, `edge_shopping_off`)
   - `meter status|ethernet|wifi`
   - `security check` (Defender RTP, HVCI, PE `WIN_CERTIFICATE` CVE-2013-3900 padding check, Authenticode)
-  - `update check|verify` (SHA-256 + Authenticode + PE padding check)
-  - `adapters [-all]`, `wfp check`, `diag [-out path]`, `selftest`, `bucket calc`, `quota eval`, `config init|show|set-cap|set-renewal`, `version`
+  - `update check|verify` (SHA-256 + Authenticode + PE padding check; strict public SSRF target guard rejecting CGNAT `100.64.0.0/10`, `0.0.0.0/8`, `240.0.0.0/4`, `255.255.255.255`)
+  - `adapters [-all]`, `wfp check`, `diag [-out path]`, `selftest`, `bucket calc`, `quota eval`, `config init|show|set-cap|set-renewal|set-isp-used|set-hourly-cap|profile`, `version`
 
 ## Layout
 - `cmd/fibersaver/`: Unified entry point building `FiberSaver.exe` (`-H=windowsgui` with `AttachConsole`).
-- `internal/dashboard/`: Embedded zero-dependency localhost dashboard (`ui.html` + token/Host/Origin guards).
-- `internal/service/`: Background engine (ETW + `GetIfTable2`, adaptive PAC cap, hot-toggle DNS/PAC, SQLite WAL, shutdown flush, daily prune).
+- `internal/dashboard/`: Embedded zero-dependency localhost dashboard (`ui.html` + token/Host/Origin guards + `/api/approve-host`).
+- `internal/service/`: Background engine (ETW + `GetIfTable2`, mutex-guarded burst/hourly/WFP guards, config-first rollback on IPC mutations, auto-learned safe video hosts, adaptive video + bulk caps, SQLite WAL, shutdown flush, daily prune).
 - `internal/ipc/`: JSON protocol and hardened Windows Named Pipe transport.
-- `internal/core/`: OS-agnostic logic across 16 packages (`accounting`, `appcover`, `bucket`, `config`, `dnsfilter`, `dnsproxy`, `etwparse`, `games`, `ledger`, `listfetch`, `pacproxy`, `policy`, `savings`, `selftest`, `sni`, `updater`; 21 total tested `internal/` packages including `dashboard`, `ipc`, `service`, `store/sqlite`, `winapi`).
+- `internal/core/`: OS-agnostic logic across 25 packages (`accounting`, `appcover`, `autocover`, `bucket`, `budget`, `burst`, `config`, `dnsfilter`, `dnsproxy`, `etwparse`, `games`, `hourly`, `lansync`, `ledger`, `listfetch`, `pacproxy`, `policy`, `savings`, `schedule`, `selftest`, `sni`, `tier2`, `updater`; 31 total tested packages including `dashboard`, `ipc`, `service`, `store/sqlite`, `winapi`, and `cmd/fibersaver`).
 - `internal/store/sqlite/`: Pure-Go SQLite WAL (`modernc.org/sqlite`) rollup store.
-- `internal/winapi/`: Win32 adapters (`GetIfTable2`, `GetExtendedTcpTable` service ownership, ETW, dynamic WFP + sublayer, 64-bit registry, `DusmSvc` / `netsh` metering, Chrome/Edge `ProxySettings` + WinINet `AutoConfigURL` with `InternetSetOptionW` refresh, anti-cheat/launcher detection, safe port-conflict killer, Defender read-only check, Authenticode + PE padding) with compile-time `amd64` ABI assertions.
-- `docs/`: `win32_contracts.md`, `tier15_pac_spec.md`.
+- `internal/winapi/`: Win32 adapters (`GetIfTable2`, `GetExtendedTcpTable` service ownership, ETW, dynamic WFP + sublayer, 64-bit registry, `DusmSvc` / `netsh` metering, Chrome/Edge/Brave `ProxySettings`, WinINet `AutoConfigURL`, Firefox `distribution/policies.json`, anti-cheat/launcher detection, safe port-conflict killer, Defender read-only check, Authenticode + PE padding, opt-in dynamic `WinDivert 2.2.2` loader with IPv4+IPv6 WAN filter and compile-time ABI assertions).
+- `docs/`: `win32_contracts.md`, `tier15_pac_spec.md`, `router_setup_egypt.md`, `release_signing.md`, `THIRD_PARTY_NOTICES.md`.
 
 ## Build & Quick Start
 ```powershell
-go test ./internal/...
+go test ./internal/... ./cmd/fibersaver
 go build -trimpath -ldflags="-H=windowsgui -s -w" -o bin/FiberSaver.exe ./cmd/fibersaver
 
-# Preview and apply reversible balanced setup (elevated)
-.\bin\FiberSaver.exe setup -profile balanced -dry-run
-.\bin\FiberSaver.exe setup -profile balanced
+# Preview and apply reversible max-saver setup (elevated)
+.\bin\FiberSaver.exe setup -profile max-saver -dry-run
+.\bin\FiberSaver.exe setup -profile max-saver
 
-# Undo all policy, browser proxy, and NRPT changes anytime
+# Check opt-in Tier 2 WinDivert 2.2.2 safety gate (read-only)
+.\bin\FiberSaver.exe tier2 status
+
+# Undo all policy, browser proxy, Firefox policies.json, MTU, and NRPT changes anytime
 .\bin\FiberSaver.exe -recover -revert-policies
 ```
 
 ## Security & Scope Note
-FiberSaver complements (does not replace) Microsoft Defender antivirus. It uses zero third-party kernel drivers in Tier 1/1.5, zero TLS MITM decryption, zero custom root certificates, and zero telemetry.
+FiberSaver complements (does not replace) Microsoft Defender antivirus. It uses zero third-party kernel drivers in default Tier 1/1.5 mode, zero TLS MITM decryption, zero custom root certificates, and zero telemetry. Opt-in Tier 2 (`WinDivert 2.2.2`, LGPLv3) is excluded from the base installer and gated behind explicit opt-in, HVCI off, SHA-256 verification, and active anti-cheat detection (see [docs/THIRD_PARTY_NOTICES.md](docs/THIRD_PARTY_NOTICES.md)).
 
 ## Code Signing Policy
 Free code signing will be applied via SignPath Foundation once public beta approval is complete (current development builds are unsigned).

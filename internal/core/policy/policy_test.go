@@ -45,11 +45,24 @@ func TestCatalogContainsCoreDefaults(t *testing.T) {
 		"brave_network_prediction",
 		"brave_quic_allowed",
 		"firefox_doh_disabled",
+		"win_search_web_off",
+		"win_consumer_features_off",
+		"edge_sidebar_off",
+		"edge_ntp_content_off",
+		"edge_shopping_off",
+		"win_cloud_content_off",
+		"win_soft_landing_off",
 	}
 	for _, id := range required {
 		if _, ok := Find(id); !ok {
 			t.Fatalf("catalog missing policy %q", id)
 		}
+	}
+	if err := ValidateValue("win_search_web_off", 2); err == nil {
+		t.Fatal("win_search_web_off=2 must be rejected")
+	}
+	if err := ValidateValue("edge_sidebar_off", 0); err != nil {
+		t.Fatalf("edge_sidebar_off=0 should be allowed: %v", err)
 	}
 }
 

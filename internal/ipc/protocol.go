@@ -20,7 +20,8 @@ type Request struct {
 	ISPUsedGB   float64  `json:"isp_used_gb,omitempty"`
 	HourlyCapGB *float64 `json:"hourly_cap_gb,omitempty"`
 	RenewalDay  int      `json:"renewal_day,omitempty"`
-	Profile    string  `json:"profile,omitempty"`
+	Profile     string   `json:"profile,omitempty"`
+	Host        string   `json:"host,omitempty"`
 }
 
 // TopProcessEntry summarizes billing-cycle usage for one process (PID 0 = unattributed).
@@ -45,6 +46,7 @@ type SavingsPayload struct {
 	DNSBlockedCount     uint64  `json:"dns_blocked_count"`
 	DNSSavedEstBytes    uint64  `json:"dns_saved_est_bytes"`
 	VideoPacedBytes     uint64  `json:"video_paced_bytes"`
+	BulkPacedBytes      uint64  `json:"bulk_paced_bytes,omitempty"`
 	VideoSavedEstBytes  uint64  `json:"video_saved_est_bytes"`
 	TotalSavedEstBytes  uint64  `json:"total_saved_est_bytes"`
 	QuotaSavedPct       float64 `json:"quota_saved_pct"`
@@ -52,6 +54,7 @@ type SavingsPayload struct {
 	ActiveVideoTunnels  int64   `json:"active_video_tunnels"`
 	VideoLiveMbps       float64 `json:"video_live_mbps"`
 	VideoCapMbps        float64 `json:"video_cap_mbps"`
+	BulkCapMbps         float64 `json:"bulk_cap_mbps,omitempty"`
 }
 
 // StatusPayload reports live service metrics, quota usage, and toggle state.
@@ -113,6 +116,13 @@ type StatusPayload struct {
 	HourlyWarning        string       `json:"hourly_warning,omitempty"`
 	NetworkTier          string       `json:"network_tier,omitempty"`
 	BurstAlert           *burst.Alert `json:"burst_alert,omitempty"`
+	ActivePolicyShields  []string     `json:"active_policy_shields,omitempty"`
+	SuggestedVideoHosts  []string     `json:"suggested_video_hosts,omitempty"`
+	TopAppName           string       `json:"top_app_name,omitempty"`
+	TopAppBytes          int64        `json:"top_app_bytes,omitempty"`
+	Tier2Allowed         bool         `json:"tier2_allowed,omitempty"`
+	Tier2Reason          string       `json:"tier2_reason,omitempty"`
+	Tier2QueueBytes      int64        `json:"tier2_queue_bytes,omitempty"`
 	ServiceAllocMB       float64      `json:"service_alloc_mb"`
 	ServiceSysMB     float64 `json:"service_sys_mb"`
 	LastSnapshotUnix int64   `json:"last_snapshot_unix"`

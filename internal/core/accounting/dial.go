@@ -26,7 +26,7 @@ func ValidatePublicHTTPSURL(u *url.URL, allowTestNet bool) error {
 	}
 	if !allowTestNet {
 		host := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(u.Hostname())), ".")
-		if ip, err := netip.ParseAddr(host); err == nil && !IsWANAddress(ip) {
+		if ip, err := netip.ParseAddr(host); err == nil && !IsPublicSSRFTarget(ip) {
 			return fmt.Errorf("blocked non-public IP %s", ip)
 		}
 		if host == "localhost" || strings.HasSuffix(host, ".localhost") ||
@@ -61,8 +61,8 @@ func dialValidatedIPs(ctx context.Context, dialer *net.Dialer, network, host, po
 		return nil, fmt.Errorf("no IP addresses resolved for %s", host)
 	}
 	for _, ip := range ips {
-		if !IsWANAddress(ip) {
-			return nil, fmt.Errorf("blocked non-WAN target %s (%s)", host, ip)
+		if !IsPublicSSRFTarget(ip) {
+			return nil, fmt.Errorf("blocked non-public target %s (%s)", host, ip)
 		}
 	}
 	var lastErr error

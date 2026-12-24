@@ -15,6 +15,9 @@ func TestValidatePublicHTTPSURL(t *testing.T) {
 		"https://user:pass@example.com/a",
 		"https://127.0.0.1/a",
 		"https://192.168.1.5/a",
+		"https://100.64.0.1/a",
+		"https://0.1.2.3/a",
+		"https://240.0.0.1/a",
 		"https://localhost/a",
 		"https://router.local/a",
 	}
@@ -42,8 +45,12 @@ func TestDialValidatedIPsBlocksPrivateAndEmpty(t *testing.T) {
 		netip.MustParseAddr("142.250.180.14"),
 		netip.MustParseAddr("192.168.1.1"),
 	}
-	if _, err := dialValidatedIPs(context.Background(), d, "tcp", "rebind.test", "443", mixed); err == nil || !strings.Contains(err.Error(), "blocked non-WAN") {
+	if _, err := dialValidatedIPs(context.Background(), d, "tcp", "rebind.test", "443", mixed); err == nil || !strings.Contains(err.Error(), "blocked non-public") {
 		t.Fatalf("expected SSRF block on mixed public/private IPs, got %v", err)
+	}
+	cgnat := []netip.Addr{netip.MustParseAddr("100.64.12.34")}
+	if _, err := dialValidatedIPs(context.Background(), d, "tcp", "cgnat.test", "443", cgnat); err == nil || !strings.Contains(err.Error(), "blocked non-public") {
+		t.Fatalf("expected CGNAT SSRF target to be blocked, got %v", err)
 	}
 	mappedPriv := []netip.Addr{netip.MustParseAddr("::ffff:127.0.0.1")}
 	if _, err := dialValidatedIPs(context.Background(), d, "tcp", "mapped.test", "443", mappedPriv); err == nil {

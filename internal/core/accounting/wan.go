@@ -33,6 +33,32 @@ func IsWANAddress(addr netip.Addr) bool {
 	return true
 }
 
+var (
+	prefixCGNAT    = netip.MustParsePrefix("100.64.0.0/10")
+	prefixThisNet  = netip.MustParsePrefix("0.0.0.0/8")
+	prefixReserved = netip.MustParsePrefix("240.0.0.0/4")
+	addrBroadcast  = netip.MustParseAddr("255.255.255.255")
+)
+
+// IsPublicSSRFTarget reports whether addr is safe for outbound HTTP/DoH/update
+// fetches. Stricter than IsWANAddress: also blocks CGNAT (100.64.0.0/10),
+// "this network" (0.0.0.0/8), reserved Class E (240.0.0.0/4), and broadcast.
+func IsPublicSSRFTarget(addr netip.Addr) bool {
+	if !IsWANAddress(addr) {
+		return false
+	}
+	unmapped := addr.Unmap()
+	if unmapped.Is4() {
+		if prefixCGNAT.Contains(unmapped) ||
+			prefixThisNet.Contains(unmapped) ||
+			prefixReserved.Contains(unmapped) ||
+			unmapped == addrBroadcast {
+			return false
+		}
+	}
+	return true
+}
+
 // PacketEvent represents one ETW byte sample after reading ProcessId from the
 // event payload (never from EVENT_HEADER.ProcessId).
 type PacketEvent struct {

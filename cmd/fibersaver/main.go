@@ -29,6 +29,7 @@ import (
 	"github.com/egyptdevTM/FiberSaver/internal/core/pacproxy"
 	"github.com/egyptdevTM/FiberSaver/internal/core/policy"
 	"github.com/egyptdevTM/FiberSaver/internal/core/selftest"
+	"github.com/egyptdevTM/FiberSaver/internal/core/tier2"
 	"github.com/egyptdevTM/FiberSaver/internal/core/updater"
 	"github.com/egyptdevTM/FiberSaver/internal/dashboard"
 	"github.com/egyptdevTM/FiberSaver/internal/ipc"
@@ -223,6 +224,8 @@ func main() {
 		os.Exit(runDashboard(os.Args[2:]))
 	case "wfp":
 		os.Exit(runWFP(os.Args[2:]))
+	case "tier2":
+		os.Exit(runTier2(os.Args[2:]))
 	case "security":
 		os.Exit(runSecurity(os.Args[2:]))
 	case "games":
@@ -318,6 +321,7 @@ func printUsage() {
 	fmt.Fprintln(os.Stderr, "  pac serve|apply-browsers|revert-browsers  Tier 1.5 video CDN PAC pacer")
 	fmt.Fprintln(os.Stderr, "  dashboard [-pipe path]          Serve embedded localhost dashboard (0 MB idle)")
 	fmt.Fprintln(os.Stderr, "  wfp check                       Open and close a dynamic WFP BFE session")
+	fmt.Fprintln(os.Stderr, "  tier2 status                    Check opt-in WinDivert 2.2.2 safety gate")
 	fmt.Fprintln(os.Stderr, "  security check                  Check Defender, HVCI, binary integrity, and threat list")
 	fmt.Fprintln(os.Stderr, "  games status                    Detect anti-cheats, active launchers, and safe cap hints")
 	fmt.Fprintln(os.Stderr, "  apps status                     Show live protection layers for all desktop apps/processes")
@@ -327,6 +331,15 @@ func printUsage() {
 	fmt.Fprintln(os.Stderr, "  update check -url <latest.json> Check static GitHub release manifest")
 	fmt.Fprintln(os.Stderr, "  bucket calc -rate-mbps [-mtu]   Calculate 60 ms dynamic queue vs fixed queues")
 	fmt.Fprintln(os.Stderr, "  quota eval -used-gb -cap-gb     Evaluate monthly quota threshold")
+}
+
+func isSamePath(a, b string) bool {
+	ca, errA := filepath.Abs(a)
+	cb, errB := filepath.Abs(b)
+	if errA != nil || errB != nil {
+		return strings.EqualFold(filepath.Clean(a), filepath.Clean(b))
+	}
+	return strings.EqualFold(filepath.Clean(ca), filepath.Clean(cb))
 }
 
 func defaultConfigPath() string {
@@ -372,6 +385,14 @@ func runConfig(args []string) int {
 				fmt.Fprintf(os.Stderr, "config already exists at %s (pass -force to overwrite)\n", *file)
 				return 1
 			}
+		}
+		if math.IsNaN(*capGB) || math.IsInf(*capGB, 0) || *capGB < 0.1 || *capGB > 100000 {
+			fmt.Fprintln(os.Stderr, "error: -cap-gb must be between 0.1 and 100000")
+			return 2
+		}
+		if *renewalDay < 1 || *renewalDay > 31 {
+			fmt.Fprintln(os.Stderr, "error: -renewal-day must be between 1 and 31")
+			return 2
 		}
 		cfg := config.Default(*dataDir)
 		cfg.CapGB = *capGB
@@ -424,18 +445,25 @@ func runConfig(args []string) int {
 			fmt.Fprintln(os.Stderr, "error: -renewal-day must be between 1 and 31")
 			return 2
 		}
-		ipcCtx, ipcCancel := context.WithTimeout(context.Background(), 2*time.Second)
-		resp, ipcErr := ipc.Call(ipcCtx, ipc.DefaultPipeName, ipc.Request{Cmd: "set_cap_gb", CapGB: *capGB})
-		if ipcErr == nil && resp.OK && *renewalDay != 0 {
-			rResp, rErr := ipc.Call(ipcCtx, ipc.DefaultPipeName, ipc.Request{Cmd: "set_renewal_day", RenewalDay: *renewalDay})
-			ipcCancel()
-			if rErr == nil && rResp.OK {
-				fmt.Printf("ok (live): cap set to %.1f GB renewal_day=%d\n", *capGB, *renewalDay)
-				return 0
+		useLive := isSamePath(*file, defaultConfigPath())
+		if useLive {
+			ipcCtx, ipcCancel := context.WithTimeout(context.Background(), 2*time.Second)
+			resp, ipcErr := ipc.Call(ipcCtx, ipc.DefaultPipeName, ipc.Request{Cmd: "set_cap_gb", CapGB: *capGB})
+			if ipcErr == nil && !resp.OK {
+				ipcCancel()
+				fmt.Fprintf(os.Stderr, "error: %s\n", resp.Error)
+				return 1
 			}
-			fmt.Fprintf(os.Stderr, "error updating live renewal_day (cap was updated to %.1f GB): %v %s\n", *capGB, rErr, rResp.Error)
-			return 1
-		} else {
+			if ipcErr == nil && resp.OK && *renewalDay != 0 {
+				rResp, rErr := ipc.Call(ipcCtx, ipc.DefaultPipeName, ipc.Request{Cmd: "set_renewal_day", RenewalDay: *renewalDay})
+				ipcCancel()
+				if rErr == nil && rResp.OK {
+					fmt.Printf("ok (live): cap set to %.1f GB renewal_day=%d\n", *capGB, *renewalDay)
+					return 0
+				}
+				fmt.Fprintf(os.Stderr, "error updating live renewal_day (cap was updated to %.1f GB): %v %s\n", *capGB, rErr, rResp.Error)
+				return 1
+			}
 			ipcCancel()
 			if ipcErr == nil && resp.OK {
 				fmt.Printf("ok (live): cap set to %.1f GB\n", *capGB)
@@ -469,16 +497,22 @@ func runConfig(args []string) int {
 			fmt.Fprintln(os.Stderr, "error: -day must be between 1 and 31")
 			return 2
 		}
-		ipcCtx, ipcCancel := context.WithTimeout(context.Background(), 2*time.Second)
-		resp, ipcErr := ipc.Call(ipcCtx, ipc.DefaultPipeName, ipc.Request{Cmd: "set_renewal_day", RenewalDay: *day})
-		ipcCancel()
-		if ipcErr == nil && resp.OK {
-			cycle := ""
-			if resp.Status != nil {
-				cycle = fmt.Sprintf(" (cycle %s to %s)", resp.Status.CycleStart, resp.Status.CycleEnd)
+		if isSamePath(*file, defaultConfigPath()) {
+			ipcCtx, ipcCancel := context.WithTimeout(context.Background(), 2*time.Second)
+			resp, ipcErr := ipc.Call(ipcCtx, ipc.DefaultPipeName, ipc.Request{Cmd: "set_renewal_day", RenewalDay: *day})
+			ipcCancel()
+			if ipcErr == nil && !resp.OK {
+				fmt.Fprintf(os.Stderr, "error: %s\n", resp.Error)
+				return 1
 			}
-			fmt.Printf("ok (live): renewal day set to %d%s\n", *day, cycle)
-			return 0
+			if ipcErr == nil && resp.OK {
+				cycle := ""
+				if resp.Status != nil {
+					cycle = fmt.Sprintf(" (cycle %s to %s)", resp.Status.CycleStart, resp.Status.CycleEnd)
+				}
+				fmt.Printf("ok (live): renewal day set to %d%s\n", *day, cycle)
+				return 0
+			}
 		}
 		cfg, _, err := loadConfigOrDefault(*file)
 		if err != nil {
@@ -519,8 +553,8 @@ func runConfig(args []string) int {
 		if err := fs.Parse(args[1:]); err != nil {
 			return 2
 		}
-		if math.IsNaN(*gb) || math.IsInf(*gb, 0) || *gb < 0 || *gb > 500 {
-			fmt.Fprintln(os.Stderr, "error: -gb must be between 0 and 500")
+		if math.IsNaN(*gb) || math.IsInf(*gb, 0) || (*gb != 0 && (*gb < 0.1 || *gb > 500)) {
+			fmt.Fprintln(os.Stderr, "error: -gb must be 0 (off) or between 0.1 and 500")
 			return 2
 		}
 		v := *gb
@@ -540,7 +574,7 @@ func runConfig(args []string) int {
 
 	case "profile":
 		if len(args) < 2 {
-			fmt.Fprintln(os.Stderr, "usage: config profile <we-home|vodafone-hotspot|study|balanced>")
+			fmt.Fprintln(os.Stderr, "usage: config profile <max-saver|we-home|vodafone-hotspot|study|balanced>")
 			return 2
 		}
 		prof := strings.ToLower(strings.TrimSpace(args[1]))
@@ -1396,6 +1430,10 @@ func runPAC(args []string) int {
 	if err := fs.Parse(args[1:]); err != nil {
 		return 2
 	}
+	if math.IsNaN(*capMbps) || math.IsInf(*capMbps, 0) || *capMbps <= 0 || *capMbps > 1000 {
+		fmt.Fprintln(os.Stderr, "error: -cap-mbps must be between 0 and 1000")
+		return 2
+	}
 	srv, err := pacproxy.New(pacproxy.Config{
 		ListenAddr: *listen,
 		CapMbps:    *capMbps,
@@ -1459,6 +1497,9 @@ func runDashboard(args []string) int {
 	srv.SetToggleSetter(func(ctx context.Context, cmd string, on bool) (ipc.Response, error) {
 		v := on
 		return ipc.Call(ctx, *pipeName, ipc.Request{Cmd: cmd, Value: &v})
+	})
+	srv.SetApproveHostSetter(func(ctx context.Context, host string) (ipc.Response, error) {
+		return ipc.Call(ctx, *pipeName, ipc.Request{Cmd: "approve_video_host", Host: host})
 	})
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -1589,6 +1630,37 @@ func runWFP(args []string) int {
 		return 1
 	}
 	fmt.Println("ok: opened and closed dynamic WFP session (FWPM_SESSION_FLAG_DYNAMIC)")
+	return 0
+}
+
+func runTier2(args []string) int {
+	if len(args) == 0 || args[0] != "status" {
+		fmt.Fprintln(os.Stderr, "usage: FiberSaver.exe tier2 status")
+		return 2
+	}
+	cfg, _, err := loadConfigOrDefault(defaultConfigPath())
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "error: %v\n", err)
+		return 1
+	}
+	reg := winapi.NewWindowsRegistry()
+	hvci, _ := winapi.HVCIEnabled(reg)
+	gs := winapi.DetectGameStatus()
+	dec := tier2.Evaluate(tier2.GateInput{
+		OptIn:           cfg.Tier2OptIn,
+		HVCIEnabled:     hvci,
+		AntiCheatActive: gs.AntiCheatRunning,
+		DLLPath:         cfg.Tier2DLLPath,
+		ExpectedSHA256:  cfg.Tier2ExpectedSHA256,
+		RateMbps:        cfg.PACCapMbps,
+		MTU:             1500,
+	})
+	fmt.Printf("Tier 2 (opt-in dynamic LGPLv3 WinDivert 2.2.2): allowed=%t\n", dec.Allowed)
+	fmt.Printf("Reason:      %s\n", dec.Reason)
+	if dec.QueueBytes > 0 {
+		fmt.Printf("Queue (60ms): %d bytes\n", dec.QueueBytes)
+	}
+	fmt.Println("Upstream:    https://github.com/basil00/Divert (excluded from base installer)")
 	return 0
 }
 

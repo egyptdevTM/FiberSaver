@@ -17,6 +17,9 @@ func TestDefaultAndSaveLoad(t *testing.T) {
 	if len(cfg.DNSUpstreams) == 0 || cfg.DNSUpstreams[0] != "https://8.8.8.8/dns-query" {
 		t.Fatalf("expected IP-literal Google DoH as default primary upstream, got %v", cfg.DNSUpstreams)
 	}
+	if cfg.Profile != "max-saver" || cfg.PACCapMbps != 2.0 || cfg.DNSBlocklistPreset != "hagezi-pro-plus" || !cfg.SocialVideo || !cfg.AutoQuality {
+		t.Fatalf("expected smooth max-saver defaults, got %+v", cfg)
+	}
 	cfg.CapGB = 500
 	cfg.RenewalDay = 15
 	cfg.CutoffEnabled = true

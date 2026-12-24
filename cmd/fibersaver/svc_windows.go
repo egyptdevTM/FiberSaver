@@ -277,11 +277,16 @@ func buildConfiguredDNSProxy(cfg config.Config) (*dnsproxy.Proxy, error) {
 	if cfg.StudyMode {
 		flt.SetExtraBlocked(dnsfilter.StudyModeDomains)
 	}
+	extraListen := ""
+	if listen == "127.0.0.1:53" {
+		extraListen = "[::1]:53"
+	}
 	proxy, err := dnsproxy.New(dnsproxy.Config{
-		ListenAddr:   listen,
-		Upstreams:    upstreams,
-		Timeout:      3 * time.Second,
-		AllowLANOnly: cfg.LANDNSEnabled,
+		ListenAddr:      listen,
+		ExtraListenAddr: extraListen,
+		Upstreams:       upstreams,
+		Timeout:         3 * time.Second,
+		AllowLANOnly:    cfg.LANDNSEnabled,
 	}, flt, dnsfilter.NewDomainCache())
 	if err != nil {
 		return nil, err

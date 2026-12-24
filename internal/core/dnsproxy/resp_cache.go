@@ -8,13 +8,14 @@ import (
 )
 
 const (
-	maxRespCacheEntries = 1024
+	maxRespCacheEntries = 4096
 	minCacheTTL         = 30 * time.Second
 	maxCacheTTL         = 3600 * time.Second
 )
 
 type cachedDNSResp struct {
 	wire      []byte
+	storedAt  time.Time
 	expiresAt time.Time
 }
 
@@ -62,8 +63,18 @@ func (c *respCache) get(req []byte, domain string, qtype uint16, now time.Time) 
 	if !ok || len(ent.wire) < dnsHeaderLen {
 		return nil, false
 	}
+	if !matchesEchoedQuestion(ent.wire, qtype, qclassIN) {
+		return nil, false
+	}
 	out := make([]byte, len(ent.wire))
 	copy(out, ent.wire)
+	elapsed := uint32(0)
+	if !ent.storedAt.IsZero() && now.After(ent.storedAt) {
+		elapsed = uint32(now.Sub(ent.storedAt) / time.Second)
+	}
+	if elapsed > 0 && !decrementRRTTLs(out, elapsed) {
+		return nil, false
+	}
 	// Rewrite transaction ID and preserve caller RD bit.
 	out[0], out[1] = req[0], req[1]
 	out[2] = (out[2] &^ 0x01) | (req[2] & 0x01)
@@ -78,8 +89,11 @@ func (c *respCache) put(domain string, qtype uint16, resp []byte, ttl time.Durat
 	if (resp[2]&0x80) == 0 || (resp[2]&0x02) != 0 || (resp[3]&0x0F) != 0 || binary.BigEndian.Uint16(resp[6:8]) == 0 {
 		return
 	}
+	if !matchesEchoedQuestion(resp, qtype, qclassIN) {
+		return
+	}
 	if ttl <= 0 {
-		ttl = minCacheTTL
+		return
 	}
 	if ttl < minCacheTTL {
 		ttl = minCacheTTL
@@ -106,6 +120,7 @@ func (c *respCache) put(domain string, qtype uint16, resp []byte, ttl time.Durat
 	}
 	c.entries[cacheKey(domain, qtype)] = cachedDNSResp{
 		wire:      buf,
+		storedAt:  now,
 		expiresAt: now.Add(ttl),
 	}
 	c.mu.Unlock()
@@ -115,6 +130,60 @@ func (c *respCache) clear() {
 	c.mu.Lock()
 	clear(c.entries)
 	c.mu.Unlock()
+}
+
+func matchesEchoedQuestion(resp []byte, wantType, wantClass uint16) bool {
+	if len(resp) < dnsHeaderLen {
+		return false
+	}
+	if binary.BigEndian.Uint16(resp[4:6]) != 1 {
+		return false
+	}
+	next, err := skipName(resp, dnsHeaderLen)
+	if err != nil || next+4 > len(resp) {
+		return false
+	}
+	return binary.BigEndian.Uint16(resp[next:next+2]) == wantType &&
+		binary.BigEndian.Uint16(resp[next+2:next+4]) == wantClass
+}
+
+func decrementRRTTLs(msg []byte, elapsedSec uint32) bool {
+	qd := int(binary.BigEndian.Uint16(msg[4:6]))
+	an := int(binary.BigEndian.Uint16(msg[6:8]))
+	ns := int(binary.BigEndian.Uint16(msg[8:10]))
+	ar := int(binary.BigEndian.Uint16(msg[10:12]))
+	off := dnsHeaderLen
+	for i := 0; i < qd; i++ {
+		next, err := skipName(msg, off)
+		if err != nil || next+4 > len(msg) {
+			return false
+		}
+		off = next + 4
+	}
+	total := an + ns + ar
+	for i := 0; i < total; i++ {
+		next, err := skipName(msg, off)
+		if err != nil || next+10 > len(msg) {
+			return false
+		}
+		rtype := binary.BigEndian.Uint16(msg[next : next+2])
+		rdLen := int(binary.BigEndian.Uint16(msg[next+8 : next+10]))
+		end := next + 10 + rdLen
+		if end > len(msg) {
+			return false
+		}
+		// Leave EDNS0 OPT pseudo-RR (type 41) untouched because its TTL field carries flags/version.
+		if rtype != 41 {
+			ttl := binary.BigEndian.Uint32(msg[next+4 : next+8])
+			if ttl&0x80000000 != 0 || ttl <= elapsedSec {
+				binary.BigEndian.PutUint32(msg[next+4:next+8], 0)
+			} else {
+				binary.BigEndian.PutUint32(msg[next+4:next+8], ttl-elapsedSec)
+			}
+		}
+		off = end
+	}
+	return true
 }
 
 // parseQuestionType reads the QTYPE immediately preceding qEnd
@@ -133,20 +202,20 @@ func parseQuestionClass(req []byte, qEnd int) uint16 {
 	return binary.BigEndian.Uint16(req[qEnd-2 : qEnd])
 }
 
-func parseMinAnswerTTL(resp []byte) time.Duration {
+func parseMinAnswerTTL(resp []byte) (time.Duration, bool) {
 	if len(resp) < dnsHeaderLen {
-		return 0
+		return 0, false
 	}
 	qd := int(binary.BigEndian.Uint16(resp[4:6]))
 	an := int(binary.BigEndian.Uint16(resp[6:8]))
 	if an == 0 {
-		return 0
+		return 0, false
 	}
 	off := dnsHeaderLen
 	for i := 0; i < qd; i++ {
 		next, err := skipName(resp, off)
 		if err != nil || next+4 > len(resp) {
-			return 0
+			return 0, false
 		}
 		off = next + 4
 	}
@@ -155,27 +224,27 @@ func parseMinAnswerTTL(resp []byte) time.Duration {
 	for i := 0; i < an; i++ {
 		next, err := skipName(resp, off)
 		if err != nil || next+10 > len(resp) {
-			break
+			return 0, false
 		}
 		ttl := binary.BigEndian.Uint32(resp[next+4 : next+8])
 		// RFC 2181 section 8: TTLs with the MSB set must be treated as 0.
 		if ttl&0x80000000 != 0 {
-			ttl = 0
+			return 0, false
 		}
 		rdLen := int(binary.BigEndian.Uint16(resp[next+8 : next+10]))
 		off = next + 10 + rdLen
 		if off > len(resp) {
-			break
+			return 0, false
 		}
 		if !found || ttl < minTTL {
 			minTTL = ttl
 			found = true
 		}
 	}
-	if !found {
-		return 0
+	if !found || minTTL == 0 {
+		return 0, false
 	}
-	return time.Duration(minTTL) * time.Second
+	return time.Duration(minTTL) * time.Second, true
 }
 
 func skipName(msg []byte, off int) (int, error) {

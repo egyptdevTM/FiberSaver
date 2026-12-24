@@ -115,4 +115,33 @@ func TestDashboardAuthAndHostGuard(t *testing.T) {
 	if res.StatusCode != http.StatusBadRequest {
 		t.Fatalf("invalid POST /api/renewal status = %d, want 400", res.StatusCode)
 	}
+
+	// max-saver profile and approve-host endpoints.
+	var gotProf string
+	srv.SetProfileSetter(func(_ context.Context, prof string) (ipc.Response, error) {
+		gotProf = prof
+		return ipc.Response{OK: true}, nil
+	})
+	res, err = http.Post(base+"/api/profile?t="+srv.token, "application/json", strings.NewReader(`{"profile":"max-saver"}`))
+	if err != nil {
+		t.Fatalf("POST /api/profile: %v", err)
+	}
+	_ = res.Body.Close()
+	if res.StatusCode != http.StatusOK || gotProf != "max-saver" {
+		t.Fatalf("POST /api/profile = (%d, %q), want (200, max-saver)", res.StatusCode, gotProf)
+	}
+
+	var gotHost string
+	srv.SetApproveHostSetter(func(_ context.Context, host string) (ipc.Response, error) {
+		gotHost = host
+		return ipc.Response{OK: true}, nil
+	})
+	res, err = http.Post(base+"/api/approve-host?t="+srv.token, "application/json", strings.NewReader(`{"host":"video.example.org"}`))
+	if err != nil {
+		t.Fatalf("POST /api/approve-host: %v", err)
+	}
+	_ = res.Body.Close()
+	if res.StatusCode != http.StatusOK || gotHost != "video.example.org" {
+		t.Fatalf("POST /api/approve-host = (%d, %q), want (200, video.example.org)", res.StatusCode, gotHost)
+	}
 }

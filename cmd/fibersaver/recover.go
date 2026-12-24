@@ -86,6 +86,15 @@ func runRecover(dataDir string, dryRun, revertPolicies bool) int {
 				fmt.Printf("browser DoH: reverted %d entries\n", n)
 			}
 		}
+		ffBackupPath := filepath.Join(dataDir, "backups", "firefox-policies-backup.json")
+		if _, statErr := os.Stat(ffBackupPath); statErr == nil && !dryRun {
+			if reverted, fErr := winapi.RevertFirefoxPolicies(ffBackupPath); fErr != nil {
+				fmt.Fprintf(os.Stderr, "error: revert Firefox policies: %v\n", fErr)
+				failed = true
+			} else if reverted {
+				fmt.Println("firefox policies: reverted distribution/policies.json")
+			}
+		}
 	}
 
 	if failed {

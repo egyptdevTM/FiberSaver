@@ -51,12 +51,13 @@ type Stats struct {
 // Config configures the local fail-open UDP/TCP DNS proxy.
 // Upstreams accept either host:port (UDP with TC=1 TCP retry) or https://... (RFC 8484 DoH).
 type Config struct {
-	ListenAddr   string
-	Upstreams    []string // Primary/fallback upstream resolvers
-	LANUpstreams []string // DHCP/router resolvers used for .local and .home.arpa
-	Timeout      time.Duration
-	AllowLANOnly bool // Reject non-RFC1918/non-local clients so LAN DNS mode never acts as an open resolver.
-	allowTestDoH bool // Unit tests only.
+	ListenAddr      string
+	ExtraListenAddr string // Optional best-effort secondary listen address (e.g. "[::1]:53")
+	Upstreams       []string // Primary/fallback upstream resolvers
+	LANUpstreams    []string // DHCP/router resolvers used for .local and .home.arpa
+	Timeout         time.Duration
+	AllowLANOnly    bool // Reject non-RFC1918/non-local clients so LAN DNS mode never acts as an open resolver.
+	allowTestDoH    bool // Unit tests only.
 }
 
 func isLocalClientAddr(addr net.Addr) bool {
@@ -182,12 +183,34 @@ func (p *Proxy) ReloadBlocklist(path string) error {
 	return nil
 }
 
+// CachedDomains returns unique unexpired domain names currently held in the DNS domain cache.
+func (p *Proxy) CachedDomains(now time.Time) []string {
+	if p.cache == nil {
+		return nil
+	}
+	return p.cache.Domains(now)
+}
+
 // Serve binds ListenAddr, signals the bound address via ready (if non-nil),
 // and handles queries until ctx is cancelled.
 func (p *Proxy) Serve(ctx context.Context, ready chan<- string) error {
-	pc, err := net.ListenPacket("udp", p.cfg.ListenAddr)
+	if strings.TrimSpace(p.cfg.ExtraListenAddr) != "" {
+		go p.serveExtraBestEffort(ctx, p.cfg.ExtraListenAddr)
+	}
+	return p.serveUDP(ctx, p.cfg.ListenAddr, ready)
+}
+
+func (p *Proxy) serveExtraBestEffort(ctx context.Context, addr string) {
+	go func() {
+		_ = p.serveTCP(ctx, addr, nil)
+	}()
+	_ = p.serveUDP(ctx, addr, nil)
+}
+
+func (p *Proxy) serveUDP(ctx context.Context, listenAddr string, ready chan<- string) error {
+	pc, err := net.ListenPacket("udp", listenAddr)
 	if err != nil {
-		return fmt.Errorf("listen UDP %s: %w", p.cfg.ListenAddr, err)
+		return fmt.Errorf("listen UDP %s: %w", listenAddr, err)
 	}
 	defer func() { _ = pc.Close() }()
 
@@ -231,9 +254,13 @@ func (p *Proxy) Serve(ctx context.Context, ready chan<- string) error {
 // ServeTCP accepts RFC 1035 length-prefixed DNS-over-TCP queries on ListenAddr
 // (used by clients when responses truncate over UDP or for large DNSSEC answers).
 func (p *Proxy) ServeTCP(ctx context.Context, ready chan<- string) error {
-	ln, err := net.Listen("tcp", p.cfg.ListenAddr)
+	return p.serveTCP(ctx, p.cfg.ListenAddr, ready)
+}
+
+func (p *Proxy) serveTCP(ctx context.Context, listenAddr string, ready chan<- string) error {
+	ln, err := net.Listen("tcp", listenAddr)
 	if err != nil {
-		return fmt.Errorf("listen TCP %s: %w", p.cfg.ListenAddr, err)
+		return fmt.Errorf("listen TCP %s: %w", listenAddr, err)
 	}
 	defer func() { _ = ln.Close() }()
 
@@ -253,6 +280,11 @@ func (p *Proxy) ServeTCP(ctx context.Context, ready chan<- string) error {
 				return nil
 			}
 			p.errCount.Add(1)
+			continue
+		}
+		if p.cfg.AllowLANOnly && !isLocalClientAddr(conn.RemoteAddr()) {
+			p.errCount.Add(1)
+			_ = conn.Close()
 			continue
 		}
 		select {
@@ -361,7 +393,9 @@ func (p *Proxy) ProcessQuery(ctx context.Context, req []byte) []byte {
 		if cacheableQuery && len(resp) >= dnsHeaderLen &&
 			(resp[2]&0x80) != 0 && (resp[2]&0x02) == 0 && (resp[3]&0x0F) == 0 &&
 			binary.BigEndian.Uint16(resp[6:8]) > 0 {
-			p.respCache.put(domain, qtype, resp, parseMinAnswerTTL(resp), now)
+			if ttl, ok := parseMinAnswerTTL(resp); ok && ttl > 0 {
+				p.respCache.put(domain, qtype, resp, ttl, now)
+			}
 		}
 		return resp
 	}
@@ -473,14 +507,24 @@ func (p *Proxy) forwardFailOpen(ctx context.Context, req []byte, qEnd int, domai
 	return buildErrorResponse(req, qEnd, rcodeServFail)
 }
 
+func (p *Proxy) connDeadline(ctx context.Context) time.Time {
+	dl := time.Now().Add(p.cfg.Timeout)
+	if ctxDL, ok := ctx.Deadline(); ok && ctxDL.Before(dl) {
+		return ctxDL
+	}
+	return dl
+}
+
 func (p *Proxy) exchangeUDP(ctx context.Context, upstream string, req []byte) ([]byte, error) {
 	conn, err := p.dialer.DialContext(ctx, "udp", upstream)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = conn.Close() }()
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stop()
 
-	if err := conn.SetDeadline(time.Now().Add(p.cfg.Timeout)); err != nil {
+	if err := conn.SetDeadline(p.connDeadline(ctx)); err != nil {
 		return nil, err
 	}
 	if _, err := conn.Write(req); err != nil {
@@ -506,8 +550,10 @@ func (p *Proxy) exchangeTCP(ctx context.Context, upstream string, req []byte) ([
 		return nil, err
 	}
 	defer func() { _ = conn.Close() }()
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stop()
 
-	if err := conn.SetDeadline(time.Now().Add(p.cfg.Timeout)); err != nil {
+	if err := conn.SetDeadline(p.connDeadline(ctx)); err != nil {
 		return nil, err
 	}
 	frame := make([]byte, 2+len(req))
@@ -562,7 +608,15 @@ func (p *Proxy) recordAnswers(resp []byte, queryDomain string, now time.Time) {
 		}
 		rtype := binary.BigEndian.Uint16(resp[next : next+2])
 		rclass := binary.BigEndian.Uint16(resp[next+2 : next+4])
-		ttl := time.Duration(binary.BigEndian.Uint32(resp[next+4:next+8])) * time.Second
+		rawTTL := binary.BigEndian.Uint32(resp[next+4 : next+8])
+		// RFC 2181 section 8: TTLs with MSB set must be treated as 0.
+		if rawTTL&0x80000000 != 0 {
+			rawTTL = 0
+		}
+		ttl := time.Duration(rawTTL) * time.Second
+		if ttl > maxCacheTTL {
+			ttl = maxCacheTTL
+		}
 		rdLen := int(binary.BigEndian.Uint16(resp[next+8 : next+10]))
 		rdataStart := next + 10
 		rdataEnd := rdataStart + rdLen
@@ -609,8 +663,10 @@ func readName(pkt []byte, offset int) (string, int, error) {
 	cur := offset
 	next := offset
 	jumped := false
+	ptrHops := 0
+	wireLen := 0
 
-	for hops := 0; hops < maxPtrHops; hops++ {
+	for {
 		if cur >= len(pkt) {
 			return "", 0, fmt.Errorf("truncated dns name")
 		}
@@ -622,6 +678,10 @@ func readName(pkt []byte, offset int) (string, int, error) {
 			return strings.Join(labels, "."), next, nil
 		}
 		if length&0xC0 == 0xC0 {
+			ptrHops++
+			if ptrHops > maxPtrHops {
+				return "", 0, fmt.Errorf("dns compression pointer loop detected")
+			}
 			if cur+1 >= len(pkt) {
 				return "", 0, fmt.Errorf("truncated dns compression pointer")
 			}
@@ -640,6 +700,11 @@ func readName(pkt []byte, offset int) (string, int, error) {
 		if length&0xC0 != 0 {
 			return "", 0, fmt.Errorf("invalid dns label prefix 0x%02x", length)
 		}
+		wireLen += 1 + length
+		// RFC 1035 max wire name length is 255 bytes including terminating zero byte.
+		if wireLen >= 255 {
+			return "", 0, fmt.Errorf("dns name exceeds maximum length")
+		}
 		cur++
 		if cur+length > len(pkt) {
 			return "", 0, fmt.Errorf("truncated dns label")
@@ -647,7 +712,6 @@ func readName(pkt []byte, offset int) (string, int, error) {
 		labels = append(labels, string(pkt[cur:cur+length]))
 		cur += length
 	}
-	return "", 0, fmt.Errorf("dns compression pointer loop detected")
 }
 
 func buildErrorResponse(req []byte, questionEnd int, rcode byte) []byte {
@@ -665,6 +729,9 @@ func buildErrorResponse(req []byte, questionEnd int, rcode byte) []byte {
 	resp[3] = 0x80 | (rcode & 0x0F)
 	if questionEnd == dnsHeaderLen {
 		resp[4], resp[5] = 0, 0
+	} else {
+		// Only the first question is echoed into error replies.
+		resp[4], resp[5] = 0, 1
 	}
 	resp[6], resp[7] = 0, 0
 	resp[8], resp[9] = 0, 0

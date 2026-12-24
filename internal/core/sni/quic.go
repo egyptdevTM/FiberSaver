@@ -150,6 +150,13 @@ func ParseQUICv1InitialSNI(pkt []byte) (string, bool, error) {
 }
 
 func extractSNIFromQUICFrames(plain []byte) (string, bool, error) {
+	const maxCryptoBuf = 16 * 1024
+	type cryptoSeg struct {
+		off  uint64
+		data []byte
+	}
+	var segs []cryptoSeg
+
 	pos := 0
 	for pos < len(plain) {
 		ft := plain[pos]
@@ -157,7 +164,51 @@ func extractSNIFromQUICFrames(plain []byte) (string, bool, error) {
 		if ft == 0x00 || ft == 0x01 { // PADDING / PING
 			continue
 		}
-		if ft != 0x06 { // CRYPTO frame
+		if ft == 0x02 || ft == 0x03 { // ACK (with or without ECN counts)
+			_, n, err := readVarInt(plain[pos:]) // Largest Acknowledged
+			if err != nil {
+				return "", false, err
+			}
+			pos += n
+			_, n, err = readVarInt(plain[pos:]) // ACK Delay
+			if err != nil {
+				return "", false, err
+			}
+			pos += n
+			rangeCount, n, err := readVarInt(plain[pos:]) // ACK Range Count
+			if err != nil {
+				return "", false, err
+			}
+			pos += n
+			_, n, err = readVarInt(plain[pos:]) // First ACK Range
+			if err != nil {
+				return "", false, err
+			}
+			pos += n
+			for r := uint64(0); r < rangeCount; r++ {
+				_, n, err = readVarInt(plain[pos:]) // Gap
+				if err != nil {
+					return "", false, err
+				}
+				pos += n
+				_, n, err = readVarInt(plain[pos:]) // ACK Range Length
+				if err != nil {
+					return "", false, err
+				}
+				pos += n
+			}
+			if ft == 0x03 {
+				for e := 0; e < 3; e++ { // ECT(0), ECT(1), ECN-CE
+					_, n, err = readVarInt(plain[pos:])
+					if err != nil {
+						return "", false, err
+					}
+					pos += n
+				}
+			}
+			continue
+		}
+		if ft != 0x06 { // Only CRYPTO carries ClientHello inside Initial
 			break
 		}
 		off, n, err := readVarInt(plain[pos:])
@@ -173,12 +224,56 @@ func extractSNIFromQUICFrames(plain []byte) (string, bool, error) {
 		if uint64(pos)+flen > uint64(len(plain)) {
 			return "", false, fmt.Errorf("truncated QUIC CRYPTO frame")
 		}
-		if off == 0 && flen >= 4 {
-			return parseHandshakeClientHello(plain[pos : pos+int(flen)])
+		if off < maxCryptoBuf && flen > 0 {
+			end := off + flen
+			if end > maxCryptoBuf {
+				flen = maxCryptoBuf - off
+			}
+			segs = append(segs, cryptoSeg{off: off, data: plain[pos : pos+int(flen)]})
 		}
 		pos += int(flen)
 	}
-	return "", false, nil
+
+	if len(segs) == 0 {
+		return "", false, nil
+	}
+	// Fast path: single segment starting at offset 0.
+	if len(segs) == 1 && segs[0].off == 0 {
+		if len(segs[0].data) < 4 {
+			return "", false, nil
+		}
+		return parseHandshakeClientHello(segs[0].data)
+	}
+	// Reassemble split or out-of-order CRYPTO frames into a contiguous buffer from offset 0.
+	var maxEnd uint64
+	for _, s := range segs {
+		if e := s.off + uint64(len(s.data)); e > maxEnd {
+			maxEnd = e
+		}
+	}
+	if maxEnd > maxCryptoBuf {
+		maxEnd = maxCryptoBuf
+	}
+	buf := make([]byte, maxEnd)
+	filled := make([]bool, maxEnd)
+	for _, s := range segs {
+		for i, b := range s.data {
+			idx := int(s.off) + i
+			if idx >= len(buf) {
+				break
+			}
+			buf[idx] = b
+			filled[idx] = true
+		}
+	}
+	contig := 0
+	for contig < len(filled) && filled[contig] {
+		contig++
+	}
+	if contig < 4 {
+		return "", false, nil
+	}
+	return parseHandshakeClientHello(buf[:contig])
 }
 
 func readVarInt(b []byte) (uint64, int, error) {
