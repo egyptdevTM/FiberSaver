@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"sync"
+	"time"
 )
 
 // Constants used to compute transparent, conservative estimates alongside exact counters.
@@ -15,7 +16,26 @@ const (
 	// DefaultVideoBaselineMbps represents a realistic unthrottled HD desktop ABR
 	// baseline avoided when a paced video CDN tunnel is actively constrained.
 	DefaultVideoBaselineMbps float64 = 8.0
+
+	// IdleRateThresholdBytesPerMin marks periods under 1 MB/min (~60 MB/hr) as idle shielding.
+	IdleRateThresholdBytesPerMin float64 = 1_000_000.0
+	rateWindowMinDuration                = 10 * time.Second
+	rateWindowMaxDuration                = 10 * time.Minute
+	maxRateSamples                       = 16
 )
+
+const (
+	RateStateWarming = "warming"
+	RateStateIdle    = "idle"
+	RateStateSaving  = "saving"
+	RateStateUsing   = "using"
+)
+
+type rateSample struct {
+	at    time.Time
+	used  uint64
+	saved uint64
+}
 
 // PersistedState is stored under SQLite meta so cycle savings survive restarts.
 type PersistedState struct {
@@ -43,6 +63,11 @@ type Snapshot struct {
 	DNSSavedEstBytes   uint64
 	VideoSavedEstBytes uint64
 	TotalSavedEstBytes uint64
+
+	// Rolling live rate (measured deltas over recent snapshots):
+	UsedBytesPerMin  float64
+	SavedBytesPerMin float64
+	RateState        string
 }
 
 // Tracker aggregates real-time exact counters and conservative estimated savings
@@ -63,6 +88,7 @@ type Tracker struct {
 	activeVideo      int64
 	videoLiveMbps    float64
 	videoCapMbps     float64
+	rateSamples      []rateSample
 }
 
 func NewTracker(cycleStart string) *Tracker {
@@ -136,6 +162,57 @@ func (t *Tracker) RollCycle(currentCycleStart string) {
 	t.videoSavedBase = 0
 	t.videoSavedOffset += t.videoSavedLive
 	t.videoSavedLive = 0
+	t.rateSamples = nil
+}
+
+// RecordRateSample appends an honest (used, saved) observation for rolling rate computation.
+// Non-monotonic resets (e.g. cycle rollover or ISP sync) clear prior samples cleanly.
+func (t *Tracker) RecordRateSample(now time.Time, usedBytes, savedEstBytes uint64) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if n := len(t.rateSamples); n > 0 {
+		last := t.rateSamples[n-1]
+		if !now.After(last.at) || usedBytes < last.used || savedEstBytes < last.saved {
+			t.rateSamples = t.rateSamples[:0]
+		}
+	}
+	t.rateSamples = append(t.rateSamples, rateSample{at: now, used: usedBytes, saved: savedEstBytes})
+	cutoff := now.Add(-rateWindowMaxDuration)
+	keep := 0
+	for keep < len(t.rateSamples)-1 && t.rateSamples[keep].at.Before(cutoff) {
+		keep++
+	}
+	if keep > 0 {
+		t.rateSamples = append(t.rateSamples[:0], t.rateSamples[keep:]...)
+	}
+	if len(t.rateSamples) > maxRateSamples {
+		t.rateSamples = append(t.rateSamples[:0], t.rateSamples[len(t.rateSamples)-maxRateSamples:]...)
+	}
+}
+
+func computeRateLocked(samples []rateSample) (usedPerMin, savedPerMin float64, state string) {
+	if len(samples) < 2 {
+		return 0, 0, RateStateWarming
+	}
+	first := samples[0]
+	last := samples[len(samples)-1]
+	dt := last.at.Sub(first.at)
+	if dt < rateWindowMinDuration {
+		return 0, 0, RateStateWarming
+	}
+	if last.used < first.used || last.saved < first.saved {
+		return 0, 0, RateStateWarming
+	}
+	mins := dt.Minutes()
+	usedPerMin = float64(last.used-first.used) / mins
+	savedPerMin = float64(last.saved-first.saved) / mins
+	if usedPerMin < IdleRateThresholdBytesPerMin && savedPerMin < IdleRateThresholdBytesPerMin {
+		return usedPerMin, savedPerMin, RateStateIdle
+	}
+	if savedPerMin >= usedPerMin {
+		return usedPerMin, savedPerMin, RateStateSaving
+	}
+	return usedPerMin, savedPerMin, RateStateUsing
 }
 
 // AddLANExcluded records non-loopback LAN bytes prevented from billing the ISP cap.
@@ -187,6 +264,7 @@ func (t *Tracker) Snapshot() Snapshot {
 	dnsEst := dnsBlocked * DefaultDNSQueryEstBytes
 	videoPaced := t.videoPacedBase + t.videoPacedLive
 	videoEst := t.videoSavedBase + t.videoSavedLive
+	usedPerMin, savedPerMin, rateState := computeRateLocked(t.rateSamples)
 	return Snapshot{
 		CycleStart:         t.cycleStart,
 		LANExcludedBytes:   t.lanExcludedBytes,
@@ -198,6 +276,9 @@ func (t *Tracker) Snapshot() Snapshot {
 		DNSSavedEstBytes:   dnsEst,
 		VideoSavedEstBytes: videoEst,
 		TotalSavedEstBytes: dnsEst + videoEst,
+		UsedBytesPerMin:    usedPerMin,
+		SavedBytesPerMin:   savedPerMin,
+		RateState:          rateState,
 	}
 }
 

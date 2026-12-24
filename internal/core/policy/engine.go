@@ -154,19 +154,52 @@ func (e *Engine) Apply(specs []Spec, overrides map[string]uint32, backupPath str
 	}
 	// Preserve original pre-FiberSaver values when applying additional policies
 	// (e.g., running apply again with -optional) instead of clobbering the backup.
+	prevKeys := make(map[string]struct{})
+	if prev, pErr := LoadBackup(backupPath); pErr == nil {
+		for _, e := range prev.Entries {
+			prevKeys[backupTargetKey(e.Hive, e.Key, e.ValueName)] = struct{}{}
+		}
+	}
 	merged := mergeExistingBackup(backupPath, backup)
 	if err := SaveBackup(backupPath, merged); err != nil {
 		return Backup{}, nil, fmt.Errorf("save backup before apply: %w", err)
 	}
+	succeededKeys := make(map[string]struct{})
 	for _, c := range changes {
 		if c.Action != "set" {
 			continue
 		}
 		if err := e.reg.WriteDWORD(c.Hive, c.Key, c.ValueName, c.After); err != nil {
+			// Prune newly added entries that were never written (e.g. Access is denied on
+			// protected OS keys) so Revert never trips on values FiberSaver did not touch.
+			pruned := Backup{
+				Version:   merged.Version,
+				CreatedAt: merged.CreatedAt,
+				Entries:   make([]BackupEntry, 0, len(merged.Entries)),
+			}
+			for _, ent := range merged.Entries {
+				k := backupTargetKey(ent.Hive, ent.Key, ent.ValueName)
+				if _, existed := prevKeys[k]; existed {
+					pruned.Entries = append(pruned.Entries, ent)
+					continue
+				}
+				if _, wrote := succeededKeys[k]; wrote {
+					pruned.Entries = append(pruned.Entries, ent)
+				}
+			}
+			if len(pruned.Entries) > 0 {
+				_ = SaveBackup(backupPath, pruned)
+				merged = pruned
+			}
 			return merged, changes, fmt.Errorf("apply %s failed (backup preserved at %s): %w", c.PolicyID, backupPath, err)
 		}
+		succeededKeys[backupTargetKey(c.Hive, c.Key, c.ValueName)] = struct{}{}
 	}
 	return merged, changes, nil
+}
+
+func backupTargetKey(hive, key, valueName string) string {
+	return strings.ToUpper(hive + `\` + key + `\` + valueName)
 }
 
 func mergeExistingBackup(backupPath string, fresh Backup) Backup {
@@ -176,10 +209,10 @@ func mergeExistingBackup(backupPath string, fresh Backup) Backup {
 	}
 	seen := make(map[string]struct{}, len(prev.Entries))
 	for _, e := range prev.Entries {
-		seen[strings.ToUpper(e.Hive+`\`+e.Key+`\`+e.ValueName)] = struct{}{}
+		seen[backupTargetKey(e.Hive, e.Key, e.ValueName)] = struct{}{}
 	}
 	for _, e := range fresh.Entries {
-		k := strings.ToUpper(e.Hive + `\` + e.Key + `\` + e.ValueName)
+		k := backupTargetKey(e.Hive, e.Key, e.ValueName)
 		if _, exists := seen[k]; !exists {
 			prev.Entries = append(prev.Entries, e)
 			seen[k] = struct{}{}
@@ -195,11 +228,13 @@ func (e *Engine) Revert(backupPath string, dryRun bool) ([]Change, error) {
 	if err != nil {
 		return nil, err
 	}
+	var errs []error
 	changes := make([]Change, 0, len(backup.Entries))
 	for _, entry := range backup.Entries {
 		cur, err := e.reg.ReadDWORD(entry.Hive, entry.Key, entry.ValueName)
 		if err != nil {
-			return nil, fmt.Errorf("read %s for revert: %w", entry.PolicyID, err)
+			errs = append(errs, fmt.Errorf("read %s for revert: %w", entry.PolicyID, err))
+			continue
 		}
 		ch := Change{
 			PolicyID:  entry.PolicyID,
@@ -226,9 +261,8 @@ func (e *Engine) Revert(backupPath string, dryRun bool) ([]Change, error) {
 		changes = append(changes, ch)
 	}
 	if dryRun {
-		return changes, nil
+		return changes, errors.Join(errs...)
 	}
-	var errs []error
 	for _, ch := range changes {
 		switch ch.Action {
 		case "set":

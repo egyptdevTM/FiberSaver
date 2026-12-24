@@ -55,6 +55,9 @@ type SavingsPayload struct {
 	VideoLiveMbps       float64 `json:"video_live_mbps"`
 	VideoCapMbps        float64 `json:"video_cap_mbps"`
 	BulkCapMbps         float64 `json:"bulk_cap_mbps,omitempty"`
+	UsedBytesPerMin     float64 `json:"used_bytes_per_min,omitempty"`
+	SavedBytesPerMin    float64 `json:"saved_bytes_per_min,omitempty"`
+	RateState           string  `json:"rate_state,omitempty"`
 }
 
 // StatusPayload reports live service metrics, quota usage, and toggle state.

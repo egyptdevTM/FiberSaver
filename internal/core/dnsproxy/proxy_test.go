@@ -102,13 +102,13 @@ func TestProxyBlockCanaryLANAndCache(t *testing.T) {
 		return resp[:n]
 	}
 
-	// Blocked domain returns NXDOMAIN.
-	if r := send("tracker.ads.example.com"); r[3]&0x0F != rcodeNXDomain {
-		t.Fatalf("expected NXDOMAIN for blocked domain, got rcode=%d", r[3]&0x0F)
+	// Blocked domain returns NXDOMAIN with negative-cache SOA (NSCOUNT=1) to damp retry storms.
+	if r := send("tracker.ads.example.com"); r[3]&0x0F != rcodeNXDomain || r[9] != 1 {
+		t.Fatalf("expected NXDOMAIN with NSCOUNT=1 for blocked domain, got rcode=%d nscount=%d", r[3]&0x0F, r[9])
 	}
-	// Firefox canary returns NXDOMAIN.
-	if r := send(dnsfilter.FirefoxCanaryDomain); r[3]&0x0F != rcodeNXDomain {
-		t.Fatalf("expected NXDOMAIN for canary, got rcode=%d", r[3]&0x0F)
+	// Firefox canary returns NXDOMAIN with negative-cache SOA.
+	if r := send(dnsfilter.FirefoxCanaryDomain); r[3]&0x0F != rcodeNXDomain || r[9] != 1 {
+		t.Fatalf("expected NXDOMAIN with NSCOUNT=1 for canary, got rcode=%d nscount=%d", r[3]&0x0F, r[9])
 	}
 	// Exception forwards to WAN upstream and caches answer.
 	if r := send("safe.ads.example.com"); r[3]&0x0F != rcodeNoError {

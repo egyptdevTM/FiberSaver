@@ -3,6 +3,7 @@ package savings
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestTrackerPersistenceAndRollover(t *testing.T) {
@@ -75,5 +76,38 @@ func TestLoadJSONDifferentCycleStartsClean(t *testing.T) {
 	}
 	if got := tr2.Snapshot().DNSBlockedCount; got != 0 {
 		t.Fatalf("expected 0 after loading stale cycle, got %d", got)
+	}
+}
+
+func TestRateSamplesClassifyIdleSavingUsingAndReset(t *testing.T) {
+	tr := NewTracker("2026-12-01")
+	t0 := time.Date(2026, 12, 24, 18, 0, 0, 0, time.UTC)
+	if got := tr.Snapshot().RateState; got != RateStateWarming {
+		t.Fatalf("empty rate state = %q, want warming", got)
+	}
+	tr.RecordRateSample(t0, 10_000_000, 5_000_000)
+	tr.RecordRateSample(t0.Add(2*time.Minute), 10_400_000, 5_100_000)
+	snap := tr.Snapshot()
+	if snap.RateState != RateStateIdle {
+		t.Fatalf("expected idle for <1 MB/min, got %q (used=%.0f saved=%.0f)", snap.RateState, snap.UsedBytesPerMin, snap.SavedBytesPerMin)
+	}
+	// Active download outpacing saved bytes -> using.
+	tr2 := NewTracker("2026-12-01")
+	tr2.RecordRateSample(t0, 10_000_000, 5_000_000)
+	tr2.RecordRateSample(t0.Add(2*time.Minute), 20_000_000, 7_000_000)
+	if got := tr2.Snapshot().RateState; got != RateStateUsing {
+		t.Fatalf("expected using, got %q", got)
+	}
+	// Active video pacing outpacing used bytes -> saving.
+	tr3 := NewTracker("2026-12-01")
+	tr3.RecordRateSample(t0, 10_000_000, 5_000_000)
+	tr3.RecordRateSample(t0.Add(2*time.Minute), 15_000_000, 20_000_000)
+	if got := tr3.Snapshot().RateState; got != RateStateSaving {
+		t.Fatalf("expected saving, got %q", got)
+	}
+	// Non-monotonic reset (e.g. ISP sync or rollover) returns to warming cleanly.
+	tr3.RecordRateSample(t0.Add(3*time.Minute), 1_000_000, 0)
+	if got := tr3.Snapshot().RateState; got != RateStateWarming {
+		t.Fatalf("expected warming after reset, got %q", got)
 	}
 }

@@ -52,6 +52,8 @@ func TestCatalogContainsCoreDefaults(t *testing.T) {
 		"edge_shopping_off",
 		"win_cloud_content_off",
 		"win_soft_landing_off",
+		"win_widgets_off",
+		"win_search_highlights_off",
 	}
 	for _, id := range required {
 		if _, ok := Find(id); !ok {
@@ -63,6 +65,12 @@ func TestCatalogContainsCoreDefaults(t *testing.T) {
 	}
 	if err := ValidateValue("edge_sidebar_off", 0); err != nil {
 		t.Fatalf("edge_sidebar_off=0 should be allowed: %v", err)
+	}
+	if err := ValidateValue("win_widgets_off", 2); err == nil {
+		t.Fatal("win_widgets_off=2 must be rejected")
+	}
+	if err := ValidateValue("win_search_highlights_off", 0); err != nil {
+		t.Fatalf("win_search_highlights_off=0 should be allowed: %v", err)
 	}
 }
 

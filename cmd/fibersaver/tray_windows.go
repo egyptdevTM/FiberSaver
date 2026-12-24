@@ -1174,6 +1174,12 @@ func (a *trayApp) render(cw, ch int) {
 		lanExclStr = fmtBytesShort(sv.LANExcludedBytes)
 		if sv.ActiveVideoTunnels > 0 {
 			heroBadge = fmt.Sprintf("LIVE %.1f Mbps", sv.VideoLiveMbps)
+		} else if sv.RateState == "idle" {
+			heroBadge = "IDLE · SHIELDING"
+		} else if sv.RateState == "saving" {
+			heroBadge = fmt.Sprintf("SAVING ~%s/m", fmtBytesShort(uint64(sv.SavedBytesPerMin)))
+		} else if sv.RateState == "using" {
+			heroBadge = fmt.Sprintf("USED %s/m", fmtBytesShort(uint64(sv.UsedBytesPerMin)))
 		}
 	} else if st == nil && a.lastErr != "" {
 		savedMain = "Offline"

@@ -275,7 +275,7 @@ func RevertBrowserPAC(reg StringRegistry, backupPath string) (int, error) {
 	return reverted, errors.Join(errs...)
 }
 
-// IsBrowserPACWired reports whether Chrome or Edge currently points ProxySettings
+// IsBrowserPACWired reports whether Chrome, Edge, or Brave currently points ProxySettings
 // at FiberSaver's loopback /proxy.pac endpoint.
 func IsBrowserPACWired(reg StringRegistry) bool {
 	if reg == nil {
@@ -294,6 +294,71 @@ func IsBrowserPACWired(reg StringRegistry) bool {
 		}
 	}
 	return false
+}
+
+// EnsureMissingBrowserPAC wires any unwired browser target (e.g. Brave added on
+// upgrade from older installs) while preserving existing backup entries verbatim.
+func EnsureMissingBrowserPAC(reg StringRegistry, pacURL, backupPath string) (int, error) {
+	if reg == nil {
+		return 0, fmt.Errorf("registry store must not be nil")
+	}
+	valJSON, err := BuildProxySettingsJSON(pacURL)
+	if err != nil {
+		return 0, err
+	}
+	var b BrowserProxyBackup
+	if raw, rErr := os.ReadFile(backupPath); rErr == nil {
+		if uErr := json.Unmarshal(raw, &b); uErr != nil {
+			return 0, fmt.Errorf("parse browser proxy backup: %w", uErr)
+		}
+	} else if !errors.Is(rErr, os.ErrNotExist) {
+		return 0, rErr
+	}
+	if b.Version == 0 {
+		b.Version = 1
+	}
+	backed := make(map[string]bool, len(b.Entries))
+	for _, e := range b.Entries {
+		backed[strings.ToLower(e.Browser)] = true
+	}
+	var missing []browserProxyTarget
+	for _, t := range browserProxyTargets {
+		val, ok, rErr := reg.ReadString("HKLM", t.key, "ProxySettings")
+		if rErr != nil {
+			return 0, fmt.Errorf("read %s ProxySettings: %w", t.name, rErr)
+		}
+		if ok {
+			var parsed struct {
+				ProxyPacURL string `json:"ProxyPacUrl"`
+			}
+			if json.Unmarshal([]byte(val), &parsed) == nil && ValidateLoopbackPACURL(parsed.ProxyPacURL) == nil {
+				continue
+			}
+		}
+		missing = append(missing, t)
+		if !backed[strings.ToLower(t.name)] {
+			b.Entries = append(b.Entries, BrowserProxyBackupEntry{
+				Browser:       t.name,
+				Hive:          "HKLM",
+				Key:           t.key,
+				ValueName:     "ProxySettings",
+				Existed:       ok,
+				PreviousValue: val,
+			})
+		}
+	}
+	if len(missing) == 0 {
+		return 0, nil
+	}
+	if err := saveBrowserBackupAtomic(backupPath, b); err != nil {
+		return 0, err
+	}
+	for _, t := range missing {
+		if err := reg.WriteString("HKLM", t.key, "ProxySettings", valJSON); err != nil {
+			return 0, fmt.Errorf("write %s ProxySettings: %w", t.name, err)
+		}
+	}
+	return len(missing), nil
 }
 
 func saveBrowserBackupAtomic(path string, b BrowserProxyBackup) error {

@@ -318,6 +318,26 @@ func Catalog() []Spec {
 			Optional:  true,
 			Caveat:    "Stops silent Windows tips and promoted feature asset downloads.",
 		},
+		{
+			ID:        "win_widgets_off",
+			Label:     "Widgets Off",
+			Hive:      "HKLM",
+			Key:       `SOFTWARE\Policies\Microsoft\Dsh`,
+			ValueName: "AllowNewsAndInterests",
+			SaveValue: 0,
+			Optional:  true,
+			Caveat:    "Stops Windows 11 Widgets/MSN feeds; skipped on builds where Windows protects Microsoft\\Dsh (use Widgets settings instead).",
+		},
+		{
+			ID:        "win_search_highlights_off",
+			Label:     "Search Feeds Off",
+			Hive:      "HKLM",
+			Key:       `SOFTWARE\Policies\Microsoft\Windows\Windows Search`,
+			ValueName: "EnableDynamicContentInWSB",
+			SaveValue: 0,
+			Optional:  true,
+			Caveat:    "Stops dynamic Bing images and Search Highlights from loading silently in the taskbar.",
+		},
 	}
 }
 
@@ -348,7 +368,8 @@ func ValidateValue(id string, value uint32) error {
 	if spec.ID == "chrome_quic_allowed" || spec.ID == "edge_quic_allowed" || spec.ID == "brave_quic_allowed" || spec.ID == "firefox_doh_disabled" ||
 		spec.ID == "win_search_web_off" || spec.ID == "win_consumer_features_off" || spec.ID == "edge_sidebar_off" ||
 		spec.ID == "edge_ntp_content_off" || spec.ID == "edge_shopping_off" ||
-		spec.ID == "win_cloud_content_off" || spec.ID == "win_soft_landing_off" {
+		spec.ID == "win_cloud_content_off" || spec.ID == "win_soft_landing_off" ||
+		spec.ID == "win_widgets_off" || spec.ID == "win_search_highlights_off" {
 		if value != 0 && value != 1 {
 			return fmt.Errorf("%s must be 0 or 1, got %d", spec.ID, value)
 		}

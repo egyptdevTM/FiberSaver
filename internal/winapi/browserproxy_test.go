@@ -106,3 +106,45 @@ func TestBrowserPACApplyRevertAndValidation(t *testing.T) {
 		t.Fatal("expected IsSystemWinINetPACWired=false after revert")
 	}
 }
+
+func TestEnsureMissingBrowserPACWiresBraveWithoutClobberingBackup(t *testing.T) {
+	reg := newFakeStringReg()
+	chromeKey := `HKLM\SOFTWARE\Policies\Google\Chrome\ProxySettings`
+	edgeKey := `HKLM\SOFTWARE\Policies\Microsoft\Edge\ProxySettings`
+	braveKey := `HKLM\SOFTWARE\Policies\BraveSoftware\Brave\ProxySettings`
+	pacURL := "http://127.0.0.1:18881/proxy.pac"
+	valJSON, _ := BuildProxySettingsJSON(pacURL)
+	reg.vals[chromeKey] = valJSON
+	reg.vals[edgeKey] = valJSON
+
+	backup := filepath.Join(t.TempDir(), "browser-proxy-backup.json")
+	if err := saveBrowserBackupAtomic(backup, BrowserProxyBackup{
+		Version: 1,
+		Entries: []BrowserProxyBackupEntry{
+			{Browser: "chrome", Hive: "HKLM", Key: `SOFTWARE\Policies\Google\Chrome`, ValueName: "ProxySettings", Existed: true, PreviousValue: `{"ProxyMode":"direct"}`},
+			{Browser: "edge", Hive: "HKLM", Key: `SOFTWARE\Policies\Microsoft\Edge`, ValueName: "ProxySettings", Existed: false},
+		},
+	}); err != nil {
+		t.Fatalf("seed backup: %v", err)
+	}
+	n, err := EnsureMissingBrowserPAC(reg, pacURL, backup)
+	if err != nil || n != 1 {
+		t.Fatalf("EnsureMissingBrowserPAC = (%d, %v), want (1, nil)", n, err)
+	}
+	if !strings.Contains(reg.vals[braveKey], pacURL) {
+		t.Fatalf("expected Brave wired, got %q", reg.vals[braveKey])
+	}
+	if n2, err := EnsureMissingBrowserPAC(reg, pacURL, backup); err != nil || n2 != 0 {
+		t.Fatalf("second EnsureMissingBrowserPAC = (%d, %v), want (0, nil)", n2, err)
+	}
+	rev, err := RevertBrowserPAC(reg, backup)
+	if err != nil || rev != 3 {
+		t.Fatalf("RevertBrowserPAC = (%d, %v), want (3, nil)", rev, err)
+	}
+	if reg.vals[chromeKey] != `{"ProxyMode":"direct"}` {
+		t.Fatalf("original Chrome backup was clobbered: %q", reg.vals[chromeKey])
+	}
+	if _, exists := reg.vals[braveKey]; exists {
+		t.Fatal("Brave ProxySettings should have been deleted on revert")
+	}
+}

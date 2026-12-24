@@ -9,8 +9,9 @@ import (
 )
 
 type fakeRegistry struct {
-	vals    map[string]uint32
-	failKey string
+	vals        map[string]uint32
+	failKey     string
+	failReadKey string
 }
 
 func newFakeRegistry() *fakeRegistry {
@@ -22,7 +23,11 @@ func regKey(hive, key, name string) string {
 }
 
 func (f *fakeRegistry) ReadDWORD(hive, key, name string) (DWORDValue, error) {
-	v, ok := f.vals[regKey(hive, key, name)]
+	k := regKey(hive, key, name)
+	if f.failReadKey != "" && k == f.failReadKey {
+		return DWORDValue{}, errors.New("read denied")
+	}
+	v, ok := f.vals[k]
 	return DWORDValue{Exists: ok, Value: v}, nil
 }
 
@@ -143,6 +148,28 @@ func TestEngineApplyPreservesBackupOnPartialFailure(t *testing.T) {
 	}
 	if _, err := LoadBackup(backupPath); err != nil {
 		t.Fatalf("backup must remain readable after partial failure: %v", err)
+	}
+	loaded, _ := LoadBackup(backupPath)
+	if len(loaded.Entries) != 1 || loaded.Entries[0].PolicyID != "do_download_mode" {
+		t.Fatalf("failed entry must be pruned from backup, got %+v", loaded.Entries)
+	}
+}
+
+func TestEngineRevertContinuesPastUnreadableEntry(t *testing.T) {
+	reg := newFakeRegistry()
+	doSpec, _ := Find("do_download_mode")
+	storeSpec, _ := Find("store_auto_download")
+	eng, _ := NewEngine(reg)
+	backupPath := filepath.Join(t.TempDir(), "revert-partial.json")
+	if _, _, err := eng.Apply([]Spec{doSpec, storeSpec}, nil, backupPath, false); err != nil {
+		t.Fatalf("apply: %v", err)
+	}
+	reg.failReadKey = regKey(doSpec.Hive, doSpec.Key, doSpec.ValueName)
+	if _, err := eng.Revert(backupPath, false); err == nil {
+		t.Fatal("expected joined error for unreadable key")
+	}
+	if _, exists := reg.vals[regKey(storeSpec.Hive, storeSpec.Key, storeSpec.ValueName)]; exists {
+		t.Fatal("store_auto_download should still have been reverted despite do_download_mode read error")
 	}
 }
 

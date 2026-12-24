@@ -3,13 +3,16 @@ package autocover
 import "testing"
 
 func TestSafeVideoHostAllowsVideoAndBlocksSensitive(t *testing.T) {
-	yes := []string{"video.examplecdn.net", "vod.egyptstream.com", "hls.mediahub.tv", "r1.googlevideo.com"}
+	yes := []string{"video.examplecdn.net", "cdn.video.examplecdn.net", "vod.egyptstream.com", "hls.mediahub.tv", "stream.example.com", "r1.googlevideo.com"}
 	for _, h := range yes {
 		if !SafeVideoHost(h) {
 			t.Fatalf("expected SafeVideoHost(%q)=true", h)
 		}
 	}
 	no := []string{
+		"blockstream.info",
+		"myvideo.com",
+		"fooddash.com",
 		"video.mybank.com",
 		"login.stream.com",
 		"vod.gov.eg",

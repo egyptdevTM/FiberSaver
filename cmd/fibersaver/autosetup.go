@@ -16,6 +16,7 @@ import (
 	"github.com/egyptdevTM/FiberSaver/internal/core/listfetch"
 	"github.com/egyptdevTM/FiberSaver/internal/core/pacproxy"
 	"github.com/egyptdevTM/FiberSaver/internal/core/policy"
+	"github.com/egyptdevTM/FiberSaver/internal/ipc"
 	"github.com/egyptdevTM/FiberSaver/internal/winapi"
 )
 
@@ -130,9 +131,11 @@ func runSetup(args []string) int {
 			"bits_bandwidth_enable",
 			"bits_max_kbps",
 			"bits_max_off_kbps",
+			"win_search_highlights_off",
 			"windows_telemetry",
 		}
 		preset = "hagezi-pro-plus"
+		cfg.IncludeOptionalPolicies = true
 		cfg.PACEnabled = true
 		cfg.PACListenAddr = pacproxy.DefaultListenAddr
 		cfg.PACCapMbps = pacproxy.CapMbps480p
@@ -170,9 +173,11 @@ func runSetup(args []string) int {
 			"edge_shopping_off",
 			"win_cloud_content_off",
 			"win_soft_landing_off",
+			"win_search_highlights_off",
 		}
 		preset = "hagezi-pro-plus"
 		cfg.Profile = prof
+		cfg.IncludeOptionalPolicies = true
 		cfg.PACEnabled = true
 		cfg.PACListenAddr = pacproxy.DefaultListenAddr
 		cfg.PACCapMbps = pacproxy.CapMbps480p // Smooth default; tightens to 360p on hotspot or when budget warns
@@ -267,15 +272,23 @@ func runSetup(args []string) int {
 	}
 	cfg.DNSBlocklistPreset = preset
 
-	// Detect port 53 conflict before enabling local DNS (e.g., Acrylic DNS Proxy).
+	// Detect external port 53 conflict before enabling local DNS, without treating
+	// FiberSaver's own running DNS proxy as a conflict (fixes live No Internet outage on re-run).
 	port53Free := isPort53Free()
-	if !port53Free {
-		cfg.DNSEnabled = false
-		fmt.Println("dns: port 53 already in use (keeping existing resolver untouched; set dns_listen_addr to 127.0.0.1:5353 if chaining)")
-	} else {
+	selfDNS := !port53Free && isOwnServiceHoldingDNS()
+	if shouldKeepDNSEnabled(port53Free, selfDNS) {
 		cfg.DNSEnabled = true
 		if cfg.DNSListenAddr == "" {
 			cfg.DNSListenAddr = "127.0.0.1:53"
+		}
+		if selfDNS {
+			fmt.Println("dns: port 53 is held by FiberSaver itself (keeping local DNS enabled)")
+		}
+	} else {
+		cfg.DNSEnabled = false
+		fmt.Println("dns: port 53 already in use by another process (keeping existing resolver untouched; set dns_listen_addr to 127.0.0.1:5353 if chaining)")
+		if _, err := os.Stat(filepath.Join(*dataDir, "backups", "dns-backup.json")); err == nil {
+			fmt.Println("dns: warning: adapters may still point to 127.0.0.1; run FiberSaver.exe -recover if internet drops")
 		}
 	}
 
@@ -351,12 +364,12 @@ func runSetup(args []string) int {
 	if cfg.PACEnabled {
 		if wr, ok := reg.(winapi.StringRegistry); ok {
 			bBackup := filepath.Join(cfg.DataDir, "backups", "browser-proxy-backup.json")
-			if winapi.IsBrowserPACWired(wr) {
-				fmt.Println("browsers: Chrome/Edge already wired to loopback /proxy.pac")
-			} else if _, bErr := winapi.ApplyBrowserPAC(wr, "http://"+cfg.PACListenAddr+"/proxy.pac", bBackup); bErr != nil {
+			if n, bErr := winapi.EnsureMissingBrowserPAC(wr, "http://"+cfg.PACListenAddr+"/proxy.pac", bBackup); bErr != nil {
 				fmt.Printf("browsers: warning wiring ProxySettings: %v\n", bErr)
+			} else if n > 0 {
+				fmt.Printf("browsers: wired %d browser ProxySettings target(s) (backup: %s)\n", n, bBackup)
 			} else {
-				fmt.Printf("browsers: wired Chrome/Edge ProxySettings (backup: %s)\n", bBackup)
+				fmt.Println("browsers: Chrome/Edge/Brave already wired to loopback /proxy.pac")
 			}
 			wBackup := filepath.Join(cfg.DataDir, "backups", "wininet-proxy-backup.json")
 			if winapi.IsSystemWinINetPACWired(wr) {
@@ -422,6 +435,17 @@ func runSetup(args []string) int {
 
 	fmt.Println("undo anytime: FiberSaver.exe -recover -revert-policies")
 	return 0
+}
+
+func shouldKeepDNSEnabled(port53Free, selfDNSActive bool) bool {
+	return port53Free || selfDNSActive
+}
+
+func isOwnServiceHoldingDNS() bool {
+	ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+	defer cancel()
+	resp, err := ipc.Call(ctx, ipc.DefaultPipeName, ipc.Request{Cmd: "status"})
+	return err == nil && resp.OK && resp.Status != nil && resp.Status.DNSActive
 }
 
 func isPort53Free() bool {

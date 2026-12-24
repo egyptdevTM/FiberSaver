@@ -35,7 +35,7 @@ import (
 )
 
 const (
-	Version             = "0.15.2"
+	Version             = "0.15.3"
 	metaLastNICCounters = "last_nic_counters"
 	metaSavingsCycle    = "savings_cycle_v1"
 
@@ -128,6 +128,10 @@ type Engine struct {
 	topAppBytes       int64
 	lastSavedSavJSON  string
 	lastSavedCounters string
+
+	pidMu       sync.Mutex
+	pidNames    map[uint32]string
+	resolvePIDFn func(uint32) string
 }
 
 func NewEngine(
@@ -171,7 +175,9 @@ func NewEngine(
 			}
 			return h
 		},
-		trimMem: winapi.TrimCurrentProcess,
+		trimMem:      winapi.TrimCurrentProcess,
+		pidNames:     make(map[uint32]string),
+		resolvePIDFn: winapi.ProcessName,
 	}
 }
 
@@ -485,6 +491,7 @@ func (e *Engine) Run(ctx context.Context) {
 			e.mu.Unlock()
 			err := e.etw.Start(ctx, func(ev accounting.PacketEvent) {
 				// Reconciler uses its own tiny recMu so ETW bursts never contend with e.mu.
+				e.recordPIDName(ev.PID)
 				e.reconciler.Record(ev)
 			})
 			e.mu.Lock()
@@ -1507,6 +1514,9 @@ func (e *Engine) statusPayload() ipc.StatusPayload {
 		VideoLiveMbps:       savSnap.VideoLiveMbps,
 		VideoCapMbps:        savSnap.VideoCapMbps,
 		BulkCapMbps:         bulkCap,
+		UsedBytesPerMin:     savSnap.UsedBytesPerMin,
+		SavedBytesPerMin:    savSnap.SavedBytesPerMin,
+		RateState:           savSnap.RateState,
 	}
 
 	eval, err := ledger.Evaluate(effectiveUsed, capBytes, cutoffEnabled)
@@ -1713,14 +1723,20 @@ func (e *Engine) takeSnapshot(ctx context.Context) {
 		svcOwners = winapi.ServiceOwnersByPID()
 	}
 	for _, p := range snap.Processes {
+		name := resolveProcessName(p.PID, svcOwners)
+		if name == "" {
+			name = e.cachedPIDName(p.PID)
+		}
 		rows = append(rows, ledger.Row{
 			BucketUnix: now.Unix(),
 			PID:        p.PID,
-			Name:       resolveProcessName(p.PID, svcOwners),
+			Name:       name,
 			RxBytes:    clampInt64(p.RxBytes),
 			TxBytes:    clampInt64(p.TxBytes),
 		})
 	}
+	// Reset short-lived PID name cache every snapshot window so PID reuse cannot mislabel later buckets.
+	e.resetPIDNames()
 	if snap.UnattributedRx > 0 || snap.UnattributedTx > 0 {
 		rows = append(rows, ledger.Row{
 			BucketUnix: now.Unix(),
@@ -1928,6 +1944,23 @@ func (e *Engine) takeSnapshot(ctx context.Context) {
 	}
 	e.hourlyMu.Unlock()
 
+	// Record honest rolling rate sample using effective household usage and cumulative estimated savings.
+	if e.savings != nil {
+		activeOff := int64(0)
+		if offCycle == cycleKey {
+			activeOff = offBytes
+		}
+		var peerB int64
+		if e.syncAgg != nil {
+			peerB, _ = e.syncAgg.Summary(deviceID)
+		}
+		effUsedNow := budget.EffectiveUsed(total+peerB, activeOff)
+		if effUsedNow < 0 {
+			effUsedNow = 0
+		}
+		e.savings.RecordRateSample(now, uint64(effUsedNow), e.savings.Snapshot().TotalSavedEstBytes)
+	}
+
 	// Autonomous adaptive video & bulk caps based on network tier + quota + budget + schedule + hourly brake.
 	if pacSrv != nil && baseCap > 0 {
 		_ = pacSrv.SetCapMbps(e.computeEffectiveVideoCap(now, total))
@@ -1935,9 +1968,6 @@ func (e *Engine) takeSnapshot(ctx context.Context) {
 	}
 	_ = capBytes
 	_ = autoQ
-	_ = offBytes
-	_ = offCycle
-	_ = deviceID
 	_ = tierVideoCap
 
 	// Flush stale pooled DoH connections on any active adapter change/reconnect
@@ -2191,6 +2221,47 @@ func pruneOldDiagnostics(dataDir string, cutoff time.Time) {
 	}
 }
 
+func (e *Engine) recordPIDName(pid uint32) {
+	if pid == 0 {
+		return
+	}
+	e.pidMu.Lock()
+	if e.pidNames == nil {
+		e.pidNames = make(map[uint32]string)
+	}
+	if _, seen := e.pidNames[pid]; seen || len(e.pidNames) >= 512 {
+		e.pidMu.Unlock()
+		return
+	}
+	fn := e.resolvePIDFn
+	e.pidMu.Unlock()
+	if fn == nil {
+		return
+	}
+	if name := fn(pid); name != "" {
+		e.pidMu.Lock()
+		if len(e.pidNames) < 512 {
+			e.pidNames[pid] = name
+		}
+		e.pidMu.Unlock()
+	}
+}
+
+func (e *Engine) cachedPIDName(pid uint32) string {
+	e.pidMu.Lock()
+	name := e.pidNames[pid]
+	e.pidMu.Unlock()
+	return name
+}
+
+func (e *Engine) resetPIDNames() {
+	e.pidMu.Lock()
+	if e.pidNames != nil {
+		clear(e.pidNames)
+	}
+	e.pidMu.Unlock()
+}
+
 func resolveProcessName(pid uint32, svcOwners map[uint32]string) string {
 	name := winapi.ProcessName(pid)
 	if name == "" {
@@ -2287,6 +2358,19 @@ func activePolicyShields(reg winapi.Registry) []string {
 	}
 	if v, err := reg.ReadDWORD("HKLM", `SOFTWARE\Policies\Microsoft\Windows\BITS`, "EnableBITSMaxBandwidth"); err == nil && v.Exists && v.Value == 1 {
 		out = append(out, "BITS Cap")
+	}
+	cBg, cErr := reg.ReadDWORD("HKLM", `SOFTWARE\Policies\Google\Chrome`, "BackgroundModeEnabled")
+	eBg, eErr := reg.ReadDWORD("HKLM", `SOFTWARE\Policies\Microsoft\Edge`, "BackgroundModeEnabled")
+	if (cErr == nil && cBg.Exists && cBg.Value == 0) || (eErr == nil && eBg.Exists && eBg.Value == 0) {
+		out = append(out, "Browser Bg Off")
+	}
+	wsOff, wsErr := reg.ReadDWORD("HKLM", `SOFTWARE\Policies\Microsoft\Windows\Windows Search`, "DisableWebSearch")
+	wdOff, wdErr := reg.ReadDWORD("HKLM", `SOFTWARE\Policies\Microsoft\Dsh`, "AllowNewsAndInterests")
+	if (wsErr == nil && wsOff.Exists && wsOff.Value == 1) || (wdErr == nil && wdOff.Exists && wdOff.Value == 0) {
+		out = append(out, "Search/Widgets Off")
+	}
+	if v, err := reg.ReadDWORD("HKLM", `SOFTWARE\Policies\Microsoft\Windows\CloudContent`, "DisableCloudOptimizedContent"); err == nil && v.Exists && v.Value == 1 {
+		out = append(out, "Spotlight Off")
 	}
 	return out
 }

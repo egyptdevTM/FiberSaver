@@ -28,8 +28,14 @@ func SafeVideoHost(raw string) bool {
 			return false
 		}
 	}
-	// Match high-confidence video/media delivery tokens.
-	for _, allow := range videoHostTokens {
+	// Match high-confidence DNS label boundaries so names like "blockstream.info" never false-match "stream.".
+	for _, tok := range videoLabelTokens {
+		if strings.HasPrefix(d, tok) || strings.Contains(d, "."+tok) {
+			return true
+		}
+	}
+	// Match dedicated video CDN identifiers.
+	for _, allow := range videoSubstringTokens {
 		if strings.Contains(d, allow) {
 			return true
 		}
@@ -45,8 +51,11 @@ var neverPaceTokens = []string{
 	"windowsupdate", "microsoftonline", "appleid", "icloud",
 }
 
-var videoHostTokens = []string{
+var videoLabelTokens = []string{
 	"video.", "vod.", "hls.", "dash.", "stream.", "streams.", "reels.", "shorts.",
+}
+
+var videoSubstringTokens = []string{
 	"videodelivery", "vcdn", "v-cdn", "googlevideo", "nflxvideo", "tiktokcdn", "twimg.com",
 }
 

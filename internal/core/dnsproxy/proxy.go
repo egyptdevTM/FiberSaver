@@ -368,10 +368,10 @@ func (p *Proxy) ProcessQuery(ctx context.Context, req []byte) []byte {
 	case dnsfilter.ActionBlockCanary:
 		p.canary.Add(1)
 		p.blocked.Add(1)
-		return buildErrorResponse(req, qEnd, rcodeNXDomain)
+		return buildBlockedResponse(req, qEnd)
 	case dnsfilter.ActionBlockList:
 		p.blocked.Add(1)
-		return buildErrorResponse(req, qEnd, rcodeNXDomain)
+		return buildBlockedResponse(req, qEnd)
 	case dnsfilter.ActionBypassLAN:
 		p.lanBypass.Add(1)
 		return p.forwardFailOpen(ctx, req, qEnd, domain, p.cfg.LANUpstreams)
@@ -737,4 +737,33 @@ func buildErrorResponse(req []byte, questionEnd int, rcode byte) []byte {
 	resp[8], resp[9] = 0, 0
 	resp[10], resp[11] = 0, 0
 	return resp
+}
+
+// buildBlockedResponse returns NXDOMAIN with a minimal RFC 2308 negative-cache SOA
+// (300 s TTL) so Windows and browsers stop retrying blocked ad/telemetry domains in a tight loop.
+func buildBlockedResponse(req []byte, questionEnd int) []byte {
+	base := buildErrorResponse(req, questionEnd, rcodeNXDomain)
+	if base == nil || len(base) <= dnsHeaderLen {
+		return base
+	}
+	// Authority SOA for root zone ".": NAME(1) + TYPE(2) + CLASS(2) + TTL(4) + RDLENGTH(2) + MNAME(1) + RNAME(1) + 5*uint32(20) = 33 bytes.
+	const negTTL = uint32(300)
+	soa := make([]byte, 0, 33)
+	soa = append(soa, 0x00)       // NAME = .
+	soa = append(soa, 0x00, 0x06) // TYPE = SOA (6)
+	soa = append(soa, 0x00, 0x01) // CLASS = IN (1)
+	soa = binary.BigEndian.AppendUint32(soa, negTTL)
+	soa = binary.BigEndian.AppendUint16(soa, 22) // RDLENGTH: 1 + 1 + 20
+	soa = append(soa, 0x00, 0x00)                // MNAME = ., RNAME = .
+	soa = binary.BigEndian.AppendUint32(soa, 1)  // SERIAL
+	soa = binary.BigEndian.AppendUint32(soa, 300)
+	soa = binary.BigEndian.AppendUint32(soa, 300)
+	soa = binary.BigEndian.AppendUint32(soa, 300)
+	soa = binary.BigEndian.AppendUint32(soa, negTTL) // MINIMUM
+
+	out := make([]byte, len(base)+len(soa))
+	copy(out, base)
+	copy(out[len(base):], soa)
+	out[8], out[9] = 0, 1 // NSCOUNT = 1
+	return out
 }

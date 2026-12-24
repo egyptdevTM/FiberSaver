@@ -405,3 +405,58 @@ func TestEngineMaxSaverApproveHostAndSuggested(t *testing.T) {
 		t.Fatalf("expected only hls.autolearn.net auto-learned, got %v", saved.CustomVideoDomains)
 	}
 }
+
+func TestEngineCachesShortLivedPIDName(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	cfg := config.Default(dir)
+	cfg.CapGB = 100
+	cfg.DNSBlocklistPreset = ""
+	st, err := sqlite.Open(ctx, filepath.Join(dir, "pidcache.db"))
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	defer func() { _ = st.Close() }()
+
+	fc := &fakeCounters{rx: 100_000, tx: 50_000}
+	eng := NewEngine(cfg, st, fc, nil, nil, time.Minute, true)
+	if r := eng.HandleIPC(ipc.Request{Cmd: "snapshot"}); !r.OK {
+		t.Fatalf("baseline snapshot failed: %+v", r)
+	}
+
+	eng.resolvePIDFn = func(pid uint32) string {
+		if pid == 99999 {
+			return "shortlived.exe"
+		}
+		return ""
+	}
+	eng.recordPIDName(99999)
+	eng.reconciler.Record(accounting.PacketEvent{
+		Timestamp: time.Now().UTC(),
+		PID:       99999,
+		Remote:    netip.MustParseAddr("142.250.180.14"),
+		RxBytes:   12_345,
+		TxBytes:   6_789,
+	})
+	// Simulate process exiting before takeSnapshot runs.
+	eng.resolvePIDFn = func(_ uint32) string { return "" }
+	fc.rx += 12_345
+	fc.tx += 6_789
+	if r := eng.HandleIPC(ipc.Request{Cmd: "snapshot"}); !r.OK {
+		t.Fatalf("snapshot failed: %+v", r)
+	}
+	if cached := eng.cachedPIDName(99999); cached != "" {
+		t.Fatalf("expected PID name cache cleared after snapshot, got %q", cached)
+	}
+	now := time.Now().UTC()
+	topAfter, err := st.TopProcesses(ctx, now.Add(-time.Hour), now.Add(time.Hour), 10)
+	if err != nil {
+		t.Fatalf("TopProcesses: %v", err)
+	}
+	for _, r := range topAfter {
+		if r.PID == 99999 && r.Name == "shortlived.exe" {
+			return
+		}
+	}
+	t.Fatalf("expected short-lived PID 99999 persisted as shortlived.exe, got %+v", topAfter)
+}

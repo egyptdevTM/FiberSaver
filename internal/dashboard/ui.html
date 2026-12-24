@@ -180,6 +180,7 @@
         <div class="bar-bg" style="height:8px;margin:6px 0 4px">
           <div class="bar-fill" id="ratioBar" style="width:0%"></div>
         </div>
+        <div class="note" id="rateNote" style="margin-top:4px"></div>
         <div class="pills" id="shieldPills" style="margin-top:6px"></div>
         <div class="note" id="topAppNote" style="margin-top:4px"></div>
         <div class="suggest-row" id="suggestRow" style="display:none"></div>
@@ -292,6 +293,11 @@ const I18N = {
     savedVsUsed: "Saved vs Used",
     ofCap: "of cap",
     bonusShields: "Extra shields (unmeasured)",
+    rateIdle: "Idle (shielding)",
+    rateWarming: "Measuring live rate...",
+    rateSavedWord: "saved/min",
+    rateUsedWord: "used/min",
+    rateIdleHint: "ads & background feeds blocked",
     topBurner: "Top app",
     suggestVideo: "Approve video host",
     approve: "Approve",
@@ -371,6 +377,11 @@ const I18N = {
     savedVsUsed: "التوفير قصاد السحب",
     ofCap: "من الباقة",
     bonusShields: "حماية إضافية (مش محسوبة)",
+    rateIdle: "هادي (الحماية شغالة)",
+    rateWarming: "بيقيس السرعة دلوقتي...",
+    rateSavedWord: "توفير/دقيقة",
+    rateUsedWord: "سحب/دقيقة",
+    rateIdleHint: "الإعلانات والتحديثات في الخلفية مقفولة",
     topBurner: "أكتر تطبيق بيسحب",
     suggestVideo: "وافق على موقع فيديو",
     approve: "موافق",
@@ -525,8 +536,21 @@ async function poll() {
       document.getElementById("ratioLabel").textContent =
         d.savedVsUsed + ": ~" + fmtMB(savedB) + " / " + fmtMB(usedB) + " (" + avoidedPct.toFixed(1) + "%)";
       const rBar = document.getElementById("ratioBar");
+      const rState = sav.rate_state || "";
       rBar.style.width = avoidedPct + "%";
-      rBar.className = "bar-fill" + (avoidedPct >= 50 ? "" : avoidedPct >= 30 ? " warn" : " bad");
+      rBar.className = "bar-fill" + (rState === "idle" ? "" : (avoidedPct >= 50 ? "" : avoidedPct >= 30 ? " warn" : " bad"));
+      const rateEl = document.getElementById("rateNote");
+      if (rateEl) {
+        if (rState === "idle") {
+          rateEl.textContent = d.rateIdle + " · " + fmtMB(sav.used_bytes_per_min || 0) + " " + d.rateUsedWord + " · " + d.rateIdleHint;
+        } else if (rState === "saving" || rState === "using") {
+          rateEl.textContent = "~" + fmtMB(sav.saved_bytes_per_min || 0) + " " + d.rateSavedWord + " vs " + fmtMB(sav.used_bytes_per_min || 0) + " " + d.rateUsedWord;
+        } else if (rState === "warming") {
+          rateEl.textContent = d.rateWarming;
+        } else {
+          rateEl.textContent = "";
+        }
+      }
       const boostBtn = document.getElementById("boostBtn");
       boostBtn.style.display = (savedB < usedB && s.active_profile !== "max-saver") ? "inline-block" : "none";
     }

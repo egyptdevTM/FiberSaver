@@ -90,3 +90,7 @@ For any non-trivial task, close with a proportional summary of:
 - **Arabic voice & RTL:** Use light Egyptian Arabic (friendly, everyday, easy for kids to read) with proper RTL layout (`dir="rtl"` / Android `values-ar`). Keep English labels equally plain and concrete (1 to 2 words where possible).
 - **Progressive disclosure:** Keep main UI views free of networking acronyms (`WFP`, `ETW`, `DoH`, `PAC`, `QUIC`, `MTU`, `NRPT`, `MITM`). Put technical badges, diagnostics, and internals inside a collapsed `Details` section (and in CLI output / lower developer sections of docs).
 - **Reassuring UX & safe undo:** Prefer clear status words (`Saving`, `Paused for Games`, `Needs Attention`) and actionable one-tap fixes or undo paths over raw error codes. Keep the full technical contract accessible for developers without cluttering the default screen.
+
+## 10. Local Project Memory (Private, Git-Ignored)
+- When present, read `.agents/PROJECT_MEMORY.md` at the start of any non-trivial task to load current release state, uncommitted work, live environment facts, known gotchas, and open limits.
+- After every meaningful change batch, live diagnosis, policy/config update, or release, update `.agents/PROJECT_MEMORY.md` with verified facts only (never write tokens, passwords, or key contents; never use em-dashes).
