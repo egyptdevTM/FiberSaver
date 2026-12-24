@@ -36,10 +36,10 @@ func (r Rule) Validate() error {
 
 // Active reports whether local time t falls inside [StartHour, EndHour).
 func (r Rule) Active(t time.Time) bool {
-	if !r.Enabled || r.StartHour == r.EndHour {
+	if !r.Enabled || r.StartHour < 0 || r.StartHour > 23 || r.EndHour < 0 || r.EndHour > 23 || r.StartHour == r.EndHour {
 		return false
 	}
-	h := t.Hour()
+	h := t.Local().Hour()
 	if r.StartHour < r.EndHour {
 		return h >= r.StartHour && h < r.EndHour
 	}

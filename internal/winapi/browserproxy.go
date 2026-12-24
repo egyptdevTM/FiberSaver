@@ -118,6 +118,9 @@ func ApplySystemWinINetPAC(reg StringRegistry, pacURL, backupPath string) error 
 	if err := ValidateLoopbackPACURL(pacURL); err != nil {
 		return err
 	}
+	if strings.TrimSpace(backupPath) == "" {
+		return fmt.Errorf("backup path must not be empty")
+	}
 	if _, err := os.Stat(backupPath); err == nil {
 		return fmt.Errorf("backup %s already exists (revert first to preserve original WinINet PAC)", backupPath)
 	} else if !errors.Is(err, os.ErrNotExist) {
@@ -141,7 +144,11 @@ func ApplySystemWinINetPAC(reg StringRegistry, pacURL, backupPath string) error 
 	if err := saveBrowserBackupAtomic(backupPath, b); err != nil {
 		return err
 	}
-	return reg.WriteString("HKCU", winINetSettingsKey, "AutoConfigURL", strings.TrimSpace(pacURL))
+	if err := reg.WriteString("HKCU", winINetSettingsKey, "AutoConfigURL", strings.TrimSpace(pacURL)); err != nil {
+		_ = os.Remove(backupPath)
+		return err
+	}
+	return nil
 }
 
 // RevertSystemWinINetPAC restores or deletes HKCU WinINet AutoConfigURL from backupPath.
@@ -331,7 +338,7 @@ func EnsureMissingBrowserPAC(reg StringRegistry, pacURL, backupPath string) (int
 			var parsed struct {
 				ProxyPacURL string `json:"ProxyPacUrl"`
 			}
-			if json.Unmarshal([]byte(val), &parsed) == nil && ValidateLoopbackPACURL(parsed.ProxyPacURL) == nil {
+			if json.Unmarshal([]byte(val), &parsed) == nil && strings.EqualFold(strings.TrimSpace(parsed.ProxyPacURL), strings.TrimSpace(pacURL)) {
 				continue
 			}
 		}
@@ -378,6 +385,11 @@ func saveBrowserBackupAtomic(path string, b BrowserProxyBackup) error {
 	tmpPath := tmp.Name()
 	cleanup := func() { _ = os.Remove(tmpPath) }
 	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		cleanup()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
 		_ = tmp.Close()
 		cleanup()
 		return err

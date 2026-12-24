@@ -199,13 +199,31 @@ func (r *WindowsRegistry) ReadString(hive, key, name string) (string, bool, erro
 	if bufLen == 0 {
 		return "", true, nil
 	}
-	buf := make([]byte, bufLen)
-	err = syscall.RegQueryValueEx(hKey, valPtr, nil, &valType, &buf[0], &bufLen)
-	if err != nil {
-		return "", false, wrapRegErr("query string value", hive, key+`\`+name, err)
+	for attempt := 0; attempt < 4; attempt++ {
+		words := (bufLen + 1) / 2
+		if words == 0 {
+			return "", true, nil
+		}
+		u16 := make([]uint16, words)
+		raw := (*byte)(unsafe.Pointer(&u16[0]))
+		qLen := uint32(len(u16) * 2)
+		err = syscall.RegQueryValueEx(hKey, valPtr, nil, &valType, raw, &qLen)
+		if errors.Is(err, syscall.ERROR_MORE_DATA) {
+			bufLen = qLen
+			continue
+		}
+		if errors.Is(err, syscall.ERROR_FILE_NOT_FOUND) {
+			return "", false, nil
+		}
+		if err != nil {
+			return "", false, wrapRegErr("query string value", hive, key+`\`+name, err)
+		}
+		if valType != syscall.REG_SZ && valType != syscall.REG_EXPAND_SZ {
+			return "", false, fmt.Errorf("registry value %s\\%s\\%s is not REG_SZ (type=%d)", hive, key, name, valType)
+		}
+		return syscall.UTF16ToString(u16[:qLen/2]), true, nil
 	}
-	u16 := unsafe.Slice((*uint16)(unsafe.Pointer(&buf[0])), bufLen/2)
-	return syscall.UTF16ToString(u16), true, nil
+	return "", false, wrapRegErr("query string value", hive, key+`\`+name, syscall.ERROR_MORE_DATA)
 }
 
 // WriteString creates or updates a REG_SZ value under the 64-bit registry view.

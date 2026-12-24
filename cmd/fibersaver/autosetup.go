@@ -274,7 +274,11 @@ func runSetup(args []string) int {
 
 	// Detect external port 53 conflict before enabling local DNS, without treating
 	// FiberSaver's own running DNS proxy as a conflict (fixes live No Internet outage on re-run).
-	port53Free := isPort53Free()
+	checkAddr := strings.TrimSpace(cfg.DNSListenAddr)
+	if checkAddr == "" {
+		checkAddr = "127.0.0.1:53"
+	}
+	port53Free := isDNSAddrFree(checkAddr)
 	selfDNS := !port53Free && isOwnServiceHoldingDNS()
 	if shouldKeepDNSEnabled(port53Free, selfDNS) {
 		cfg.DNSEnabled = true
@@ -448,13 +452,19 @@ func isOwnServiceHoldingDNS() bool {
 	return err == nil && resp.OK && resp.Status != nil && resp.Status.DNSActive
 }
 
-func isPort53Free() bool {
-	pc, err := net.ListenPacket("udp4", "127.0.0.1:53")
+func isDNSAddrFree(addr string) bool {
+	network := "udp4"
+	tcpNet := "tcp4"
+	if strings.Contains(addr, "[") {
+		network = "udp6"
+		tcpNet = "tcp6"
+	}
+	pc, err := net.ListenPacket(network, addr)
 	if err != nil {
 		return false
 	}
 	_ = pc.Close()
-	ln, err := net.Listen("tcp4", "127.0.0.1:53")
+	ln, err := net.Listen(tcpNet, addr)
 	if err != nil {
 		return false
 	}

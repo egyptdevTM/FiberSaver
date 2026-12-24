@@ -42,6 +42,9 @@ type Detector struct {
 	lastSeen    map[string]int64
 	txHistory   map[string][]point
 	txLastSeen  map[string]int64
+	lastSeenAt  map[string]time.Time
+	txSeenAt    map[string]time.Time
+	lastTime    time.Time
 }
 
 func NewDetector(window time.Duration, thresholdBytes int64) *Detector {
@@ -59,41 +62,56 @@ func NewDetector(window time.Duration, thresholdBytes int64) *Detector {
 		lastSeen:    make(map[string]int64),
 		txHistory:   make(map[string][]point),
 		txLastSeen:  make(map[string]int64),
+		lastSeenAt:  make(map[string]time.Time),
+		txSeenAt:    make(map[string]time.Time),
 	}
 }
 
 // Record ingests cumulative totals and returns the largest active download or upload burst alert.
 func (d *Detector) Record(now time.Time, samples []Sample) *Alert {
+	if !d.lastTime.IsZero() && now.Before(d.lastTime) {
+		return nil
+	}
+	d.lastTime = now
 	cutoff := now.Add(-d.window)
 	var top *Alert
 
 	for _, s := range samples {
 		name := strings.TrimSpace(s.Name)
-		if name == "" || strings.EqualFold(name, "unattributed") || s.TotalBytes < 0 {
+		if name == "" || strings.EqualFold(name, "unattributed") {
 			continue
 		}
 		key := strings.ToLower(name)
-		prev, hasPrev := d.lastSeen[key]
-		d.lastSeen[key] = s.TotalBytes
-		if hasPrev {
-			delta := s.TotalBytes - prev
-			if delta < 0 {
-				delete(d.history, key)
-			} else if delta == 0 {
-				d.pruneKey(key, cutoff)
-			} else {
-				hist := prunePoints(append(d.history[key], point{at: now, bytes: delta}), cutoff)
-				d.history[key] = hist
-				var sum int64
-				for _, p := range hist {
-					sum += p.bytes
-				}
-				if sum >= d.threshold && (top == nil || sum > top.BytesInWindow) {
-					top = &Alert{
-						AppName:       name,
-						BytesInWindow: sum,
-						WindowSeconds: int64(d.window.Seconds()),
-						Hint:          hintForApp(name, sum),
+		if s.TotalBytes >= 0 {
+			prev, hasPrev := d.lastSeen[key]
+			d.lastSeen[key] = s.TotalBytes
+			d.lastSeenAt[key] = now
+			if hasPrev {
+				delta := s.TotalBytes - prev
+				if delta < 0 {
+					delete(d.history, key)
+				} else {
+					pts := d.history[key]
+					if delta > 0 {
+						pts = append(pts, point{at: now, bytes: delta})
+					}
+					hist := prunePoints(pts, cutoff)
+					if len(hist) == 0 {
+						delete(d.history, key)
+					} else {
+						d.history[key] = hist
+						var sum int64
+						for _, p := range hist {
+							sum += p.bytes
+						}
+						if sum >= d.threshold && (top == nil || sum > top.BytesInWindow) {
+							top = &Alert{
+								AppName:       name,
+								BytesInWindow: sum,
+								WindowSeconds: int64(d.window.Seconds()),
+								Hint:          hintForApp(name, sum),
+							}
+						}
 					}
 				}
 			}
@@ -103,26 +121,33 @@ func (d *Detector) Record(now time.Time, samples []Sample) *Alert {
 		if s.TxBytes >= 0 {
 			prevTx, hasTx := d.txLastSeen[key]
 			d.txLastSeen[key] = s.TxBytes
+			d.txSeenAt[key] = now
 			if hasTx {
 				txDelta := s.TxBytes - prevTx
 				if txDelta < 0 {
 					delete(d.txHistory, key)
-				} else if txDelta == 0 {
-					d.pruneMapKey(d.txHistory, key, cutoff)
 				} else {
-					txHist := prunePoints(append(d.txHistory[key], point{at: now, bytes: txDelta}), cutoff)
-					d.txHistory[key] = txHist
-					var txSum int64
-					for _, p := range txHist {
-						txSum += p.bytes
+					txPts := d.txHistory[key]
+					if txDelta > 0 {
+						txPts = append(txPts, point{at: now, bytes: txDelta})
 					}
-					if txSum >= d.txThreshold && (top == nil || txSum > top.BytesInWindow) {
-						top = &Alert{
-							AppName:       name,
-							BytesInWindow: txSum,
-							WindowSeconds: int64(d.window.Seconds()),
-							IsUpload:      true,
-							Hint:          fmt.Sprintf("%s uploaded %.0f MB recently. Pause cloud sync, backups, or seeding to save quota.", name, float64(txSum)/1_000_000.0),
+					txHist := prunePoints(txPts, cutoff)
+					if len(txHist) == 0 {
+						delete(d.txHistory, key)
+					} else {
+						d.txHistory[key] = txHist
+						var txSum int64
+						for _, p := range txHist {
+							txSum += p.bytes
+						}
+						if txSum >= d.txThreshold && (top == nil || txSum > top.BytesInWindow) {
+							top = &Alert{
+								AppName:       name,
+								BytesInWindow: txSum,
+								WindowSeconds: int64(d.window.Seconds()),
+								IsUpload:      true,
+								Hint:          fmt.Sprintf("%s uploaded %.0f MB recently. Pause cloud sync, backups, or seeding to save quota.", name, float64(txSum)/1_000_000.0),
+							}
 						}
 					}
 				}
@@ -136,29 +161,35 @@ func (d *Detector) Record(now time.Time, samples []Sample) *Alert {
 	for key := range d.txHistory {
 		d.pruneMapKey(d.txHistory, key, cutoff)
 	}
-	// Keep lastSeen maps bounded across months of short-lived executables.
+	// Evict oldest-seen inactive entries first so active apps never lose their baseline.
 	const maxTrackedApps = 256
-	if len(d.lastSeen) > maxTrackedApps {
-		for key := range d.lastSeen {
-			if _, active := d.history[key]; !active {
-				delete(d.lastSeen, key)
-			}
-			if len(d.lastSeen) <= maxTrackedApps {
-				break
-			}
-		}
-	}
-	if len(d.txLastSeen) > maxTrackedApps {
-		for key := range d.txLastSeen {
-			if _, active := d.txHistory[key]; !active {
-				delete(d.txLastSeen, key)
-			}
-			if len(d.txLastSeen) <= maxTrackedApps {
-				break
-			}
-		}
-	}
+	evictOldest(d.lastSeen, d.lastSeenAt, d.history, maxTrackedApps)
+	evictOldest(d.txLastSeen, d.txSeenAt, d.txHistory, maxTrackedApps)
 	return top
+}
+
+func evictOldest(last map[string]int64, seenAt map[string]time.Time, active map[string][]point, max int) {
+	for len(last) > max {
+		var oldestKey string
+		var oldestTime time.Time
+		found := false
+		for k := range last {
+			if _, isAct := active[k]; isAct {
+				continue
+			}
+			ts := seenAt[k]
+			if !found || ts.Before(oldestTime) {
+				oldestKey = k
+				oldestTime = ts
+				found = true
+			}
+		}
+		if !found {
+			return
+		}
+		delete(last, oldestKey)
+		delete(seenAt, oldestKey)
+	}
 }
 
 func (d *Detector) pruneKey(key string, cutoff time.Time) {
@@ -195,7 +226,7 @@ func hintForApp(name string, bytes int64) string {
 		return fmt.Sprintf("Epic pulled %.0f MB. Limit downloads in Epic Settings > Throttle Downloads.", mb)
 	case strings.Contains(low, "riot"):
 		return fmt.Sprintf("Riot pulled %.0f MB. Pause background updates until off-peak hours.", mb)
-	case strings.Contains(low, "battle.net"), strings.Contains(low, "agent"):
+	case strings.Contains(low, "battle.net"), low == "agent.exe":
 		return fmt.Sprintf("%s pulled %.0f MB. Cap updates inside launcher Settings > Downloads.", name, mb)
 	case strings.Contains(low, "svchost"), strings.Contains(low, "delivery"):
 		return fmt.Sprintf("Windows pulled %.0f MB. Keep Delivery Optimization capped or pause updates.", mb)

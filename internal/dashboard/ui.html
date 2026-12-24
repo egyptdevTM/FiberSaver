@@ -121,7 +121,9 @@
   }
   details.dev-details summary::-webkit-details-marker { display: none; }
   details.dev-details summary::before { content: "▸"; display: inline-block; transition: transform 0.15s ease; }
+  [dir="rtl"] details.dev-details summary::before { content: "◂"; }
   details.dev-details[open] summary::before { transform: rotate(90deg); }
+  [dir="rtl"] details.dev-details[open] summary::before { transform: rotate(-90deg); }
   details.dev-details summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 6px; }
   .details-body { margin-top: 10px; }
 </style>
@@ -146,7 +148,7 @@
   <div class="banner" id="errorBanner" role="alert"></div>
 
   <div class="grid">
-    <section class="card hero" aria-live="polite">
+    <section class="card hero">
       <div class="kicker" data-i18n="savingsTitle">Real-Time Savings</div>
       <div class="big"><span id="savedTotal">0.0 MB</span> <small id="savedPct" data-i18n="estAvoided">estimated avoided</small></div>
       <div class="note" data-i18n="savingsNote">Exact measured counters and conservative estimates (8 KB per blocked DNS query; avoided video bitrate above cap only while saturated).</div>
@@ -564,22 +566,27 @@ async function poll() {
       ? (d.topBurner + ": " + s.top_app_name + " (" + fmtMB(s.top_app_bytes) + ")")
       : "";
     const sugRow = document.getElementById("suggestRow");
-    sugRow.textContent = "";
-    if (s.suggested_video_hosts && s.suggested_video_hosts.length) {
-      sugRow.style.display = "flex";
-      const lbl = document.createElement("span");
-      lbl.className = "note";
-      lbl.textContent = d.suggestVideo + ":";
-      sugRow.appendChild(lbl);
-      for (const h of s.suggested_video_hosts) {
-        const b = document.createElement("button");
-        b.type = "button";
-        b.textContent = d.approve + " " + h;
-        b.addEventListener("click", () => approveHost(h));
-        sugRow.appendChild(b);
+    const sugHosts = s.suggested_video_hosts || [];
+    const sugKey = lang + "|" + sugHosts.join(",");
+    if (sugRow.dataset.key !== sugKey) {
+      sugRow.dataset.key = sugKey;
+      sugRow.textContent = "";
+      if (sugHosts.length) {
+        sugRow.style.display = "flex";
+        const lbl = document.createElement("span");
+        lbl.className = "note";
+        lbl.textContent = d.suggestVideo + ":";
+        sugRow.appendChild(lbl);
+        for (const h of sugHosts) {
+          const b = document.createElement("button");
+          b.type = "button";
+          b.textContent = d.approve + " " + h;
+          b.addEventListener("click", () => approveHost(h));
+          sugRow.appendChild(b);
+        }
+      } else {
+        sugRow.style.display = "none";
       }
-    } else {
-      sugRow.style.display = "none";
     }
 
     const usedGB = (s.used_bytes / 1e9).toFixed(3);
@@ -591,7 +598,8 @@ async function poll() {
     bar.className = "bar-fill" + (pct >= 90 ? " bad" : pct >= 75 ? " warn" : "");
     document.getElementById("quotaProg").setAttribute("aria-valuenow", String(Math.round(pct)));
     const dayNote = s.renewal_day ? " · " + d.dayWord + " " + s.renewal_day : "";
-    document.getElementById("cycleText").textContent = s.cycle_start + " → " + s.cycle_end + dayNote;
+    const cycleArrow = lang === "ar" ? " ← " : " → ";
+    document.getElementById("cycleText").textContent = s.cycle_start + cycleArrow + s.cycle_end + dayNote;
     if (s.days_left) {
       const bLbl = s.budget_level === "save_hard" ? d.budgetHard : s.budget_level === "slow_down" ? d.budgetSlow : d.budgetSafe;
       const perDay = (s.daily_allowance_bytes / 1e9).toFixed(2);
@@ -691,6 +699,8 @@ async function poll() {
           name.textContent = "تطبيقات قديمة اتقفلت";
         } else if (lang === "ar" && r.name === "unattributed") {
           name.textContent = "استهلاك تاني";
+        } else if (lang === "ar" && r.name === "FiberSaver (video proxy)") {
+          name.textContent = "FiberSaver (تنظيم الفيديو)";
         } else {
           name.textContent = r.name;
         }
@@ -820,6 +830,7 @@ async function approveHost(host) {
   }
 }
 async function sendToggle(cmd, cur) {
+  if (!window._lastStatus) return;
   const banner = document.getElementById("errorBanner");
   try {
     const res = await fetch("/api/toggle", {
@@ -842,9 +853,16 @@ async function sendToggle(cmd, cur) {
 document.getElementById("btnAutoQ").addEventListener("click", () => sendToggle("set_auto_quality", window._lastStatus && window._lastStatus.auto_quality));
 document.getElementById("btnSocial").addEventListener("click", () => sendToggle("set_social_video", window._lastStatus && window._lastStatus.social_video));
 document.getElementById("btnStudy").addEventListener("click", () => sendToggle("set_study_mode", window._lastStatus && window._lastStatus.study_mode));
+let polling = false;
+async function safePoll() {
+  if (polling || document.hidden) return;
+  polling = true;
+  try { await poll(); } finally { polling = false; }
+}
 applyLang();
-poll();
-setInterval(poll, 2000);
+safePoll();
+setInterval(safePoll, 2000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) safePoll(); });
 </script>
 </body>
 </html>

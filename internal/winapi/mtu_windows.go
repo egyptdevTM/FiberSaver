@@ -89,12 +89,17 @@ func BackupAndApplyMTU(ctx context.Context, alias string, newMTU int, backupPath
 	if curMTU == 0 {
 		return 0, fmt.Errorf("interface %q not found in netsh subinterfaces", alias)
 	}
+	if err := ValidateMTU(curMTU); err != nil {
+		return 0, fmt.Errorf("refusing to modify adapter %q with non-standard MTU %d: %w", alias, curMTU, err)
+	}
 	if curMTU == newMTU {
 		return curMTU, nil
 	}
 
 	b, err := LoadMTUBackup(backupPath)
+	hadPrev := true
 	if errors.Is(err, os.ErrNotExist) {
+		hadPrev = false
 		b = MTUBackup{Version: 1}
 	} else if err != nil {
 		return 0, err
@@ -113,6 +118,14 @@ func BackupAndApplyMTU(ctx context.Context, alias string, newMTU int, backupPath
 		}
 	}
 	if err := SetInterfaceMTU(ctx, alias, newMTU); err != nil {
+		if !alreadySaved {
+			b.Entries = b.Entries[:len(b.Entries)-1]
+			if len(b.Entries) == 0 && !hadPrev {
+				_ = os.Remove(backupPath)
+			} else {
+				_ = SaveMTUBackup(backupPath, b)
+			}
+		}
 		return 0, err
 	}
 	return curMTU, nil

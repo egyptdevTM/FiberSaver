@@ -309,6 +309,8 @@ func (s *Server) PACScript(proxyHostPort string) string {
 	var b strings.Builder
 	b.WriteString("function FindProxyForURL(url, host) {\n")
 	b.WriteString("  var h = host.toLowerCase().replace(/\\.+$/, \"\");\n")
+	// Only proxy HTTPS URLs (CONNECT tunnel); plain HTTP downloads must go DIRECT to avoid 405.
+	b.WriteString("  if (url.substring(0, 6).toLowerCase() !== \"https:\") { return \"DIRECT\"; }\n")
 	b.WriteString("  if (")
 	first := true
 	for _, suf := range s.suffixes {
@@ -378,6 +380,8 @@ func (s *Server) Serve(ctx context.Context, ready chan<- string) error {
 				s.handleConn(ctx, c)
 			}(conn)
 		default:
+			s.rejected.Add(1)
+			_ = conn.SetWriteDeadline(time.Now().Add(2 * time.Second))
 			_, _ = io.WriteString(conn, "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n")
 			_ = conn.Close()
 		}
@@ -439,7 +443,15 @@ func (s *Server) handleConn(ctx context.Context, client net.Conn) {
 		return
 	}
 
-	host, port, err := net.SplitHostPort(req.Host)
+	target := req.URL.Host
+	if target == "" {
+		target = req.Host
+	} else if req.Host != "" && !strings.EqualFold(req.Host, target) {
+		s.rejected.Add(1)
+		_, _ = io.WriteString(client, "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+		return
+	}
+	host, port, err := net.SplitHostPort(target)
 	if err != nil || host == "" || port == "" {
 		s.rejected.Add(1)
 		_, _ = io.WriteString(client, "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
@@ -481,6 +493,8 @@ func (s *Server) handleConn(ctx context.Context, client net.Conn) {
 	s.active.Add(1)
 	defer s.active.Add(-1)
 
+	tunnelCtx, cancelTunnel := context.WithCancel(ctx)
+	defer cancelTunnel()
 	errCh := make(chan struct{}, 2)
 	// Upstream requests (client -> CDN) flow unthrottled so ABR switches remain snappy.
 	go func() {
@@ -489,9 +503,13 @@ func (s *Server) handleConn(ctx context.Context, client net.Conn) {
 	}()
 	// Downstream media or bulk downloads are paced on separate clocks so updates never starve video.
 	go func() {
-		s.copyPaced(ctx, client, upstream, lane == laneBulk)
+		s.copyPaced(tunnelCtx, client, upstream, lane == laneBulk)
 		errCh <- struct{}{}
 	}()
+	<-errCh
+	cancelTunnel()
+	_ = client.Close()
+	_ = upstream.Close()
 	<-errCh
 }
 

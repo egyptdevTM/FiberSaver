@@ -460,3 +460,31 @@ func TestEngineCachesShortLivedPIDName(t *testing.T) {
 	}
 	t.Fatalf("expected short-lived PID 99999 persisted as shortlived.exe, got %+v", topAfter)
 }
+
+type noopETW struct{}
+
+func (noopETW) Start(_ context.Context, _ func(accounting.PacketEvent)) error { return nil }
+
+func TestSnapshotPreservesETWErrorWhenInactive(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	cfg := config.Default(dir)
+	cfg.CapGB = 100
+	cfg.DNSBlocklistPreset = ""
+	st, err := sqlite.Open(ctx, filepath.Join(dir, "etwerr.db"))
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	defer func() { _ = st.Close() }()
+
+	fc := &fakeCounters{rx: 1000, tx: 500}
+	eng := NewEngine(cfg, st, fc, nil, noopETW{}, time.Minute, true)
+	eng.SetError("ETW unavailable (using NIC totals): access denied")
+	if r := eng.HandleIPC(ipc.Request{Cmd: "snapshot"}); !r.OK {
+		t.Fatalf("snapshot failed: %+v", r)
+	}
+	got := eng.HandleIPC(ipc.Request{Cmd: "status"}).Status.LastError
+	if !strings.HasPrefix(got, "ETW ") {
+		t.Fatalf("expected ETW error preserved across snapshot, got %q", got)
+	}
+}

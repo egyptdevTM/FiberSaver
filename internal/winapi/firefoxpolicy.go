@@ -86,6 +86,7 @@ func ApplyFirefoxPolicies(targetPath, backupPath string) (bool, error) {
 	}
 	outRaw = append(outRaw, '\n')
 	if err := writeFileAtomic(targetPath, outRaw, 0o644); err != nil {
+		_ = os.Remove(backupPath)
 		return false, fmt.Errorf("write Firefox policies.json: %w", err)
 	}
 	return true, nil

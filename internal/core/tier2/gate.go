@@ -5,6 +5,7 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"strings"
@@ -50,16 +51,27 @@ func Evaluate(in GateInput) Decision {
 	if len(exp) != 64 || strings.TrimSpace(in.DLLPath) == "" {
 		return Decision{Allowed: false, Reason: "Missing pinned WinDivert SHA-256 or DLL path."}
 	}
-	fi, err := os.Stat(in.DLLPath)
+	if _, err := hex.DecodeString(exp); err != nil {
+		return Decision{Allowed: false, Reason: "Pinned WinDivert SHA-256 must be valid hex."}
+	}
+	fi, err := os.Lstat(in.DLLPath)
 	if err != nil {
 		return Decision{Allowed: false, Reason: fmt.Sprintf("Cannot stat WinDivert DLL: %v", err)}
 	}
 	if !fi.Mode().IsRegular() || fi.Size() <= 0 || fi.Size() > maxWinDivertDLLBytes {
-		return Decision{Allowed: false, Reason: "WinDivert DLL must be a regular file under 16 MB."}
+		return Decision{Allowed: false, Reason: "WinDivert DLL must be a regular file (not symlink) under 16 MB."}
 	}
-	raw, err := os.ReadFile(in.DLLPath)
+	f, err := os.Open(in.DLLPath)
+	if err != nil {
+		return Decision{Allowed: false, Reason: fmt.Sprintf("Cannot open WinDivert DLL: %v", err)}
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, maxWinDivertDLLBytes+1))
+	_ = f.Close()
 	if err != nil {
 		return Decision{Allowed: false, Reason: fmt.Sprintf("Cannot read WinDivert DLL: %v", err)}
+	}
+	if int64(len(raw)) > maxWinDivertDLLBytes {
+		return Decision{Allowed: false, Reason: "WinDivert DLL exceeds 16 MB limit."}
 	}
 	sum := sha256.Sum256(raw)
 	actual := hex.EncodeToString(sum[:])
@@ -70,6 +82,11 @@ func Evaluate(in GateInput) Decision {
 	if mtu <= 0 {
 		mtu = 1500
 	}
+	if mtu < 576 {
+		mtu = 576
+	} else if mtu > 65535 {
+		mtu = 65535
+	}
 	rate := in.RateMbps
 	if math.IsNaN(rate) || math.IsInf(rate, 0) || rate <= 0 {
 		rate = 2.0
@@ -77,7 +94,11 @@ func Evaluate(in GateInput) Decision {
 	if rate > 10000 {
 		rate = 10000
 	}
-	qBytes, err := bucket.QueueBytes(int64(rate*1_000_000), mtu)
+	rateBps := int64(rate * 1_000_000)
+	if rateBps < 1 {
+		rateBps = 1
+	}
+	qBytes, err := bucket.QueueBytes(rateBps, mtu)
 	if err != nil {
 		return Decision{Allowed: false, Reason: err.Error()}
 	}

@@ -369,10 +369,25 @@ func ValidateValue(id string, value uint32) error {
 		spec.ID == "win_search_web_off" || spec.ID == "win_consumer_features_off" || spec.ID == "edge_sidebar_off" ||
 		spec.ID == "edge_ntp_content_off" || spec.ID == "edge_shopping_off" ||
 		spec.ID == "win_cloud_content_off" || spec.ID == "win_soft_landing_off" ||
-		spec.ID == "win_widgets_off" || spec.ID == "win_search_highlights_off" {
+		spec.ID == "win_widgets_off" || spec.ID == "win_search_highlights_off" ||
+		spec.ID == "onedrive_metered_pause" || spec.ID == "chrome_background_mode" ||
+		spec.ID == "edge_background_mode" || spec.ID == "brave_background_mode" ||
+		spec.ID == "edge_startup_boost" || spec.ID == "chrome_metrics_off" ||
+		spec.ID == "edge_metrics_off" || spec.ID == "bits_bandwidth_enable" {
 		if value != 0 && value != 1 {
 			return fmt.Errorf("%s must be 0 or 1, got %d", spec.ID, value)
 		}
+	}
+	if spec.ID == "chrome_network_prediction" || spec.ID == "edge_network_prediction" || spec.ID == "brave_network_prediction" {
+		if value > 2 {
+			return fmt.Errorf("%s must be 0..2, got %d", spec.ID, value)
+		}
+	}
+	if spec.ID == "store_auto_download" && value != 2 && value != 4 {
+		return fmt.Errorf("store_auto_download must be 2 or 4, got %d", value)
+	}
+	if spec.ID == "windows_telemetry" && value > 3 {
+		return fmt.Errorf("windows_telemetry must be 0..3, got %d", value)
 	}
 	return nil
 }

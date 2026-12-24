@@ -135,16 +135,8 @@ func (p *Proxy) exchangeDoH(ctx context.Context, upstreamURL string, req []byte)
 	if err != nil {
 		return nil, fmt.Errorf("invalid DoH URL: %w", err)
 	}
-	if !p.cfg.allowTestDoH && u.Scheme != "https" {
-		return nil, fmt.Errorf("DoH upstream must use https://")
-	}
-	if u.User != nil {
-		return nil, fmt.Errorf("DoH URL credentials are not allowed")
-	}
-	if !p.cfg.allowTestDoH {
-		if ip, pErr := netip.ParseAddr(u.Hostname()); pErr == nil && !accounting.IsPublicSSRFTarget(ip) {
-			return nil, fmt.Errorf("blocked non-public DoH IP %s", ip)
-		}
+	if err := accounting.ValidatePublicHTTPSURL(u, p.cfg.allowTestDoH); err != nil {
+		return nil, fmt.Errorf("blocked DoH upstream: %w", err)
 	}
 
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, u.String(), bytes.NewReader(req))
@@ -162,6 +154,9 @@ func (p *Proxy) exchangeDoH(ctx context.Context, upstreamURL string, req []byte)
 
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("DoH HTTP %d from %s", resp.StatusCode, u.Host)
+	}
+	if ct := strings.ToLower(resp.Header.Get("Content-Type")); ct != "" && !strings.Contains(ct, dohContentType) {
+		return nil, fmt.Errorf("unexpected DoH content-type %q from %s", ct, u.Host)
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxDoHResponse+1))
 	if err != nil {

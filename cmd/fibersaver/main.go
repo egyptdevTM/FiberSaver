@@ -64,6 +64,8 @@ func main() {
 			}
 			return
 		}
+		stopTrayLog := initDevTrayLogger()
+		defer stopTrayLog()
 		if err := runTray(ipc.DefaultPipeName, false, ""); err != nil {
 			attachParentConsole()
 			fmt.Fprintf(os.Stderr, "error: %v\n", err)
@@ -90,6 +92,8 @@ func main() {
 			}
 			return
 		}
+		stopTrayLog := initDevTrayLogger()
+		defer stopTrayLog()
 		if err := runTray(*pipeName, *show, ""); err != nil {
 			attachParentConsole()
 			fmt.Fprintf(os.Stderr, "error: %v\n", err)
@@ -177,7 +181,10 @@ func main() {
 			os.Exit(1)
 		}
 		if *revert {
-			_ = runRecover(*dataDir, false, true)
+			stopWindowsService()
+			if code := runRecover(*dataDir, false, true); code != 0 {
+				fmt.Fprintf(os.Stderr, "warning: policy/DNS recovery returned exit code %d; continuing service removal\n", code)
+			}
 		}
 		if err := uninstallWindowsService(); err != nil {
 			fmt.Fprintf(os.Stderr, "error: %v\n", err)
@@ -195,6 +202,10 @@ func main() {
 		if err := fs.Parse(os.Args[2:]); err != nil {
 			os.Exit(2)
 		}
+		if !*dryRun && !winapi.IsElevated() {
+			fmt.Fprintln(os.Stderr, "error: administrator privileges required for -recover (use -dry-run to preview)")
+			os.Exit(1)
+		}
 		os.Exit(runRecover(*dataDir, *dryRun, *revertPolicies))
 	}
 
@@ -203,7 +214,7 @@ func main() {
 
 	switch os.Args[1] {
 	case "version":
-		fmt.Printf("FiberSaver %s (single-binary native tray, service, recover, and CLI)\n", version)
+		fmt.Printf("FiberSaver %s%s (single-binary native tray, service, recover, and CLI)\n", version, devVersionSuffix())
 	case "setup":
 		os.Exit(runSetup(os.Args[2:]))
 	case "config":
@@ -244,6 +255,13 @@ func main() {
 		os.Exit(runBucket(os.Args[2:]))
 	case "quota":
 		os.Exit(runQuota(os.Args[2:]))
+	case "devlog":
+		if handled, code := runDevLogCommand(os.Args[2:]); handled {
+			os.Exit(code)
+		}
+		fmt.Fprintf(os.Stderr, "unknown command %q\n\n", os.Args[1])
+		printUsage()
+		os.Exit(2)
 	case "help", "-h", "--help":
 		printUsage()
 	default:
@@ -260,6 +278,7 @@ func runServiceFlags(args []string, useSCM bool) int {
 	cfgPath := fs.String("config", "", "override config.json path")
 	pipeName := fs.String("pipe", ipc.DefaultPipeName, "Named Pipe IPC path")
 	interval := fs.Duration("interval", 60*time.Second, "GetIfTable2 snapshot interval")
+	debugLogFlag := registerDevServiceFlags(fs)
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -274,6 +293,9 @@ func runServiceFlags(args []string, useSCM bool) int {
 		fmt.Fprintf(os.Stderr, "error loading config %s: %v\n", resolvedCfg, err)
 		return 1
 	}
+	applyDevConfigDefaults(&cfg)
+	stopDevLog := initDevLogger(cfg.DataDir, *debugLogFlag)
+	defer stopDevLog()
 
 	if useSCM {
 		if err := runAsWindowsService(cfg, *pipeName, *interval); err != nil {
@@ -331,6 +353,19 @@ func printUsage() {
 	fmt.Fprintln(os.Stderr, "  update check -url <latest.json> Check static GitHub release manifest")
 	fmt.Fprintln(os.Stderr, "  bucket calc -rate-mbps [-mtu]   Calculate 60 ms dynamic queue vs fixed queues")
 	fmt.Fprintln(os.Stderr, "  quota eval -used-gb -cap-gb     Evaluate monthly quota threshold")
+	if isDevBuild {
+		fmt.Fprintln(os.Stderr, "  devlog tail|summary|clear|path  Inspect opt-in local JSONL dev logs")
+	}
+}
+
+func formatIPCError(err error, resp ipc.Response) string {
+	if err != nil {
+		return err.Error()
+	}
+	if resp.Error != "" {
+		return resp.Error
+	}
+	return "service returned failure"
 }
 
 func isSamePath(a, b string) bool {
@@ -461,7 +496,11 @@ func runConfig(args []string) int {
 					fmt.Printf("ok (live): cap set to %.1f GB renewal_day=%d\n", *capGB, *renewalDay)
 					return 0
 				}
-				fmt.Fprintf(os.Stderr, "error updating live renewal_day (cap was updated to %.1f GB): %v %s\n", *capGB, rErr, rResp.Error)
+				msg := rResp.Error
+				if rErr != nil {
+					msg = rErr.Error()
+				}
+				fmt.Fprintf(os.Stderr, "error updating live renewal_day (cap was updated to %.1f GB): %s\n", *capGB, msg)
 				return 1
 			}
 			ipcCancel()
@@ -541,7 +580,7 @@ func runConfig(args []string) int {
 		resp, err := ipc.Call(ipcCtx, ipc.DefaultPipeName, ipc.Request{Cmd: "set_isp_used_gb", ISPUsedGB: *gb})
 		ipcCancel()
 		if err != nil || !resp.OK {
-			fmt.Fprintf(os.Stderr, "error: %v %s\n", err, resp.Error)
+			fmt.Fprintf(os.Stderr, "error: %s\n", formatIPCError(err, resp))
 			return 1
 		}
 		fmt.Printf("ok (live): synced household usage to %.2f GB\n", *gb)
@@ -562,7 +601,7 @@ func runConfig(args []string) int {
 		resp, err := ipc.Call(ipcCtx, ipc.DefaultPipeName, ipc.Request{Cmd: "set_hourly_cap_gb", HourlyCapGB: &v})
 		ipcCancel()
 		if err != nil || !resp.OK {
-			fmt.Fprintf(os.Stderr, "error: %v %s\n", err, resp.Error)
+			fmt.Fprintf(os.Stderr, "error: %s\n", formatIPCError(err, resp))
 			return 1
 		}
 		if v == 0 {
@@ -582,7 +621,7 @@ func runConfig(args []string) int {
 		resp, err := ipc.Call(ipcCtx, ipc.DefaultPipeName, ipc.Request{Cmd: "set_profile", Profile: prof})
 		ipcCancel()
 		if err != nil || !resp.OK {
-			fmt.Fprintf(os.Stderr, "error: %v %s\n", err, resp.Error)
+			fmt.Fprintf(os.Stderr, "error: %s\n", formatIPCError(err, resp))
 			return 1
 		}
 		fmt.Printf("ok (live): switched profile to %s\n", prof)

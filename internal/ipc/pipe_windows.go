@@ -105,6 +105,11 @@ func (s *Server) Serve(ctx context.Context, ready chan<- struct{}) error {
 	for {
 		h, err := createPipeInstance(namePtr, &sa, first)
 		if err != nil {
+			// When all pipeMaxInstances are busy, wait briefly instead of exiting Serve permanently.
+			if errors.Is(err, syscall.Errno(231)) && ctx.Err() == nil { // ERROR_PIPE_BUSY
+				time.Sleep(50 * time.Millisecond)
+				continue
+			}
 			wg.Wait()
 			return err
 		}
@@ -159,12 +164,20 @@ func (s *Server) serveConn(h windows.Handle) {
 	buf := *bp
 	defer ipcBufPool.Put(bp)
 	var n uint32
-	if err := windows.ReadFile(h, buf, &n, nil); err != nil || n == 0 {
+	if err := windows.ReadFile(h, buf, &n, nil); err != nil {
+		if errors.Is(err, windows.ERROR_MORE_DATA) {
+			writeResponse(h, Response{OK: false, Error: "request exceeds maximum message size"})
+			_ = windows.FlushFileBuffers(h)
+		}
+		return
+	}
+	if n == 0 {
 		return
 	}
 	var req Request
 	if err := json.Unmarshal(buf[:n], &req); err != nil {
 		writeResponse(h, Response{OK: false, Error: "invalid request JSON"})
+		_ = windows.FlushFileBuffers(h)
 		return
 	}
 	callerAdmin := isPipeCallerAdmin(h)

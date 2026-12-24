@@ -3,6 +3,7 @@ package savings
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"sync"
 	"time"
 )
@@ -76,16 +77,19 @@ type Tracker struct {
 	mu               sync.Mutex
 	cycleStart       string
 	lanExcludedBytes uint64
-	dnsBlockedBase   uint64
-	dnsBlockedOffset uint64
-	dnsBlockedLive   uint64
-	videoPacedBase   uint64
-	videoPacedOffset uint64
-	videoPacedLive   uint64
-	videoSavedBase   uint64
-	videoSavedOffset uint64
-	videoSavedLive   uint64
-	activeVideo      int64
+	dnsBlockedBase    uint64
+	dnsBlockedOffset  uint64
+	dnsBlockedLive    uint64
+	lastRawDNS        uint64
+	videoPacedBase    uint64
+	videoPacedOffset  uint64
+	videoPacedLive    uint64
+	lastRawVideoPaced uint64
+	videoSavedBase    uint64
+	videoSavedOffset  uint64
+	videoSavedLive    uint64
+	lastRawVideoSaved uint64
+	activeVideo       int64
 	videoLiveMbps    float64
 	videoCapMbps     float64
 	rateSamples      []rateSample
@@ -115,6 +119,7 @@ func (t *Tracker) LoadJSON(raw string, currentCycleStart string) error {
 		t.videoSavedBase = 0
 		t.videoSavedOffset += t.videoSavedLive
 		t.videoSavedLive = 0
+		t.rateSamples = nil
 		return nil
 	}
 	t.cycleStart = s.CycleStart
@@ -172,8 +177,11 @@ func (t *Tracker) RecordRateSample(now time.Time, usedBytes, savedEstBytes uint6
 	defer t.mu.Unlock()
 	if n := len(t.rateSamples); n > 0 {
 		last := t.rateSamples[n-1]
-		if !now.After(last.at) || usedBytes < last.used || savedEstBytes < last.saved {
+		if now.Before(last.at) || usedBytes < last.used || savedEstBytes < last.saved {
 			t.rateSamples = t.rateSamples[:0]
+		} else if now.Equal(last.at) {
+			t.rateSamples[n-1] = rateSample{at: now, used: usedBytes, saved: savedEstBytes}
+			return
 		}
 	}
 	t.rateSamples = append(t.rateSamples, rateSample{at: now, used: usedBytes, saved: savedEstBytes})
@@ -228,28 +236,46 @@ func (t *Tracker) AddLANExcluded(rxBytes, txBytes uint64) {
 // UpdateDNS sets the current process's monotonic blocked DNS query count.
 func (t *Tracker) UpdateDNS(blocked uint64) {
 	t.mu.Lock()
-	if blocked < t.dnsBlockedOffset {
+	if blocked < t.lastRawDNS || blocked < t.dnsBlockedOffset {
 		// Proxy restarted and reset its monotonic counter; preserve cycle total in base.
 		t.dnsBlockedBase += t.dnsBlockedLive
 		t.dnsBlockedOffset = 0
+		t.dnsBlockedLive = 0
 	}
-	t.dnsBlockedLive = blocked - t.dnsBlockedOffset
+	t.lastRawDNS = blocked
+	if blocked >= t.dnsBlockedOffset {
+		t.dnsBlockedLive = blocked - t.dnsBlockedOffset
+	}
 	t.mu.Unlock()
 }
 
 // UpdateVideo sets the current process's monotonic Tier 1.5 video pacing counters.
 func (t *Tracker) UpdateVideo(pacedBytes, savedEstBytes uint64, activeTunnels int64, liveMbps, capMbps float64) {
+	if math.IsNaN(liveMbps) || math.IsInf(liveMbps, 0) || liveMbps < 0 {
+		liveMbps = 0
+	}
+	if math.IsNaN(capMbps) || math.IsInf(capMbps, 0) || capMbps < 0 {
+		capMbps = 0
+	}
 	t.mu.Lock()
-	if pacedBytes < t.videoPacedOffset {
+	if pacedBytes < t.lastRawVideoPaced || pacedBytes < t.videoPacedOffset {
 		t.videoPacedBase += t.videoPacedLive
 		t.videoPacedOffset = 0
+		t.videoPacedLive = 0
 	}
-	if savedEstBytes < t.videoSavedOffset {
+	if savedEstBytes < t.lastRawVideoSaved || savedEstBytes < t.videoSavedOffset {
 		t.videoSavedBase += t.videoSavedLive
 		t.videoSavedOffset = 0
+		t.videoSavedLive = 0
 	}
-	t.videoPacedLive = pacedBytes - t.videoPacedOffset
-	t.videoSavedLive = savedEstBytes - t.videoSavedOffset
+	t.lastRawVideoPaced = pacedBytes
+	t.lastRawVideoSaved = savedEstBytes
+	if pacedBytes >= t.videoPacedOffset {
+		t.videoPacedLive = pacedBytes - t.videoPacedOffset
+	}
+	if savedEstBytes >= t.videoSavedOffset {
+		t.videoSavedLive = savedEstBytes - t.videoSavedOffset
+	}
 	t.activeVideo = activeTunnels
 	t.videoLiveMbps = liveMbps
 	t.videoCapMbps = capMbps

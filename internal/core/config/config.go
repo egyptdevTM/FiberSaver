@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -55,6 +56,7 @@ type Config struct {
 	SaverEndHour            int      `json:"saver_end_hour,omitempty"`
 	SaverCapMbps            float64  `json:"saver_cap_mbps,omitempty"`
 	HourlyCapGB             float64  `json:"hourly_cap_gb,omitempty"`
+	DebugLog                bool     `json:"debug_log,omitempty"`
 	ZeroKnowledgeV14Applied bool     `json:"zk_v14_applied,omitempty"`
 }
 
@@ -68,7 +70,7 @@ func (c *Config) EnsureZeroKnowledgeDefaults() bool {
 	if c.Profile == "" {
 		c.Profile = "max-saver"
 	}
-	if c.PACCapMbps <= 0 {
+	if math.IsNaN(c.PACCapMbps) || math.IsInf(c.PACCapMbps, 0) || c.PACCapMbps <= 0 {
 		c.PACCapMbps = 2.0
 	}
 	if c.DNSBlocklistPreset == "" {
@@ -156,8 +158,21 @@ func (c Config) Validate() error {
 			return fmt.Errorf("adapters[%d] must not be empty", i)
 		}
 	}
-	if c.DNSEnabled && strings.TrimSpace(c.DNSListenAddr) == "" {
-		return fmt.Errorf("dns_listen_addr must not be empty when dns_enabled is true")
+	if c.DNSEnabled {
+		if _, _, err := net.SplitHostPort(strings.TrimSpace(c.DNSListenAddr)); err != nil {
+			return fmt.Errorf("dns_listen_addr must be a valid host:port when dns_enabled is true: %w", err)
+		}
+	}
+	if c.PACEnabled {
+		if _, _, err := net.SplitHostPort(strings.TrimSpace(c.PACListenAddr)); err != nil {
+			return fmt.Errorf("pac_listen_addr must be a valid host:port when pac_enabled is true: %w", err)
+		}
+		if math.IsNaN(c.PACCapMbps) || math.IsInf(c.PACCapMbps, 0) || c.PACCapMbps <= 0 || c.PACCapMbps > 10000 {
+			return fmt.Errorf("pac_cap_mbps must be between 0 and 10000 when pac_enabled is true, got %v", c.PACCapMbps)
+		}
+	}
+	if c.SaverScheduleEnabled && (math.IsNaN(c.SaverCapMbps) || math.IsInf(c.SaverCapMbps, 0) || c.SaverCapMbps <= 0 || c.SaverCapMbps > 10000) {
+		return fmt.Errorf("saver_cap_mbps must be between 0 and 10000, got %v", c.SaverCapMbps)
 	}
 	if c.PACEnabled {
 		if strings.TrimSpace(c.PACListenAddr) == "" {

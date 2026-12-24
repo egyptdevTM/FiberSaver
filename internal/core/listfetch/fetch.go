@@ -98,17 +98,20 @@ func (f *Fetcher) Fetch(ctx context.Context, rawURL, destPath string) (Result, e
 	if err != nil {
 		return Result{}, fmt.Errorf("build request: %w", err)
 	}
-	req.Header.Set("User-Agent", "FiberSaver/0.14.0 (Windows; +https://github.com/egyptdevTM/FiberSaver)")
+	req.Header.Set("User-Agent", "FiberSaver/0.15.4 (Windows; +https://github.com/egyptdevTM/FiberSaver)")
 	if hasPrev && prevMeta.URL == parsed.String() {
-		if prevMeta.ETag != "" {
-			req.Header.Set("If-None-Match", prevMeta.ETag)
-		}
-		if prevMeta.LastModified != "" {
-			req.Header.Set("If-Modified-Since", prevMeta.LastModified)
+		if st, sErr := os.Stat(destPath); sErr == nil && st.Size() > 0 && (prevMeta.Bytes == 0 || st.Size() == prevMeta.Bytes) {
+			if prevMeta.ETag != "" {
+				req.Header.Set("If-None-Match", prevMeta.ETag)
+			}
+			if prevMeta.LastModified != "" {
+				req.Header.Set("If-Modified-Since", prevMeta.LastModified)
+			}
 		}
 	}
 
-	client := f.httpClient()
+	client, tr := f.httpClient()
+	defer tr.CloseIdleConnections()
 	resp, err := client.Do(req)
 	if err != nil {
 		return Result{}, fmt.Errorf("fetch blocklist: %w", err)
@@ -129,6 +132,9 @@ func (f *Fetcher) Fetch(ctx context.Context, rawURL, destPath string) (Result, e
 	if resp.StatusCode != http.StatusOK {
 		return Result{}, fmt.Errorf("unexpected HTTP status %d", resp.StatusCode)
 	}
+	if ct := strings.ToLower(resp.Header.Get("Content-Type")); strings.Contains(ct, "text/html") || strings.Contains(ct, "application/json") {
+		return Result{}, fmt.Errorf("unexpected blocklist content-type %q", ct)
+	}
 
 	dir := filepath.Dir(destPath)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -147,6 +153,11 @@ func (f *Fetcher) Fetch(ctx context.Context, rawURL, destPath string) (Result, e
 		_ = tmp.Close()
 		cleanup()
 		return Result{}, fmt.Errorf("write list file: %w", err)
+	}
+	if n == 0 {
+		_ = tmp.Close()
+		cleanup()
+		return Result{}, fmt.Errorf("blocklist response was empty")
 	}
 	if n > MaxListBytes {
 		_ = tmp.Close()
@@ -175,6 +186,7 @@ func (f *Fetcher) Fetch(ctx context.Context, rawURL, destPath string) (Result, e
 		Bytes:        n,
 	}
 	if err := saveMeta(metaPath, meta); err != nil {
+		_ = os.Remove(metaPath)
 		return Result{}, fmt.Errorf("save list metadata: %w", err)
 	}
 	return Result{
@@ -189,7 +201,7 @@ func (f *Fetcher) validateURL(u *url.URL) error {
 	return accounting.ValidatePublicHTTPSURL(u, f.allowTestNet)
 }
 
-func (f *Fetcher) httpClient() *http.Client {
+func (f *Fetcher) httpClient() (*http.Client, *http.Transport) {
 	dialer := &net.Dialer{Timeout: f.timeout}
 	transport := &http.Transport{
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
@@ -198,18 +210,18 @@ func (f *Fetcher) httpClient() *http.Client {
 			}
 			return accounting.DialPublicIPv4First(ctx, dialer, network, addr)
 		},
-		TLSHandshakeTimeout: f.timeout,
+		TLSHandshakeTimeout:   f.timeout,
+		ResponseHeaderTimeout: f.timeout,
 	}
 	return &http.Client{
-		Timeout:   f.timeout,
 		Transport: transport,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if len(via) >= MaxRedirects {
+			if len(via) > MaxRedirects {
 				return fmt.Errorf("too many redirects (max %d)", MaxRedirects)
 			}
 			return f.validateURL(req.URL)
 		},
-	}
+	}, transport
 }
 
 func loadMeta(path string) (Meta, bool) {

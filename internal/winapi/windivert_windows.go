@@ -32,16 +32,21 @@ const (
 )
 
 // WinDivertDefaultWANFilter excludes loopback, impostor, RFC 1918 IPv4 LAN,
-// IPv6 loopback (::1), IPv6 ULA (fc00::/7), and IPv6 link-local (fe80::/10).
+// link-local (169.254/16), multicast (224/4), limited broadcast,
+// IPv6 loopback (::1), ULA (fc00::/7), link-local (fe80::/10), and multicast (ff00::/8).
 const WinDivertDefaultWANFilter = "!loopback and !impostor and (" +
 	"(ip and " +
 	"(ip.DstAddr < 10.0.0.0 or ip.DstAddr > 10.255.255.255) and " +
 	"(ip.DstAddr < 172.16.0.0 or ip.DstAddr > 172.31.255.255) and " +
 	"(ip.DstAddr < 192.168.0.0 or ip.DstAddr > 192.168.255.255) and " +
-	"(ip.DstAddr < 127.0.0.0 or ip.DstAddr > 127.255.255.255)) or " +
+	"(ip.DstAddr < 127.0.0.0 or ip.DstAddr > 127.255.255.255) and " +
+	"(ip.DstAddr < 169.254.0.0 or ip.DstAddr > 169.254.255.255) and " +
+	"(ip.DstAddr < 224.0.0.0 or ip.DstAddr > 239.255.255.255) and " +
+	"ip.DstAddr != 255.255.255.255) or " +
 	"(ipv6 and ipv6.DstAddr != ::1 and " +
 	"(ipv6.DstAddr < fc00:: or ipv6.DstAddr > fdff:ffff:ffff:ffff:ffff:ffff:ffff:ffff) and " +
-	"(ipv6.DstAddr < fe80:: or ipv6.DstAddr > febf:ffff:ffff:ffff:ffff:ffff:ffff:ffff))" +
+	"(ipv6.DstAddr < fe80:: or ipv6.DstAddr > febf:ffff:ffff:ffff:ffff:ffff:ffff:ffff) and " +
+	"(ipv6.DstAddr < ff00:: or ipv6.DstAddr > ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff))" +
 	")"
 
 // Verified bit position of WINDIVERT_ADDRESS.Outbound from windivert.h v2.2.2 (Layer:8, Event:8, Sniffed:1, Outbound:1).
@@ -323,7 +328,7 @@ func (s *WinDivertShaper) paceNetworkLoop(ctx context.Context, h windows.Handle)
 			uintptr(unsafe.Pointer(&addr)),
 			0,
 		)
-		_, _, _ = s.sendEx.Call(
+		sendOk, _, _ := s.sendEx.Call(
 			uintptr(h),
 			uintptr(unsafe.Pointer(&buf[0])),
 			uintptr(recvLen),
@@ -333,12 +338,15 @@ func (s *WinDivertShaper) paceNetworkLoop(ctx context.Context, h windows.Handle)
 			uintptr(addrLen),
 			0,
 		)
+		if sendOk == 0 || sendLen == 0 {
+			continue
+		}
 		s.packets.Add(1)
-		s.bytes.Add(uint64(recvLen))
+		s.bytes.Add(uint64(sendLen))
 		if addr.Flags&winDivertFlagOutbound != 0 {
-			s.upBytes.Add(uint64(recvLen))
+			s.upBytes.Add(uint64(sendLen))
 		} else {
-			s.downBytes.Add(uint64(recvLen))
+			s.downBytes.Add(uint64(sendLen))
 		}
 	}
 }

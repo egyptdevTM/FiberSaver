@@ -179,15 +179,21 @@ func (f *Filter) LoadAdblock(r io.Reader) (blockedCount, allowCount int, err err
 		}
 		if strings.HasPrefix(line, "0.0.0.0 ") || strings.HasPrefix(line, "0.0.0.0\t") ||
 			strings.HasPrefix(line, "127.0.0.1 ") || strings.HasPrefix(line, "127.0.0.1\t") {
+			if i := strings.IndexByte(line, '#'); i >= 0 {
+				line = line[:i]
+			}
 			fields := strings.Fields(line)
-			if len(fields) >= 2 {
-				if dom := normalizeDomain(fields[1]); dom != "" && dom != "localhost" {
+			for _, f := range fields[1:] {
+				if _, err := netip.ParseAddr(f); err == nil {
+					continue
+				}
+				if dom := normalizeDomain(f); dom != "" && dom != "localhost" {
 					rawBlock = append(rawBlock, dom)
 				}
 			}
 			continue
 		}
-		if !strings.ContainsAny(line, " /\\$*?=:") {
+		if !strings.ContainsAny(line, " /\\$*?=:;#") {
 			if dom := normalizeDomain(line); dom != "" {
 				rawBlock = append(rawBlock, dom)
 			}
@@ -235,21 +241,41 @@ func (f *Filter) Check(rawDomain string) ForwardAction {
 	if f.blockCanary && dom == FirefoxCanaryDomain {
 		return ActionBlockCanary
 	}
+	if f.extraBlocked.matches(dom) {
+		return ActionBlockList
+	}
 	if f.allowed.matches(dom) {
 		return ActionForward
 	}
-	if f.extraBlocked.matches(dom) || f.blocked.matches(dom) {
+	if f.blocked.matches(dom) {
 		return ActionBlockList
 	}
 	return ActionForward
 }
 
 func extractAdblockDomain(s string) string {
-	if i := strings.IndexAny(s, "^/$"); i >= 0 {
+	// Reject path-scoped rules and non-DNS modifiers (especially $badfilter/$elemhide/$csp/$domain=).
+	if strings.ContainsRune(s, '/') || strings.ContainsRune(s, '*') {
+		return ""
+	}
+	if i := strings.IndexByte(s, '$'); i >= 0 {
+		modStr := strings.ToLower(strings.TrimSpace(s[i+1:]))
+		if modStr != "" {
+			for _, part := range strings.Split(modStr, ",") {
+				switch strings.TrimSpace(part) {
+				case "important", "all", "third-party", "3p", "document", "doc":
+				default:
+					return ""
+				}
+			}
+		}
 		s = s[:i]
 	}
-	if strings.Contains(s, "*") {
-		return ""
+	if i := strings.IndexByte(s, '^'); i >= 0 {
+		if i != len(s)-1 {
+			return ""
+		}
+		s = s[:i]
 	}
 	return normalizeDomain(s)
 }
@@ -289,8 +315,9 @@ func (c *DomainCache) Put(ip netip.Addr, domain string, ttl time.Duration, now t
 	if dom == "" {
 		return
 	}
+	key := ip.Unmap()
 	c.mu.Lock()
-	if len(c.entries) >= maxDomainCacheEntries {
+	if _, exists := c.entries[key]; !exists && len(c.entries) >= maxDomainCacheEntries {
 		for k, e := range c.entries {
 			if !now.Before(e.expiresAt) {
 				delete(c.entries, k)
@@ -303,7 +330,7 @@ func (c *DomainCache) Put(ip netip.Addr, domain string, ttl time.Duration, now t
 			}
 		}
 	}
-	c.entries[ip.Unmap()] = cacheEntry{domain: dom, expiresAt: now.Add(ttl)}
+	c.entries[key] = cacheEntry{domain: dom, expiresAt: now.Add(ttl)}
 	c.mu.Unlock()
 }
 

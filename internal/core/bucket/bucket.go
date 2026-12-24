@@ -27,8 +27,8 @@ func QueueBytes(rateBps int64, mtu int) (int64, error) {
 	if rateBps <= 0 {
 		return 0, fmt.Errorf("rateBps must be positive, got %d", rateBps)
 	}
-	if mtu <= 0 {
-		return 0, fmt.Errorf("mtu must be positive, got %d", mtu)
+	if mtu <= 0 || mtu > 65535 {
+		return 0, fmt.Errorf("mtu must be between 1 and 65535, got %d", mtu)
 	}
 	floor := int64(minBurstPackets) * int64(mtu)
 	if rateBps > (1<<62)/SojournMillis {

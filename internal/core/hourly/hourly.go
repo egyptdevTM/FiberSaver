@@ -45,8 +45,8 @@ func (g *Guard) Record(now time.Time, cumulativeBytes int64, capGB float64, topA
 	}
 	cutoff := now.Add(-Window)
 
-	// Reset window on cycle roll (cumulative dropped sharply).
-	if n := len(g.samples); n > 0 && cumulativeBytes < g.samples[n-1].totalBytes {
+	// Reset window on cycle roll or backwards NTP clock step.
+	if n := len(g.samples); n > 0 && (cumulativeBytes < g.samples[n-1].totalBytes || now.Before(g.samples[n-1].at)) {
 		g.samples = g.samples[:0]
 		g.brakeActive = false
 	}
@@ -63,9 +63,15 @@ func (g *Guard) Record(now time.Time, cumulativeBytes int64, capGB float64, topA
 
 	var hourBytes int64
 	if len(g.samples) >= 2 {
-		hourBytes = g.samples[len(g.samples)-1].totalBytes - g.samples[0].totalBytes
-		if hourBytes < 0 {
-			hourBytes = 0
+		rawDelta := g.samples[len(g.samples)-1].totalBytes - g.samples[0].totalBytes
+		if rawDelta > 0 {
+			span := g.samples[len(g.samples)-1].at.Sub(g.samples[0].at)
+			// Prorate across sleep/idle gaps > 60m so waking up never trips a false hourly brake.
+			if span > Window {
+				hourBytes = int64(float64(rawDelta) * (float64(Window) / float64(span)))
+			} else {
+				hourBytes = rawDelta
+			}
 		}
 	}
 	burnGB := float64(hourBytes) / 1_000_000_000.0

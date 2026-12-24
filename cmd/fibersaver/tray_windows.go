@@ -882,6 +882,7 @@ func (a *trayApp) applyResponse(resp ipc.Response, top []ipc.TopProcessEntry, er
 		} else {
 			a.lastErr = "Service stopped"
 		}
+		devLogTrayStatus(nil, err)
 		a.setToast("", false, 0)
 		a.updateTrayIcon(nimModify, "FiberSaver: service stopped")
 		a.invalidate()
@@ -890,6 +891,7 @@ func (a *trayApp) applyResponse(resp ipc.Response, top []ipc.TopProcessEntry, er
 
 	st := resp.Status
 	a.lastStatus = st
+	devLogTrayStatus(st, nil)
 	a.lastErr = ""
 	if top != nil {
 		a.lastTop = aggregateTopApps(top)
@@ -997,7 +999,10 @@ func (a *trayApp) drawText(x, y, w, h int, text string, font uintptr, col rgba, 
 	if text == "" || w <= 0 || h <= 0 {
 		return
 	}
-	_, _, _ = procSelectObject.Call(a.surface.hdc, font)
+	oldFont, _, _ := procSelectObject.Call(a.surface.hdc, font)
+	if oldFont != 0 {
+		defer procSelectObject.Call(a.surface.hdc, oldFont)
+	}
 	_, _, _ = procSetBkMode.Call(a.surface.hdc, transparent)
 	_, _, _ = procSetTextColor.Call(a.surface.hdc, uintptr(col.colorRef()))
 	rc := rect{int32(x), int32(y), int32(x + w), int32(y + h)}
@@ -1672,7 +1677,7 @@ func (a *trayApp) showContextMenu() {
 			switch {
 			case c > 0 && c <= 0.7:
 				f240 |= mfChecked
-			case c <= 1.2:
+			case c > 0.7 && c <= 1.2:
 				f360 |= mfChecked
 			case c <= 2.1:
 				f480 |= mfChecked
@@ -1758,6 +1763,8 @@ func (a *trayApp) showContextMenu() {
 		uintptr(pt.X), uintptr(pt.Y),
 		0, a.hWnd, 0,
 	)
+	// Per Microsoft Learn, post WM_NULL after TrackPopupMenu so menu dismissal completes cleanly.
+	_, _, _ = procPostMessageW.Call(a.hWnd, 0, 0, 0)
 	a.handleCommand(int(cmd))
 }
 
@@ -1960,7 +1967,7 @@ func (a *trayApp) handleCommand(id int) {
 					a.postBgToast(fmt.Sprintf("Uninstall needs admin: %v", err), true)
 					return
 				}
-				_, _, _ = procPostMessageW.Call(hWnd, wmClose, 0, 0)
+				_, _, _ = procPostMessageW.Call(hWnd, wmDestroy, 0, 0)
 				return
 			}
 			_ = runRecover(dataDir, false, true)
@@ -2160,8 +2167,15 @@ func createBrandIcon() uintptr {
 	}
 	hColor, _, _ := procCreateBitmap.Call(w, h, 1, 32, uintptr(unsafe.Pointer(&buf.pix[0])))
 	hMask, _, _ := procCreateBitmap.Call(w, h, 1, 1, uintptr(unsafe.Pointer(&mask[0])))
-	defer procDeleteObject.Call(hColor)
-	defer procDeleteObject.Call(hMask)
+	if hColor != 0 {
+		defer procDeleteObject.Call(hColor)
+	}
+	if hMask != 0 {
+		defer procDeleteObject.Call(hMask)
+	}
+	if hColor == 0 || hMask == 0 {
+		return 0
+	}
 
 	ii := iconInfo{FIcon: 1, HbmMask: hMask, HbmColor: hColor}
 	icon, _, _ := procCreateIconIndirect.Call(uintptr(unsafe.Pointer(&ii)))
@@ -2230,6 +2244,10 @@ func copyUTF16(dst []uint16, s string) {
 	}
 	if len(u) > len(dst) {
 		u = u[:len(dst)]
+		// Avoid splitting a UTF-16 surrogate pair when truncating tray tooltip.
+		if len(u) >= 2 && u[len(u)-2] >= 0xD800 && u[len(u)-2] <= 0xDBFF {
+			u[len(u)-2] = 0
+		}
 		u[len(u)-1] = 0
 	}
 	copy(dst, u)

@@ -95,17 +95,15 @@ func (c *respCache) put(domain string, qtype uint16, resp []byte, ttl time.Durat
 	if ttl <= 0 {
 		return
 	}
-	if ttl < minCacheTTL {
-		ttl = minCacheTTL
-	}
 	if ttl > maxCacheTTL {
 		ttl = maxCacheTTL
 	}
 	buf := make([]byte, len(resp))
 	copy(buf, resp)
 
+	key := cacheKey(domain, qtype)
 	c.mu.Lock()
-	if len(c.entries) >= maxRespCacheEntries {
+	if _, exists := c.entries[key]; !exists && len(c.entries) >= maxRespCacheEntries {
 		for k, v := range c.entries {
 			if !now.Before(v.expiresAt) {
 				delete(c.entries, k)
@@ -118,7 +116,7 @@ func (c *respCache) put(domain string, qtype uint16, resp []byte, ttl time.Durat
 			}
 		}
 	}
-	c.entries[cacheKey(domain, qtype)] = cachedDNSResp{
+	c.entries[key] = cachedDNSResp{
 		wire:      buf,
 		storedAt:  now,
 		expiresAt: now.Add(ttl),

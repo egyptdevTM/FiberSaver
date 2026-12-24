@@ -4,6 +4,7 @@ package winapi
 
 import (
 	"fmt"
+	"runtime"
 	"syscall"
 	"unsafe"
 
@@ -112,6 +113,9 @@ func (s *WFPSession) AddSublayer(key windows.GUID, name, description string, wei
 	// FWP_E_ALREADY_EXISTS: sublayer already registered in this dynamic session.
 	const fwpAlreadyExists uintptr = 0x80320009
 	r1, _, _ := procFwpmSubLayerAdd0.Call(s.handle, uintptr(unsafe.Pointer(&sl)), 0)
+	runtime.KeepAlive(namePtr)
+	runtime.KeepAlive(descPtr)
+	runtime.KeepAlive(&sl)
 	if r1 != 0 && r1 != fwpAlreadyExists {
 		return fmt.Errorf("FwpmSubLayerAdd0 failed: %w", syscall.Errno(r1))
 	}
@@ -198,6 +202,9 @@ func (s *WFPSession) BlockRemotePort(sublayer windows.GUID, name string, proto u
 			0,
 			uintptr(unsafe.Pointer(&id)),
 		)
+		runtime.KeepAlive(namePtr)
+		runtime.KeepAlive(&conds)
+		runtime.KeepAlive(&filter)
 		if r1 != 0 {
 			for _, prev := range ids {
 				_ = s.deleteFilterLocked(prev)

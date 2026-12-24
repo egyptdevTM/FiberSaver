@@ -3,7 +3,7 @@
 ; Sign bin\FiberSaver.exe BEFORE invoking ISCC so Smart App Control trusts the extracted EXE.
 
 #ifndef MyAppVersion
-  #define MyAppVersion "0.15.3"
+  #define MyAppVersion "0.15.4"
 #endif
 
 [Setup]
@@ -119,6 +119,14 @@ end;
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep = ssInstall then
+  begin
+    StopServiceAndWait('FiberSaver', 15000);
+  end;
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  if CurUninstallStep = usUninstall then
   begin
     StopServiceAndWait('FiberSaver', 15000);
   end;

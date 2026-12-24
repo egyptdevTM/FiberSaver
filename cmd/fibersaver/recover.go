@@ -123,6 +123,9 @@ func restoreSavedDNS(ctx context.Context, path string, dryRun bool) error {
 			errs = append(errs, fmt.Errorf("reset %s: %w", alias, err))
 		}
 	}
+	if !dryRun && len(errs) == 0 {
+		_ = os.Remove(path)
+	}
 	return errors.Join(errs...)
 }
 

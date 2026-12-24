@@ -118,9 +118,23 @@ func (s *Store) InitSchema(ctx context.Context) error {
 	if _, err := s.db.ExecContext(ctx, ledger.SchemaSQL); err != nil {
 		return fmt.Errorf("init schema: %w", err)
 	}
-	// Idempotent migration so existing databases remember executable names after PIDs exit.
-	if _, err := s.db.ExecContext(ctx, `ALTER TABLE usage_5m ADD COLUMN app_name TEXT NOT NULL DEFAULT '';`); err != nil {
-		if !strings.Contains(strings.ToLower(err.Error()), "duplicate column") {
+	// Check PRAGMA table_info instead of matching localized error text.
+	hasAppName := false
+	rows, err := s.db.QueryContext(ctx, `PRAGMA table_info(usage_5m);`)
+	if err != nil {
+		return fmt.Errorf("inspect usage_5m schema: %w", err)
+	}
+	for rows.Next() {
+		var cid, notNull, pk int
+		var name, colType string
+		var dflt sql.NullString
+		if err := rows.Scan(&cid, &name, &colType, &notNull, &dflt, &pk); err == nil && name == "app_name" {
+			hasAppName = true
+		}
+	}
+	_ = rows.Close()
+	if !hasAppName {
+		if _, err := s.db.ExecContext(ctx, `ALTER TABLE usage_5m ADD COLUMN app_name TEXT NOT NULL DEFAULT '';`); err != nil {
 			return fmt.Errorf("migrate usage_5m.app_name: %w", err)
 		}
 	}
@@ -247,8 +261,25 @@ func (s *Store) PruneOlderThan(ctx context.Context, cutoff time.Time) error {
 // Checkpoint flushes WAL pages back into the main database file so the -wal
 // sidecar stays small on space-constrained system drives.
 func (s *Store) Checkpoint(ctx context.Context) error {
-	if _, err := s.db.ExecContext(ctx, `PRAGMA wal_checkpoint(PASSIVE);`); err != nil {
+	var busy, logFrames, checkpointed int
+	if err := s.db.QueryRowContext(ctx, `PRAGMA wal_checkpoint(PASSIVE);`).Scan(&busy, &logFrames, &checkpointed); err != nil {
 		return fmt.Errorf("wal checkpoint: %w", err)
+	}
+	if busy != 0 {
+		return fmt.Errorf("wal checkpoint busy (%d/%d frames)", checkpointed, logFrames)
+	}
+	return nil
+}
+
+// CheckpointTruncate flushes committed WAL frames into the main database and
+// truncates the -wal file back to 0 bytes so idle storage stays compact.
+func (s *Store) CheckpointTruncate(ctx context.Context) error {
+	var busy, logFrames, checkpointed int
+	if err := s.db.QueryRowContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE);`).Scan(&busy, &logFrames, &checkpointed); err != nil {
+		return fmt.Errorf("wal checkpoint truncate: %w", err)
+	}
+	if busy != 0 {
+		return fmt.Errorf("wal checkpoint truncate busy (%d/%d frames)", checkpointed, logFrames)
 	}
 	return nil
 }

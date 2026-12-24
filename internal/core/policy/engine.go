@@ -3,6 +3,7 @@ package policy
 import (
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 )
@@ -92,7 +93,13 @@ func (e *Engine) Plan(specs []Spec, overrides map[string]uint32) ([]Change, erro
 		return nil, fmt.Errorf("no policies selected")
 	}
 	changes := make([]Change, 0, len(specs))
+	seenTargets := make(map[string]struct{}, len(specs))
 	for _, s := range specs {
+		targetKey := backupTargetKey(s.Hive, s.Key, s.ValueName)
+		if _, dup := seenTargets[targetKey]; dup {
+			return nil, fmt.Errorf("duplicate policy target %s", targetKey)
+		}
+		seenTargets[targetKey] = struct{}{}
 		target := s.SaveValue
 		if v, ok := overrides[s.ID]; ok {
 			target = v
@@ -154,13 +161,22 @@ func (e *Engine) Apply(specs []Spec, overrides map[string]uint32, backupPath str
 	}
 	// Preserve original pre-FiberSaver values when applying additional policies
 	// (e.g., running apply again with -optional) instead of clobbering the backup.
+	// Fail closed if an existing backup is corrupt or unreadable.
 	prevKeys := make(map[string]struct{})
-	if prev, pErr := LoadBackup(backupPath); pErr == nil {
+	hadPrev := false
+	prev, pErr := LoadBackup(backupPath)
+	if pErr == nil {
+		hadPrev = true
 		for _, e := range prev.Entries {
 			prevKeys[backupTargetKey(e.Hive, e.Key, e.ValueName)] = struct{}{}
 		}
+	} else if !errors.Is(pErr, os.ErrNotExist) {
+		return Backup{}, nil, fmt.Errorf("load existing backup %s: %w", backupPath, pErr)
 	}
-	merged := mergeExistingBackup(backupPath, backup)
+	merged := backup
+	if hadPrev {
+		merged = mergeBackupEntries(prev, backup)
+	}
 	if err := SaveBackup(backupPath, merged); err != nil {
 		return Backup{}, nil, fmt.Errorf("save backup before apply: %w", err)
 	}
@@ -188,8 +204,13 @@ func (e *Engine) Apply(specs []Spec, overrides map[string]uint32, backupPath str
 				}
 			}
 			if len(pruned.Entries) > 0 {
-				_ = SaveBackup(backupPath, pruned)
+				if sErr := SaveBackup(backupPath, pruned); sErr != nil {
+					return merged, changes, fmt.Errorf("apply %s failed (%w) and backup prune failed: %v", c.PolicyID, err, sErr)
+				}
 				merged = pruned
+			} else if !hadPrev {
+				_ = os.Remove(backupPath)
+				merged = Backup{}
 			}
 			return merged, changes, fmt.Errorf("apply %s failed (backup preserved at %s): %w", c.PolicyID, backupPath, err)
 		}
@@ -202,11 +223,7 @@ func backupTargetKey(hive, key, valueName string) string {
 	return strings.ToUpper(hive + `\` + key + `\` + valueName)
 }
 
-func mergeExistingBackup(backupPath string, fresh Backup) Backup {
-	prev, err := LoadBackup(backupPath)
-	if err != nil {
-		return fresh
-	}
+func mergeBackupEntries(prev, fresh Backup) Backup {
 	seen := make(map[string]struct{}, len(prev.Entries))
 	for _, e := range prev.Entries {
 		seen[backupTargetKey(e.Hive, e.Key, e.ValueName)] = struct{}{}

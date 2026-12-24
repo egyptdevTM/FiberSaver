@@ -3,6 +3,7 @@ package dashboard
 import (
 	"context"
 	"net/http"
+	"net/http/cookiejar"
 	"strings"
 	"testing"
 
@@ -43,8 +44,27 @@ func TestDashboardAuthAndHostGuard(t *testing.T) {
 		t.Fatalf("unauth / status = %d, want 401", res.StatusCode)
 	}
 
-	// Valid tokenized launch URL succeeds and sets CSP header.
-	res, err = http.Get(launchURL)
+	// Valid tokenized launch URL redirects 303 to / after setting HttpOnly Strict cookie.
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		t.Fatalf("cookiejar.New: %v", err)
+	}
+	client := &http.Client{Jar: jar}
+	noRedirectClient := &http.Client{
+		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	redirRes, err := noRedirectClient.Get(launchURL)
+	if err != nil {
+		t.Fatalf("GET auth / (no redirect): %v", err)
+	}
+	_ = redirRes.Body.Close()
+	if redirRes.StatusCode != http.StatusSeeOther || redirRes.Header.Get("Location") != "/" {
+		t.Fatalf("auth /?t= = (%d, %q), want (303, /)", redirRes.StatusCode, redirRes.Header.Get("Location"))
+	}
+
+	res, err = client.Get(launchURL)
 	if err != nil {
 		t.Fatalf("GET auth /: %v", err)
 	}
@@ -52,8 +72,19 @@ func TestDashboardAuthAndHostGuard(t *testing.T) {
 	if res.StatusCode != http.StatusOK {
 		t.Fatalf("auth / status = %d, want 200", res.StatusCode)
 	}
-	if !strings.Contains(res.Header.Get("Content-Security-Policy"), "default-src 'self'") {
-		t.Fatalf("missing CSP header: %q", res.Header.Get("Content-Security-Policy"))
+	csp := res.Header.Get("Content-Security-Policy")
+	if !strings.Contains(csp, "default-src 'self'") || !strings.Contains(csp, "frame-ancestors 'none'") {
+		t.Fatalf("missing CSP directives: %q", csp)
+	}
+
+	// Non-GET/HEAD on / is rejected with 405.
+	postIdx, err := client.Post(base+"/", "application/json", strings.NewReader(`{}`))
+	if err != nil {
+		t.Fatalf("POST /: %v", err)
+	}
+	_ = postIdx.Body.Close()
+	if postIdx.StatusCode != http.StatusMethodNotAllowed {
+		t.Fatalf("POST / status = %d, want 405", postIdx.StatusCode)
 	}
 
 	// Foreign Host header must be blocked (anti-DNS-rebinding).

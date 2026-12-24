@@ -35,7 +35,7 @@ import (
 )
 
 const (
-	Version             = "0.15.3"
+	Version             = "0.15.4"
 	metaLastNICCounters = "last_nic_counters"
 	metaSavingsCycle    = "savings_cycle_v1"
 
@@ -83,10 +83,12 @@ type Engine struct {
 	mtuProbe    func(ctx context.Context, host string) (int, error)
 
 	mu               sync.Mutex
+	snapMu           sync.Mutex
 	burstMu          sync.Mutex
 	hourlyMu         sync.Mutex
 	quicMu           sync.Mutex
 	dotMu            sync.Mutex
+	lastDNSReset     time.Time
 	runCtx           context.Context
 	pauseForGames    bool
 	etwActive        bool
@@ -129,9 +131,10 @@ type Engine struct {
 	lastSavedSavJSON  string
 	lastSavedCounters string
 
-	pidMu       sync.Mutex
-	pidNames    map[uint32]string
+	pidMu        sync.Mutex
+	pidNames     map[uint32]string
 	resolvePIDFn func(uint32) string
+	eventLog     func(level, component, event string, fields map[string]any)
 }
 
 func NewEngine(
@@ -208,6 +211,11 @@ func (e *Engine) SetFirewall(fw winapi.FirewallController) {
 
 // ClearDynamicFilters removes any dynamic WFP filters currently tracked by Engine.
 func (e *Engine) ClearDynamicFilters() {
+	e.quicMu.Lock()
+	defer e.quicMu.Unlock()
+	e.dotMu.Lock()
+	defer e.dotMu.Unlock()
+
 	e.mu.Lock()
 	fw := e.wfp
 	ids := append([]uint64(nil), e.activeFilterIDs...)
@@ -528,9 +536,48 @@ func (e *Engine) HandleIPC(req ipc.Request) ipc.Response {
 	return e.HandleIPCWithAuth(req, false)
 }
 
+// SetEventLogger attaches an optional local structured event sink (used by dev builds).
+// Leaving it unset keeps release paths allocation-free.
+func (e *Engine) SetEventLogger(fn func(level, component, event string, fields map[string]any)) {
+	e.mu.Lock()
+	e.eventLog = fn
+	e.mu.Unlock()
+}
+
+func (e *Engine) logEvent(level, component, event string, fields map[string]any) {
+	e.mu.Lock()
+	fn := e.eventLog
+	e.mu.Unlock()
+	if fn != nil {
+		fn(level, component, event, fields)
+	}
+}
+
 // HandleIPCWithAuth processes one local Named Pipe request, requiring an
 // elevated SYSTEM or Administrators caller for state-mutating verbs.
 func (e *Engine) HandleIPCWithAuth(req ipc.Request, callerAdmin bool) ipc.Response {
+	resp := e.handleIPCWithAuth(req, callerAdmin)
+	if req.Cmd != "status" && req.Cmd != "top_processes" {
+		level := "info"
+		if !resp.OK {
+			level = "warn"
+		}
+		fields := map[string]any{"cmd": req.Cmd, "admin": callerAdmin, "ok": resp.OK}
+		if req.Profile != "" {
+			fields["profile"] = req.Profile
+		}
+		if req.Host != "" {
+			fields["host"] = req.Host
+		}
+		if resp.Error != "" {
+			fields["error"] = resp.Error
+		}
+		e.logEvent(level, "ipc", "ipc_cmd", fields)
+	}
+	return resp
+}
+
+func (e *Engine) handleIPCWithAuth(req ipc.Request, callerAdmin bool) ipc.Response {
 	switch req.Cmd {
 	case "status":
 		st := e.statusPayload()
@@ -539,8 +586,12 @@ func (e *Engine) HandleIPCWithAuth(req ipc.Request, callerAdmin bool) ipc.Respon
 	case "snapshot":
 		e.mu.Lock()
 		dnsSrv := e.dns
+		allowReset := callerAdmin || time.Since(e.lastDNSReset) > 5*time.Second
+		if dnsSrv != nil && allowReset {
+			e.lastDNSReset = time.Now()
+		}
 		e.mu.Unlock()
-		if dnsSrv != nil {
+		if dnsSrv != nil && allowReset {
 			dnsSrv.ResetConnections()
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -1181,13 +1232,17 @@ func (e *Engine) HandleIPCWithAuth(req ipc.Request, callerAdmin bool) ipc.Respon
 		svcOwners := winapi.ServiceOwnersByPID()
 		merged := make(map[string]*ipc.TopProcessEntry, len(rows))
 		for _, r := range rows {
-			name := resolveProcessName(r.PID, svcOwners)
+			// Prefer persisted app_name so Windows PID reuse never rewrites exited app history.
+			name := r.Name
 			if name == "" {
-				name = r.Name
+				name = resolveProcessName(r.PID, svcOwners)
 			}
 			// Collapse unresolvable pre-0.15.1 exited PIDs into one honest label instead of spamming "pid XXXX".
 			if name == "" {
 				name = "Older closed apps"
+			} else if strings.EqualFold(name, "FiberSaver.exe") {
+				// Clarify that traffic on FiberSaver's PID is proxied user video CDN streams, not overhead.
+				name = "FiberSaver (video proxy)"
 			}
 			key := strings.ToLower(name)
 			if existing, ok := merged[key]; ok {
@@ -1363,7 +1418,11 @@ func (e *Engine) startPAC(parent context.Context, pacSrv *pacproxy.Server) error
 func (e *Engine) SetError(msg string) {
 	e.mu.Lock()
 	e.lastErr = msg
+	fn := e.eventLog
 	e.mu.Unlock()
+	if msg != "" && fn != nil {
+		fn("error", "engine", "error", map[string]any{"error": msg})
+	}
 }
 
 func (e *Engine) statusPayload() ipc.StatusPayload {
@@ -1602,15 +1661,22 @@ func (e *Engine) statusPayload() ipc.StatusPayload {
 }
 
 func (e *Engine) takeSnapshot(ctx context.Context) {
+	e.snapMu.Lock()
+	defer e.snapMu.Unlock()
+
 	now := time.Now().UTC()
 	if e.counters == nil || e.store == nil {
 		return
 	}
 
+	e.mu.Lock()
+	cfgSnap := e.cfg
+	e.mu.Unlock()
+
 	// Sample disk space and system RAM pressure before performing any writes.
 	pauseWrites := false
 	if e.healthProbe != nil {
-		h := e.healthProbe(e.cfg.DataDir)
+		h := e.healthProbe(cfgSnap.DataDir)
 		warn := ""
 		if h.HasDisk {
 			switch {
@@ -1637,10 +1703,6 @@ func (e *Engine) takeSnapshot(ctx context.Context) {
 		}
 		e.mu.Unlock()
 	}
-
-	e.mu.Lock()
-	cfgSnap := e.cfg
-	e.mu.Unlock()
 
 	infos, err := e.counters.ListAdapterInfo(ctx)
 	if err != nil {
@@ -1719,13 +1781,19 @@ func (e *Engine) takeSnapshot(ctx context.Context) {
 
 	var rows []ledger.Row
 	var svcOwners map[uint32]string
+	var pidCacheHits, pidUnresolved int
 	if len(snap.Processes) > 0 {
 		svcOwners = winapi.ServiceOwnersByPID()
 	}
 	for _, p := range snap.Processes {
 		name := resolveProcessName(p.PID, svcOwners)
 		if name == "" {
-			name = e.cachedPIDName(p.PID)
+			if cached := e.cachedPIDName(p.PID); cached != "" {
+				name = cached
+				pidCacheHits++
+			} else {
+				pidUnresolved++
+			}
 		}
 		rows = append(rows, ledger.Row{
 			BucketUnix: now.Unix(),
@@ -1818,7 +1886,11 @@ func (e *Engine) takeSnapshot(ctx context.Context) {
 	e.mu.Unlock()
 	if shouldPrune {
 		if err := e.store.PruneOlderThan(ctx, ledger.PruneCutoff(now)); err == nil {
-			_ = e.store.Checkpoint(ctx)
+			if info, sErr := os.Stat(cfgSnap.DBPath() + "-wal"); sErr == nil && info.Size() > (256<<10) {
+				_ = e.store.CheckpointTruncate(ctx)
+			} else {
+				_ = e.store.Checkpoint(ctx)
+			}
 			e.mu.Lock()
 			e.lastPruneDay = dayKey
 			e.mu.Unlock()
@@ -1829,15 +1901,30 @@ func (e *Engine) takeSnapshot(ctx context.Context) {
 				listPath := cfgSnap.BlocklistPath()
 				e.mu.Lock()
 				liveDNS := e.dns
+				parentCtx := e.runCtx
 				e.mu.Unlock()
+				if parentCtx == nil {
+					parentCtx = context.Background()
+				}
 				go func() {
-					fCtx, fCancel := context.WithTimeout(context.Background(), 25*time.Second)
+					fCtx, fCancel := context.WithTimeout(parentCtx, 25*time.Second)
 					defer fCancel()
 					if res, fErr := listfetch.New(20 * time.Second).Fetch(fCtx, presetURL, listPath); fErr == nil && !res.NotModified && liveDNS != nil {
-						_ = liveDNS.ReloadBlocklist(listPath)
+						e.mu.Lock()
+						same := e.dns == liveDNS
+						e.mu.Unlock()
+						if same {
+							_ = liveDNS.ReloadBlocklist(listPath)
+							debug.FreeOSMemory()
+						}
 					}
 				}()
 			}
+		}
+	} else if !pauseWrites {
+		// Truncate SQLite WAL back to 0 bytes once it grows past 256 KiB (PASSIVE alone leaves file size unchanged).
+		if info, sErr := os.Stat(cfgSnap.DBPath() + "-wal"); sErr == nil && info.Size() > (256<<10) {
+			_ = e.store.CheckpointTruncate(ctx)
 		}
 	}
 
@@ -1856,7 +1943,9 @@ func (e *Engine) takeSnapshot(ctx context.Context) {
 	e.lastAdapters = len(current)
 	e.lastMetered = meteredCount
 	e.lastSnapshotUnix = now.Unix()
-	e.lastErr = ""
+	if !(e.etw != nil && !e.etwActive && strings.HasPrefix(e.lastErr, "ETW ")) {
+		e.lastErr = ""
+	}
 	pacSrv := e.pac
 	paused := e.pauseForGames
 	baseCap := e.cfg.PACCapMbps
@@ -1876,12 +1965,15 @@ func (e *Engine) takeSnapshot(ctx context.Context) {
 			mergedTx := make(map[string]int64, len(topRows))
 			displayNames := make(map[string]string, len(topRows))
 			for _, tr := range topRows {
-				nm := resolveProcessName(tr.PID, svcOwners)
+				nm := tr.Name
 				if nm == "" {
-					nm = tr.Name
+					nm = resolveProcessName(tr.PID, svcOwners)
 				}
-				if nm == "" {
+				if nm == "" || strings.EqualFold(nm, "unattributed") {
 					continue
+				}
+				if strings.EqualFold(nm, "FiberSaver.exe") {
+					nm = "FiberSaver (video proxy)"
 				}
 				key := strings.ToLower(nm)
 				merged[key] += tr.RxBytes + tr.TxBytes
@@ -1916,6 +2008,14 @@ func (e *Engine) takeSnapshot(ctx context.Context) {
 		}
 	}
 
+	// Detect active VPN/WARP tunnel adapter (read-only telemetry for coexistence audits).
+	vpnTunnelActive := false
+	for _, a := range infos {
+		if a.Up && a.MediaKind == "tunnel" {
+			vpnTunnelActive = true
+			break
+		}
+	}
 	// Detect mobile hotspot / USB tether automatically so caps tighten smoothly without manual toggling.
 	netTier := autocover.TierHomeFiber
 	for _, a := range infos {
@@ -1994,6 +2094,7 @@ func (e *Engine) takeSnapshot(ctx context.Context) {
 	e.mu.Unlock()
 	if linkChanged && dnsSrvNow != nil {
 		dnsSrvNow.ResetConnections()
+		e.logEvent("info", "net", "link_changed", map[string]any{"adapters": len(activeAliases)})
 	}
 	// Auto-learn high-confidence video/media hosts from live DNS cache while
 	// strictly enforcing autocover.SafeVideoHost banking/auth/gov/game deny-lists.
@@ -2004,6 +2105,7 @@ func (e *Engine) takeSnapshot(ctx context.Context) {
 		if newDNS, dErr := dnsFac(dnsCfgNow); dErr == nil {
 			if sErr := e.startDNS(runCtx, newDNS); sErr == nil {
 				e.SetError("")
+				e.logEvent("info", "dns", "dns_restart", map[string]any{"ok": true})
 			}
 		}
 	}
@@ -2032,7 +2134,82 @@ func (e *Engine) takeSnapshot(ctx context.Context) {
 	e.mu.Lock()
 	e.antiCheatActive = gs.AntiCheatRunning
 	e.launchersActive = gs.LaunchersRunning
+	freeMB := e.dataFreeMB
+	ramPct := e.ramLoadPct
+	evLog := e.eventLog
+	etwOn := e.etwActive
+	etwLost := e.etwEventsLost
+	etwBufLost := e.etwBuffersLost
+	hvciNow := e.hvciOn
+	t2OptIn := e.cfg.Tier2OptIn
+	t2DLL := e.cfg.Tier2DLLPath
+	t2SHA := e.cfg.Tier2ExpectedSHA256
+	acNow := append([]string(nil), e.antiCheatActive...)
+	pMTU := e.pathMTU
+	capNow := e.cfg.PACCapMbps
 	e.mu.Unlock()
+	if evLog != nil {
+		sav := e.savings.Snapshot()
+		var dnsHitPct, unattrPct int64
+		if dnsSrvNow != nil {
+			ds := dnsSrvNow.Stats()
+			if allowed := ds.Queries - ds.Blocked; ds.Queries >= ds.Blocked && allowed > 0 {
+				dnsHitPct = int64((float64(ds.CacheHits) / float64(allowed)) * 100.0)
+			}
+		}
+		var attributed uint64
+		for _, p := range snap.Processes {
+			attributed += p.RxBytes + p.TxBytes
+		}
+		if totSnap := attributed + snap.UnattributedRx + snap.UnattributedTx; totSnap > 0 {
+			unattrPct = int64((float64(snap.UnattributedRx+snap.UnattributedTx) / float64(totSnap)) * 100.0)
+		}
+		var walKB int64
+		if info, sErr := os.Stat(cfgSnap.DBPath() + "-wal"); sErr == nil {
+			walKB = info.Size() / 1024
+		}
+		var ms runtime.MemStats
+		runtime.ReadMemStats(&ms)
+		t2Dec := tier2.Evaluate(tier2.GateInput{
+			OptIn:           t2OptIn,
+			HVCIEnabled:     hvciNow,
+			AntiCheatActive: acNow,
+			DLLPath:         t2DLL,
+			ExpectedSHA256:  t2SHA,
+			RateMbps:        capNow,
+			MTU:             pMTU,
+		})
+		evLog("info", "engine", "snapshot_done", map[string]any{
+			"used_bytes":        total,
+			"proc_count":        len(snap.Processes),
+			"unattr_rx":         snap.UnattributedRx,
+			"unattr_tx":         snap.UnattributedTx,
+			"etw_unattr_pct":    unattrPct,
+			"pid_cache_hits":    pidCacheHits,
+			"pid_unresolved":    pidUnresolved,
+			"lan_excl_rx":       snap.LANRxBytes,
+			"lan_excl_tx":       snap.LANTxBytes,
+			"rate_state":        sav.RateState,
+			"used_per_min":      int64(sav.UsedBytesPerMin),
+			"saved_per_min":     int64(sav.SavedBytesPerMin),
+			"net_tier":          netTier.String(),
+			"vpn_tunnel_active": vpnTunnelActive,
+			"dns_active":        dnsIsActive,
+			"dns_cache_hit_pct": dnsHitPct,
+			"etw_active":        etwOn,
+			"etw_events_lost":   etwLost,
+			"etw_buffers_lost":  etwBufLost,
+			"hvci_enabled":      hvciNow,
+			"tier2_opt_in":      t2OptIn,
+			"tier2_allowed":     t2Dec.Allowed,
+			"tier2_reason":      t2Dec.Reason,
+			"wal_kb":            walKB,
+			"svc_sys_mb":        int64(ms.Sys / (1024 * 1024)),
+			"disk_free_mb":      freeMB,
+			"ram_load_pct":      ramPct,
+			"duration_ms":       time.Since(now).Milliseconds(),
+		})
+	}
 }
 
 // SelectCounters returns cumulative counters for configured GUIDs, or active
@@ -2193,6 +2370,7 @@ func (e *Engine) reloadPAC(cfgCopy config.Config) error {
 		usedNow := e.lastUsedBytes
 		e.mu.Unlock()
 		_ = newPAC.SetCapMbps(e.computeEffectiveVideoCap(time.Now().UTC(), usedNow))
+		_ = newPAC.SetBulkCapMbps(e.computeEffectiveBulkCap())
 		return nil
 	}
 	e.mu.Lock()

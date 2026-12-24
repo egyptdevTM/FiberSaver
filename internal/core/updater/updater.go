@@ -103,6 +103,11 @@ func (c *Checker) Check(ctx context.Context, manifestURL, currentVersion string)
 	if err := c.validateURL(dlParsed); err != nil {
 		return CheckResult{}, fmt.Errorf("invalid manifest download_url: %w", err)
 	}
+	if name := strings.TrimSpace(m.AssetName); name != "" {
+		if strings.ContainsAny(name, `/\`) || name == "." || name == ".." || strings.Contains(name, "..") {
+			return CheckResult{}, fmt.Errorf("update manifest asset_name contains unsafe path characters")
+		}
+	}
 
 	avail, err := IsNewerVersion(currentVersion, m.Version)
 	if err != nil {
@@ -227,7 +232,7 @@ func (c *Checker) httpClient() *http.Client {
 		Timeout:   c.timeout,
 		Transport: transport,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if len(via) >= MaxRedirects {
+			if len(via) > MaxRedirects {
 				return fmt.Errorf("too many redirects")
 			}
 			return c.validateURL(req.URL)

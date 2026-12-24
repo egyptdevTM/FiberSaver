@@ -187,6 +187,8 @@ func (e *KernelNetworkETW) QueryStats() (ETWStats, error) {
 		uintptr(unsafe.Pointer(&buf[0])),
 		eventTraceControlQuery,
 	)
+	runtime.KeepAlive(namePtr)
+	runtime.KeepAlive(buf)
 	if r1 != 0 {
 		return ETWStats{}, fmt.Errorf("ControlTraceW(QUERY) failed: %w", syscall.Errno(r1))
 	}
@@ -239,9 +241,12 @@ func (e *KernelNetworkETW) Start(ctx context.Context, onEvent func(accounting.Pa
 		uintptr(unsafe.Pointer(namePtr)),
 		uintptr(unsafe.Pointer(&buf[0])),
 	)
+	runtime.KeepAlive(namePtr)
+	runtime.KeepAlive(buf)
 	if syscall.Errno(r1) == errAlreadyExists {
 		stopBuf, _ := allocTraceProps(e.sessionName)
 		_, _, _ = procControlTraceW.Call(0, uintptr(unsafe.Pointer(namePtr)), uintptr(unsafe.Pointer(&stopBuf[0])), eventTraceControlStop)
+		runtime.KeepAlive(stopBuf)
 		buf, props = allocTraceProps(e.sessionName)
 		props.LogFileMode = eventTraceRealTimeMode
 		props.BufferSize = etwBufferSizeKB
@@ -253,6 +258,8 @@ func (e *KernelNetworkETW) Start(ctx context.Context, onEvent func(accounting.Pa
 			uintptr(unsafe.Pointer(namePtr)),
 			uintptr(unsafe.Pointer(&buf[0])),
 		)
+		runtime.KeepAlive(namePtr)
+		runtime.KeepAlive(buf)
 	}
 	if r1 != 0 {
 		return fmt.Errorf("StartTraceW(%s) failed: %w", e.sessionName, syscall.Errno(r1))
@@ -274,6 +281,8 @@ func (e *KernelNetworkETW) Start(ctx context.Context, onEvent func(accounting.Pa
 		stopOnce.Do(func() {
 			stopBuf, _ := allocTraceProps(e.sessionName)
 			_, _, _ = procControlTraceW.Call(sessionHandle, uintptr(unsafe.Pointer(namePtr)), uintptr(unsafe.Pointer(&stopBuf[0])), eventTraceControlStop)
+			runtime.KeepAlive(namePtr)
+			runtime.KeepAlive(stopBuf)
 		})
 	}
 	defer stopSession()
@@ -291,6 +300,7 @@ func (e *KernelNetworkETW) Start(ctx context.Context, onEvent func(accounting.Pa
 		0,
 		0,
 	)
+	runtime.KeepAlive(&provGUID)
 	if r1 != 0 {
 		return fmt.Errorf("EnableTraceEx2 failed: %w", syscall.Errno(r1))
 	}
@@ -301,6 +311,8 @@ func (e *KernelNetworkETW) Start(ctx context.Context, onEvent func(accounting.Pa
 		EventRecordCallback: etwCBAddr,
 	}
 	traceHandle, _, lastErr := procOpenTraceW.Call(uintptr(unsafe.Pointer(&logfile)))
+	runtime.KeepAlive(namePtr)
+	runtime.KeepAlive(&logfile)
 	if traceHandle == invalidProcessTraceH {
 		return fmt.Errorf("OpenTraceW failed: %w", lastErr)
 	}
@@ -327,6 +339,7 @@ func (e *KernelNetworkETW) Start(ctx context.Context, onEvent func(accounting.Pa
 
 	handles := [1]uintptr{traceHandle}
 	r1, _, _ = procProcessTrace.Call(uintptr(unsafe.Pointer(&handles[0])), 1, 0, 0)
+	runtime.KeepAlive(&handles)
 	if r1 != 0 && !errors.Is(ctx.Err(), context.Canceled) && ctx.Err() == nil {
 		return fmt.Errorf("ProcessTrace failed: %w", syscall.Errno(r1))
 	}

@@ -21,7 +21,10 @@ try {
 
     Write-Host "=== [2/5] Stop running FiberSaver tray & service ==="
     $trayProcs = Get-CimInstance Win32_Process -Filter "Name='FiberSaver.exe'" -ErrorAction SilentlyContinue |
-        Where-Object { $_.CommandLine -notmatch '-service' }
+        Where-Object {
+            $_.ExecutablePath -and ($_.ExecutablePath -ieq $TargetExe) -and
+            $_.CommandLine -notmatch '-(service|console|recover|uninstall)\b'
+        }
     $hadTray = [bool]($trayProcs)
     foreach ($p in $trayProcs) {
         Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue

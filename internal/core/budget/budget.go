@@ -51,8 +51,12 @@ func ComputeOffset(ispReportedBytes, deviceUsedBytes int64) (int64, error) {
 	return ispReportedBytes - deviceUsedBytes, nil
 }
 
-// EffectiveUsed combines local device usage with an optional household offset, clamped >= 0.
+// EffectiveUsed combines local device usage with an optional household offset,
+// clamped to [0, math.MaxInt64] so extreme offsets never wrap negative to 0.
 func EffectiveUsed(deviceUsedBytes, offsetBytes int64) int64 {
+	if offsetBytes > 0 && deviceUsedBytes > math.MaxInt64-offsetBytes {
+		return math.MaxInt64
+	}
 	total := deviceUsedBytes + offsetBytes
 	if total < 0 {
 		return 0
@@ -110,7 +114,12 @@ func Evaluate(effectiveUsedBytes, capBytes int64, now time.Time, renewalDay int)
 	}
 
 	avgDaily := effectiveUsedBytes / int64(daysElapsed)
-	projected := avgDaily * int64(totalDays)
+	var projected int64
+	if avgDaily > math.MaxInt64/int64(totalDays) {
+		projected = math.MaxInt64
+	} else {
+		projected = avgDaily * int64(totalDays)
+	}
 	daysUntilEmpty := -1
 	runsOutEarly := 0
 	if remaining == 0 {
@@ -118,6 +127,9 @@ func Evaluate(effectiveUsedBytes, capBytes int64, now time.Time, renewalDay int)
 		runsOutEarly = daysLeft
 	} else if avgDaily > 0 {
 		daysUntilEmpty = int(remaining / avgDaily)
+		if daysUntilEmpty == 0 {
+			daysUntilEmpty = 1
+		}
 		if daysUntilEmpty < daysLeft {
 			runsOutEarly = daysLeft - daysUntilEmpty
 		}
@@ -144,6 +156,9 @@ func Evaluate(effectiveUsedBytes, capBytes int64, now time.Time, renewalDay int)
 func StepDownCap(preferredMbps float64, level string) float64 {
 	if math.IsNaN(preferredMbps) || math.IsInf(preferredMbps, 0) || preferredMbps <= 0 {
 		preferredMbps = CapMbps720p
+	}
+	if preferredMbps < CapMbps240p {
+		return CapMbps240p
 	}
 	var ceiling float64
 	switch level {

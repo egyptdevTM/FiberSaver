@@ -194,8 +194,10 @@ func (p *Proxy) CachedDomains(now time.Time) []string {
 // Serve binds ListenAddr, signals the bound address via ready (if non-nil),
 // and handles queries until ctx is cancelled.
 func (p *Proxy) Serve(ctx context.Context, ready chan<- string) error {
+	extraCtx, cancelExtra := context.WithCancel(ctx)
+	defer cancelExtra()
 	if strings.TrimSpace(p.cfg.ExtraListenAddr) != "" {
-		go p.serveExtraBestEffort(ctx, p.cfg.ExtraListenAddr)
+		go p.serveExtraBestEffort(extraCtx, p.cfg.ExtraListenAddr)
 	}
 	return p.serveUDP(ctx, p.cfg.ListenAddr, ready)
 }
@@ -218,10 +220,8 @@ func (p *Proxy) serveUDP(ctx context.Context, listenAddr string, ready chan<- st
 		ready <- pc.LocalAddr().String()
 	}
 
-	go func() {
-		<-ctx.Done()
-		_ = pc.Close()
-	}()
+	stopClose := context.AfterFunc(ctx, func() { _ = pc.Close() })
+	defer stopClose()
 
 	buf := make([]byte, maxDNSPacket)
 	for {
@@ -231,6 +231,7 @@ func (p *Proxy) serveUDP(ctx context.Context, listenAddr string, ready chan<- st
 				return nil
 			}
 			p.errCount.Add(1)
+			time.Sleep(5 * time.Millisecond)
 			continue
 		}
 		if p.cfg.AllowLANOnly && !isLocalClientAddr(addr) {
@@ -268,10 +269,8 @@ func (p *Proxy) serveTCP(ctx context.Context, listenAddr string, ready chan<- st
 		ready <- ln.Addr().String()
 	}
 
-	go func() {
-		<-ctx.Done()
-		_ = ln.Close()
-	}()
+	stopClose := context.AfterFunc(ctx, func() { _ = ln.Close() })
+	defer stopClose()
 
 	for {
 		conn, err := ln.Accept()
@@ -280,6 +279,7 @@ func (p *Proxy) serveTCP(ctx context.Context, listenAddr string, ready chan<- st
 				return nil
 			}
 			p.errCount.Add(1)
+			time.Sleep(5 * time.Millisecond)
 			continue
 		}
 		if p.cfg.AllowLANOnly && !isLocalClientAddr(conn.RemoteAddr()) {
@@ -302,11 +302,13 @@ func (p *Proxy) serveTCP(ctx context.Context, listenAddr string, ready chan<- st
 
 func (p *Proxy) handleTCPConn(ctx context.Context, conn net.Conn) {
 	defer func() { _ = conn.Close() }()
+	stopClose := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stopClose()
 	if p.cfg.AllowLANOnly && !isLocalClientAddr(conn.RemoteAddr()) {
 		p.errCount.Add(1)
 		return
 	}
-	_ = conn.SetDeadline(time.Now().Add(p.cfg.Timeout))
+	_ = conn.SetDeadline(p.connDeadline(ctx))
 
 	var lenBuf [2]byte
 	if _, err := io.ReadFull(conn, lenBuf[:]); err != nil {
@@ -349,6 +351,19 @@ func (p *Proxy) handlePacket(ctx context.Context, pc net.PacketConn, client net.
 		p.errCount.Add(1)
 		return
 	}
+	// Never send oversized replies over UDP (IPv4 limit / stub resolver drop); signal TC=1 for TCP retry.
+	if len(resp) > maxDNSPacket {
+		if _, qEnd, err := ParseQuestionName(req); err == nil {
+			tc := buildErrorResponse(req, qEnd, rcodeNoError)
+			if len(tc) >= dnsHeaderLen {
+				tc[2] |= 0x02 // TC=1
+				resp = tc
+			}
+		} else {
+			p.errCount.Add(1)
+			return
+		}
+	}
 	_, err := pc.WriteTo(resp, client)
 	if err != nil {
 		p.errCount.Add(1)
@@ -360,7 +375,7 @@ func (p *Proxy) ProcessQuery(ctx context.Context, req []byte) []byte {
 	domain, qEnd, err := ParseQuestionName(req)
 	if err != nil {
 		p.errCount.Add(1)
-		return buildErrorResponse(req, dnsHeaderLen, rcodeServFail)
+		return buildErrorResponse(req, dnsHeaderLen, 1) // RFC 1035 FORMERR
 	}
 
 	action := p.filter.Check(domain)
@@ -455,6 +470,9 @@ func (p *Proxy) forwardFailOpen(ctx context.Context, req []byte, qEnd int, domai
 	}
 	ordered := p.orderUpstreams(upstreams, time.Now().UTC())
 	for _, upstream := range ordered {
+		if ctx.Err() != nil {
+			break
+		}
 		uCtx, cancel := context.WithTimeout(ctx, perTimeout)
 		var resp []byte
 		var err error
@@ -463,13 +481,18 @@ func (p *Proxy) forwardFailOpen(ctx context.Context, req []byte, qEnd int, domai
 		} else {
 			resp, err = p.exchangeUDP(uCtx, upstream, req)
 			if err == nil && len(resp) >= dnsHeaderLen && (resp[2]&0x02) != 0 {
-				// Retry over TCP if upstream truncated the UDP answer (TC bit set).
-				if tcpResp, tErr := p.exchangeTCP(uCtx, upstream, req); tErr == nil && len(tcpResp) >= dnsHeaderLen {
+				// Retry over TCP with a fresh sub-deadline if upstream truncated UDP (TC=1).
+				tCtx, tCancel := context.WithTimeout(ctx, perTimeout)
+				if tcpResp, tErr := p.exchangeTCP(tCtx, upstream, req); tErr == nil && len(tcpResp) >= dnsHeaderLen {
 					resp = tcpResp
 				}
+				tCancel()
 			}
 		}
 		cancel()
+		if ctx.Err() != nil {
+			break
+		}
 		if err != nil || len(resp) < dnsHeaderLen {
 			p.markUpstreamFailed(upstream, time.Now().UTC())
 			continue
@@ -479,7 +502,11 @@ func (p *Proxy) forwardFailOpen(ctx context.Context, req []byte, qEnd int, domai
 		return resp
 	}
 
-	// All configured upstreams failed: flush stale pooled HTTPS sockets immediately.
+	// Only flush idle HTTPS sockets and try emergency UDP if the caller context is still live.
+	if ctx.Err() != nil {
+		p.errCount.Add(1)
+		return buildErrorResponse(req, qEnd, rcodeServFail)
+	}
 	if p.dohClient != nil {
 		p.dohClient.CloseIdleConnections()
 	}
@@ -488,12 +515,17 @@ func (p *Proxy) forwardFailOpen(ctx context.Context, req []byte, qEnd int, domai
 	// DoH/TLS disruptions, captive portals, or tether reconnects.
 	if !p.cfg.allowTestDoH && isAllDoH(upstreams) {
 		for _, fallback := range emergencyUDPUpstreams {
+			if ctx.Err() != nil {
+				break
+			}
 			fCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
 			resp, err := p.exchangeUDP(fCtx, fallback, req)
 			if err == nil && len(resp) >= dnsHeaderLen && (resp[2]&0x02) != 0 {
-				if tcpResp, tErr := p.exchangeTCP(fCtx, fallback, req); tErr == nil && len(tcpResp) >= dnsHeaderLen {
+				tCtx, tCancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+				if tcpResp, tErr := p.exchangeTCP(tCtx, fallback, req); tErr == nil && len(tcpResp) >= dnsHeaderLen {
 					resp = tcpResp
 				}
+				tCancel()
 			}
 			cancel()
 			if err == nil && len(resp) >= dnsHeaderLen {

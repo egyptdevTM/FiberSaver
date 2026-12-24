@@ -19,14 +19,27 @@ func SafeVideoHost(raw string) bool {
 			return false
 		}
 	}
-	if strings.Contains(d, "..") {
+	if strings.Contains(d, "..") || strings.HasPrefix(d, "-") || strings.HasSuffix(d, "-") {
 		return false
+	}
+	for _, lbl := range strings.Split(d, ".") {
+		if len(lbl) == 0 || len(lbl) > 63 || strings.HasPrefix(lbl, "-") || strings.HasSuffix(lbl, "-") {
+			return false
+		}
 	}
 	// Hard deny-list: never slow banking, government, auth, mail, payment, or game traffic.
 	for _, block := range neverPaceTokens {
 		if strings.Contains(d, block) {
 			return false
 		}
+	}
+	if strings.HasSuffix(d, ".gov") || strings.Contains(d, ".gov.") ||
+		strings.HasSuffix(d, ".edu") || strings.Contains(d, ".edu.") ||
+		d == "ea.com" || strings.HasSuffix(d, ".ea.com") ||
+		d == "mail.google.com" || strings.HasPrefix(d, "mail.") || strings.Contains(d, ".mail.") ||
+		strings.HasPrefix(d, "sso.") || strings.Contains(d, ".sso.") ||
+		strings.HasPrefix(d, "pay.") || strings.Contains(d, ".pay.") {
+		return false
 	}
 	// Match high-confidence DNS label boundaries so names like "blockstream.info" never false-match "stream.".
 	for _, tok := range videoLabelTokens {
@@ -44,19 +57,19 @@ func SafeVideoHost(raw string) bool {
 }
 
 var neverPaceTokens = []string{
-	"bank", "pay", "fawry", "instapay", "vodafonecash", "stripe", "paypal", "visa", "mastercard",
-	".gov", ".edu", "auth", "login", "oauth", "accounts.", "sso.", "signin",
-	"mail", "smtp", "imap", "whatsapp", "signal", "telegram",
-	"riot", "valorant", "steam", "epicgames", "battle.net", "ea.com", "ubisoft", "xbox", "playstation",
+	"bank", "fawry", "instapay", "vodafonecash", "stripe", "paypal", "visa", "mastercard",
+	"auth", "login", "oauth", "accounts.", "signin",
+	"smtp", "imap", "whatsapp", "signal", "telegram",
+	"riot", "valorant", "steam", "epicgames", "battle.net", "ubisoft", "xbox", "playstation",
 	"windowsupdate", "microsoftonline", "appleid", "icloud",
 }
 
 var videoLabelTokens = []string{
-	"video.", "vod.", "hls.", "dash.", "stream.", "streams.", "reels.", "shorts.",
+	"video.", "vod.", "hls.", "dash.", "stream.", "streams.", "reels.", "shorts.", "vcdn.", "v-cdn.",
 }
 
 var videoSubstringTokens = []string{
-	"videodelivery", "vcdn", "v-cdn", "googlevideo", "nflxvideo", "tiktokcdn", "twimg.com",
+	"videodelivery", "googlevideo", "nflxvideo", "tiktokcdn", "video.twimg.com",
 }
 
 // NetworkTier classifies an active adapter name/media kind for automatic quota tightening.
@@ -86,7 +99,8 @@ func ClassifyNetwork(mediaKind, adapterDesc string) NetworkTier {
 		return TierHotspotOrMobile
 	}
 	tokens := splitAlphaNum(m + " " + d)
-	for _, kw := range []string{"rndis", "tether", "tethering", "hotspot", "mobile", "cellular", "lte", "5g", "usbnet", "iphone", "android"} {
+	// Do not match bare "5g" in Wi-Fi adapter descriptions (dual-band 5 GHz home Wi-Fi is not a mobile hotspot).
+	for _, kw := range []string{"rndis", "tether", "tethering", "hotspot", "mobile", "cellular", "lte", "usbnet", "iphone", "android"} {
 		if tokens[kw] {
 			return TierHotspotOrMobile
 		}

@@ -5,6 +5,7 @@ package winapi
 import (
 	"fmt"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"syscall"
@@ -214,6 +215,9 @@ func OpenDynamicWFPSession(name, description string) (*WFPSession, error) {
 		uintptr(unsafe.Pointer(&session)),
 		uintptr(unsafe.Pointer(&handle)),
 	)
+	runtime.KeepAlive(namePtr)
+	runtime.KeepAlive(descPtr)
+	runtime.KeepAlive(&session)
 	if r1 != 0 {
 		return nil, fmt.Errorf("FwpmEngineOpen0 failed: %w", syscall.Errno(r1))
 	}
@@ -243,6 +247,7 @@ func (s *WFPSession) BlockAppOutbound(name, exePath string) ([]uint64, error) {
 
 	var appID uintptr
 	r1, _, _ := procFwpmGetAppIdFromFile.Call(uintptr(unsafe.Pointer(pathPtr)), uintptr(unsafe.Pointer(&appID)))
+	runtime.KeepAlive(pathPtr)
 	if r1 != 0 {
 		return nil, fmt.Errorf("FwpmGetAppIdFromFileName0(%q) failed: %w", exePath, syscall.Errno(r1))
 	}
@@ -280,6 +285,9 @@ func (s *WFPSession) BlockAppOutbound(name, exePath string) ([]uint64, error) {
 			0,
 			uintptr(unsafe.Pointer(&id)),
 		)
+		runtime.KeepAlive(namePtr)
+		runtime.KeepAlive(&cond)
+		runtime.KeepAlive(&filter)
 		if r1 != 0 {
 			for _, prev := range ids {
 				_ = s.deleteFilterLocked(prev)

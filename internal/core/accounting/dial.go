@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"net/url"
 	"strings"
+	"time"
 )
 
 // ValidatePublicHTTPSURL enforces HTTPS-only, no credentials, and non-local/public
@@ -65,14 +66,43 @@ func dialValidatedIPs(ctx context.Context, dialer *net.Dialer, network, host, po
 			return nil, fmt.Errorf("blocked non-public target %s (%s)", host, ip)
 		}
 	}
+	hasV6 := false
+	for _, ip := range ips {
+		if !ip.Unmap().Is4() {
+			hasV6 = true
+			break
+		}
+	}
 	var lastErr error
 	for _, wantV4 := range []bool{true, false} {
+		if wantV4 && strings.HasSuffix(network, "6") {
+			continue
+		}
+		if !wantV4 && strings.HasSuffix(network, "4") {
+			continue
+		}
 		for _, ip := range ips {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
 			u := ip.Unmap()
 			if u.Is4() != wantV4 {
 				continue
 			}
-			conn, dErr := dialer.DialContext(ctx, network, net.JoinHostPort(u.String(), port))
+			attemptCtx := ctx
+			var cancel context.CancelFunc
+			// Give IPv4 a bounded sub-deadline when IPv6 candidates exist so a blackholed IPv4 cannot starve fallback.
+			if wantV4 && hasV6 {
+				if dl, ok := ctx.Deadline(); ok {
+					if rem := dl.Sub(time.Now()); rem > 2*time.Second {
+						attemptCtx, cancel = context.WithTimeout(ctx, rem/2)
+					}
+				}
+			}
+			conn, dErr := dialer.DialContext(attemptCtx, network, net.JoinHostPort(u.String(), port))
+			if cancel != nil {
+				cancel()
+			}
 			if dErr == nil {
 				return conn, nil
 			}

@@ -225,11 +225,11 @@ func extractSNIFromQUICFrames(plain []byte) (string, bool, error) {
 			return "", false, fmt.Errorf("truncated QUIC CRYPTO frame")
 		}
 		if off < maxCryptoBuf && flen > 0 {
-			end := off + flen
-			if end > maxCryptoBuf {
-				flen = maxCryptoBuf - off
+			copyLen := flen
+			if off+copyLen > maxCryptoBuf {
+				copyLen = maxCryptoBuf - off
 			}
-			segs = append(segs, cryptoSeg{off: off, data: plain[pos : pos+int(flen)]})
+			segs = append(segs, cryptoSeg{off: off, data: plain[pos : pos+int(copyLen)]})
 		}
 		pos += int(flen)
 	}

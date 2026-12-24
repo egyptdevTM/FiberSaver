@@ -59,6 +59,9 @@ func stopServiceIfRunning(name string) {
 	_ = exec.CommandContext(ctx, scPath, "stop", name).Run()
 	deadline := time.Now().Add(4 * time.Second)
 	for time.Now().Before(deadline) {
+		if ctx.Err() != nil {
+			return
+		}
 		qOut, _ := exec.CommandContext(ctx, scPath, "query", name).Output()
 		if isSCStateStopped(string(qOut)) {
 			return

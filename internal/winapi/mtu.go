@@ -162,6 +162,11 @@ func SaveMTUBackup(path string, b MTUBackup) error {
 		cleanup()
 		return err
 	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		cleanup()
+		return err
+	}
 	if err := tmp.Close(); err != nil {
 		cleanup()
 		return err

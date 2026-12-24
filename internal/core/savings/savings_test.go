@@ -1,6 +1,7 @@
 package savings
 
 import (
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -109,5 +110,20 @@ func TestRateSamplesClassifyIdleSavingUsingAndReset(t *testing.T) {
 	tr3.RecordRateSample(t0.Add(3*time.Minute), 1_000_000, 0)
 	if got := tr3.Snapshot().RateState; got != RateStateWarming {
 		t.Fatalf("expected warming after reset, got %q", got)
+	}
+}
+
+func TestUpdateDNSResetAtZeroOffsetAndClampsNaNVideoRates(t *testing.T) {
+	tr := NewTracker("2026-12-01")
+	tr.UpdateDNS(10)
+	tr.UpdateDNS(3) // simulated proxy restart while offset == 0
+	tr.UpdateDNS(5)
+	if got := tr.Snapshot().DNSBlockedCount; got != 15 {
+		t.Fatalf("DNSBlockedCount = %d, want 15 after reset", got)
+	}
+	tr.UpdateVideo(1_000, 500, 1, math.NaN(), math.Inf(1))
+	snap := tr.Snapshot()
+	if math.IsNaN(snap.VideoLiveMbps) || math.IsInf(snap.VideoCapMbps, 0) || snap.VideoLiveMbps != 0 || snap.VideoCapMbps != 0 {
+		t.Fatalf("expected non-finite video rates clamped to 0, got live=%v cap=%v", snap.VideoLiveMbps, snap.VideoCapMbps)
 	}
 }

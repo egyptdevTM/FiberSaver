@@ -13,10 +13,27 @@ import (
 // discarded local LAN payloads subtract cleanly from GetIfTable2 NIC octets.
 const DefaultLANWireFactor = 1.036
 
+var (
+	prefixCGNAT      = netip.MustParsePrefix("100.64.0.0/10")
+	prefixThisNet    = netip.MustParsePrefix("0.0.0.0/8")
+	prefixReserved   = netip.MustParsePrefix("240.0.0.0/4")
+	prefixIETFProto  = netip.MustParsePrefix("192.0.0.0/24")
+	prefixTestNet1   = netip.MustParsePrefix("192.0.2.0/24")
+	prefixBench      = netip.MustParsePrefix("198.18.0.0/15")
+	prefixTestNet2   = netip.MustParsePrefix("198.51.100.0/24")
+	prefixTestNet3   = netip.MustParsePrefix("203.0.113.0/24")
+	prefixNAT64      = netip.MustParsePrefix("64:ff9b::/96")
+	prefixLocalNAT64 = netip.MustParsePrefix("64:ff9b:1::/48")
+	prefix6to4       = netip.MustParsePrefix("2002::/16")
+	prefixDoc6       = netip.MustParsePrefix("2001:db8::/32")
+	prefixDiscard6   = netip.MustParsePrefix("100::/64")
+	addrBroadcast    = netip.MustParseAddr("255.255.255.255")
+)
+
 // IsWANAddress reports whether addr counts against an ISP quota.
-// Loopback, RFC 1918/ULA private LAN, link-local, multicast, and unspecified
-// addresses are excluded. CGNAT (100.64.0.0/10) stays included because ISPs
-// use it for subscriber uplinks.
+// Loopback, RFC 1918/ULA private LAN, link-local, multicast, unspecified,
+// broadcast, and reserved ranges are excluded. CGNAT (100.64.0.0/10) stays
+// included because ISPs use it for subscriber uplinks.
 func IsWANAddress(addr netip.Addr) bool {
 	if !addr.IsValid() {
 		return false
@@ -30,19 +47,19 @@ func IsWANAddress(addr netip.Addr) bool {
 		unmapped.IsMulticast() {
 		return false
 	}
+	if unmapped.Is4() {
+		if unmapped == addrBroadcast ||
+			prefixThisNet.Contains(unmapped) ||
+			prefixReserved.Contains(unmapped) {
+			return false
+		}
+	}
 	return true
 }
 
-var (
-	prefixCGNAT    = netip.MustParsePrefix("100.64.0.0/10")
-	prefixThisNet  = netip.MustParsePrefix("0.0.0.0/8")
-	prefixReserved = netip.MustParsePrefix("240.0.0.0/4")
-	addrBroadcast  = netip.MustParseAddr("255.255.255.255")
-)
-
 // IsPublicSSRFTarget reports whether addr is safe for outbound HTTP/DoH/update
-// fetches. Stricter than IsWANAddress: also blocks CGNAT (100.64.0.0/10),
-// "this network" (0.0.0.0/8), reserved Class E (240.0.0.0/4), and broadcast.
+// fetches. Stricter than IsWANAddress: also blocks CGNAT, documentation/benchmark
+// ranges, and IPv4-embedding IPv6 transition prefixes (NAT64, 6to4).
 func IsPublicSSRFTarget(addr netip.Addr) bool {
 	if !IsWANAddress(addr) {
 		return false
@@ -50,11 +67,21 @@ func IsPublicSSRFTarget(addr netip.Addr) bool {
 	unmapped := addr.Unmap()
 	if unmapped.Is4() {
 		if prefixCGNAT.Contains(unmapped) ||
-			prefixThisNet.Contains(unmapped) ||
-			prefixReserved.Contains(unmapped) ||
-			unmapped == addrBroadcast {
+			prefixIETFProto.Contains(unmapped) ||
+			prefixTestNet1.Contains(unmapped) ||
+			prefixBench.Contains(unmapped) ||
+			prefixTestNet2.Contains(unmapped) ||
+			prefixTestNet3.Contains(unmapped) {
 			return false
 		}
+		return true
+	}
+	if prefixNAT64.Contains(unmapped) ||
+		prefixLocalNAT64.Contains(unmapped) ||
+		prefix6to4.Contains(unmapped) ||
+		prefixDoc6.Contains(unmapped) ||
+		prefixDiscard6.Contains(unmapped) {
+		return false
 	}
 	return true
 }
@@ -101,6 +128,7 @@ type Snapshot struct {
 // Record() holds only recMu for nanoseconds so ETW callbacks never contend with
 // SQLite writes or IPC status reads.
 type Reconciler struct {
+	flushMu    sync.Mutex
 	recMu      sync.Mutex
 	byPID      map[uint32]ProcessTotal
 	lanRx      uint64
@@ -155,6 +183,8 @@ func (r *Reconciler) Flush(now time.Time, counters []NICCounter) (Snapshot, erro
 	if now.IsZero() {
 		return Snapshot{}, fmt.Errorf("flush timestamp must not be zero")
 	}
+	r.flushMu.Lock()
+	defer r.flushMu.Unlock()
 
 	wasSeeded := r.lastSample
 	var nicRxDelta, nicTxDelta uint64
@@ -197,9 +227,9 @@ func (r *Reconciler) Flush(now time.Time, counters []NICCounter) (Snapshot, erro
 	factor := r.lanFactor
 	r.recMu.Unlock()
 
-	// On the initial baseline seed snapshot or a counter wrap reset, never emit
-	// unanchored ETW rows that could double-count or invent phantom usage.
-	if !wasSeeded || (reset && nicRxDelta == 0 && nicTxDelta == 0) {
+	// On the initial baseline seed snapshot or any NIC counter reset, never emit
+	// unanchored ETW rows that could misattribute across NICs or invent phantom usage.
+	if !wasSeeded || reset {
 		return Snapshot{
 			Timestamp:    now.UTC(),
 			LANRxBytes:   lanRx,

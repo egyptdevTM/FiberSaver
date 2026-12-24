@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"time"
@@ -94,7 +95,7 @@ func runServiceLoop(ctx context.Context, cfg config.Config, pipeName string, int
 	reg := winapi.NewWindowsRegistry()
 	meter := winapi.NewWindowsMetering(reg, winapi.NewWindowsServiceControl())
 	counters := winapi.NewWindowsCounters()
-	etw := winapi.NewKernelNetworkETW("")
+	etw := winapi.NewKernelNetworkETW(devETWSessionName())
 
 	wfp, wfpErr := winapi.OpenDynamicWFPSession("FiberSaver Service", "Crash-safe dynamic Tier 1 WFP session")
 	wfpActive := wfpErr == nil
@@ -103,6 +104,9 @@ func runServiceLoop(ctx context.Context, cfg config.Config, pipeName string, int
 	}
 
 	eng := service.NewEngine(cfg, st, counters, meter, etw, interval, wfpActive)
+	if isDevBuild {
+		eng.SetEventLogger(devLogEvent)
+	}
 	if wfpActive {
 		eng.SetFirewall(wfp)
 		defer eng.ClearDynamicFilters()
@@ -171,7 +175,8 @@ func installWindowsService(dataDir string) error {
 	}
 	scPath := system32Exe("sc.exe")
 
-	binPath := fmt.Sprintf(`"%s" -service -data-dir "%s"`, absExe, dataDir)
+	cleanDataDir := trimTrailingBackslashForQuote(dataDir)
+	binPath := fmt.Sprintf(`"%s" -service -data-dir "%s"`, absExe, cleanDataDir)
 	out, err := exec.Command(scPath, "create", windowsServiceName,
 		"binPath=", binPath,
 		"start=", "auto",
@@ -185,7 +190,7 @@ func installWindowsService(dataDir string) error {
 		"Single-binary driverless Tier 1 bandwidth saver, ETW quota monitor, and local policy engine.").CombinedOutput()
 
 	// SCM crash policy: restart on crashes 1 and 2, invoke this same EXE with -recover on crash 3.
-	recoverCmd := fmt.Sprintf(`"%s" -recover -data-dir "%s"`, absExe, dataDir)
+	recoverCmd := fmt.Sprintf(`"%s" -recover -data-dir "%s"`, absExe, cleanDataDir)
 	out, err = exec.Command(scPath, "failure", windowsServiceName,
 		"reset=", "86400",
 		"actions=", "restart/5000/restart/15000/run/1000",
@@ -198,14 +203,43 @@ func installWindowsService(dataDir string) error {
 	return nil
 }
 
-func uninstallWindowsService() error {
+func stopWindowsService() {
 	scPath := system32Exe("sc.exe")
 	_ = exec.Command(scPath, "stop", windowsServiceName).Run()
+	deadline := time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) {
+		qOut, _ := exec.Command(scPath, "query", windowsServiceName).Output()
+		text := string(qOut)
+		if strings.Contains(text, "1060") || isServiceState(text, "1") {
+			break
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+}
+
+func uninstallWindowsService() error {
+	scPath := system32Exe("sc.exe")
+	stopWindowsService()
 	out, err := exec.Command(scPath, "delete", windowsServiceName).CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("sc delete failed: %s (%w)", strings.TrimSpace(string(out)), err)
 	}
 	return nil
+}
+
+func isServiceState(scQueryOutput, code string) bool {
+	for _, line := range strings.Split(scQueryOutput, "\n") {
+		up := strings.ToUpper(strings.TrimSpace(line))
+		if strings.HasPrefix(up, "STATE") && strings.Contains(up, ": "+code+" ") {
+			return true
+		}
+	}
+	return false
+}
+
+func trimTrailingBackslashForQuote(p string) string {
+	cleaned := filepath.Clean(strings.TrimSpace(p))
+	return strings.TrimRight(cleaned, `\`)
 }
 
 func restartWindowsService() error {
@@ -233,7 +267,7 @@ func ensureServiceRunning(dataDir string) (string, error) {
 		}
 		return "", fmt.Errorf("query service: %s (%w)", strings.TrimSpace(text), err)
 	}
-	if strings.Contains(strings.ToUpper(text), "RUNNING") {
+	if isServiceState(text, "4") || strings.Contains(strings.ToUpper(text), "RUNNING") {
 		return "already running", nil
 	}
 	sOut, sErr := exec.Command(scPath, "start", windowsServiceName).CombinedOutput()
@@ -253,6 +287,7 @@ func buildConfiguredDNSProxy(cfg config.Config) (*dnsproxy.Proxy, error) {
 		if loadErr != nil {
 			return nil, fmt.Errorf("parse blocklist %s: %w", listPath, loadErr)
 		}
+		debug.FreeOSMemory()
 	} else if cfg.DNSBlocklistPreset != "" {
 		freeBytes, fErr := winapi.FreeDiskBytes(cfg.DataDir)
 		const minFetchFree = uint64(512 << 20)
