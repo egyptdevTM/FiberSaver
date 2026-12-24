@@ -611,6 +611,34 @@ func runConfig(args []string) int {
 		}
 		return 0
 
+	case "lan-dns":
+		if len(args) < 2 || (args[1] != "on" && args[1] != "off") {
+			fmt.Fprintln(os.Stderr, "usage: config lan-dns <on|off>")
+			return 2
+		}
+		want := args[1] == "on"
+		ipcCtx, ipcCancel := context.WithTimeout(context.Background(), 4*time.Second)
+		resp, err := ipc.Call(ipcCtx, ipc.DefaultPipeName, ipc.Request{Cmd: "set_lan_dns", Value: &want})
+		ipcCancel()
+		if err != nil || !resp.OK {
+			fmt.Fprintf(os.Stderr, "error: %s\n", formatIPCError(err, resp))
+			return 1
+		}
+		if want {
+			ip := ""
+			if resp.Status != nil && resp.Status.FamilyGuard != nil {
+				ip = resp.Status.FamilyGuard.LANIP
+			}
+			if ip != "" {
+				fmt.Printf("ok (live): Family Router DNS ON (LAN-only). Set router Primary DNS=%s, Secondary DNS=8.8.8.8\n", ip)
+			} else {
+				fmt.Println("ok (live): Family Router DNS ON (LAN-only). Set router Primary DNS to this PC's LAN IP, Secondary DNS=8.8.8.8")
+			}
+		} else {
+			fmt.Println("ok (live): Family Router DNS OFF (back to 127.0.0.1:53). Restore router DHCP DNS to automatic if you pointed it here.")
+		}
+		return 0
+
 	case "profile":
 		if len(args) < 2 {
 			fmt.Fprintln(os.Stderr, "usage: config profile <max-saver|we-home|vodafone-hotspot|study|balanced>")

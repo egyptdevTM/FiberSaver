@@ -98,7 +98,7 @@ func (f *Fetcher) Fetch(ctx context.Context, rawURL, destPath string) (Result, e
 	if err != nil {
 		return Result{}, fmt.Errorf("build request: %w", err)
 	}
-	req.Header.Set("User-Agent", "FiberSaver/0.15.4 (Windows; +https://github.com/egyptdevTM/FiberSaver)")
+	req.Header.Set("User-Agent", "FiberSaver/0.15.5 (Windows; +https://github.com/egyptdevTM/FiberSaver)")
 	if hasPrev && prevMeta.URL == parsed.String() {
 		if st, sErr := os.Stat(destPath); sErr == nil && st.Size() > 0 && (prevMeta.Bytes == 0 || st.Size() == prevMeta.Bytes) {
 			if prevMeta.ETag != "" {

@@ -488,3 +488,59 @@ func TestSnapshotPreservesETWErrorWhenInactive(t *testing.T) {
 		t.Fatalf("expected ETW error preserved across snapshot, got %q", got)
 	}
 }
+
+func TestFamilyGuardSyncStrictBudgetAndLanDNSAuth(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	cfg := config.Default(dir)
+	cfg.CapGB = 150
+	cfg.RenewalDay = 1
+	cfg.AutoQuality = true
+	cfg.PACCapMbps = 2.0
+	st, err := sqlite.Open(ctx, filepath.Join(dir, "family.db"))
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	defer func() { _ = st.Close() }()
+
+	eng := NewEngine(cfg, st, &fakeCounters{rx: 1000, tx: 500}, nil, nil, time.Minute, true)
+	// Non-admin must be denied set_lan_dns.
+	wantOn := true
+	if r := eng.HandleIPCWithAuth(ipc.Request{Cmd: "set_lan_dns", Value: &wantOn}, false); r.OK {
+		t.Fatal("expected non-admin set_lan_dns rejected")
+	}
+	// Admin syncs ISP total to 130 GB (only 20 GB left -> under 5 GB/day on most cycle days).
+	r := eng.HandleIPCWithAuth(ipc.Request{Cmd: "set_isp_used_gb", ISPUsedGB: 130}, true)
+	if !r.OK || r.Status == nil || r.Status.FamilyGuard == nil {
+		t.Fatalf("set_isp_used_gb failed: %+v", r)
+	}
+	if r.Status.FamilyGuard.OtherDevicesBytes < 120_000_000_000 {
+		t.Fatalf("expected OtherDevicesBytes >= 120 GB, got %d", r.Status.FamilyGuard.OtherDevicesBytes)
+	}
+	if r.Status.FamilyGuard.AlertLevel != "critical" {
+		t.Fatalf("expected critical alert, got %q", r.Status.FamilyGuard.AlertLevel)
+	}
+	// Admin toggle flips LAN DNS config cleanly to 0.0.0.0:53 and back to 127.0.0.1:53.
+	if r := eng.HandleIPCWithAuth(ipc.Request{Cmd: "set_lan_dns", Value: &wantOn}, true); !r.OK || !r.Status.LANDNSEnabled {
+		t.Fatalf("set_lan_dns ON failed: %+v", r)
+	}
+	if eng.cfg.DNSListenAddr != "0.0.0.0:53" {
+		t.Fatalf("DNSListenAddr = %q, want 0.0.0.0:53", eng.cfg.DNSListenAddr)
+	}
+	wantOff := false
+	if r := eng.HandleIPCWithAuth(ipc.Request{Cmd: "set_lan_dns", Value: &wantOff}, true); !r.OK || r.Status.LANDNSEnabled {
+		t.Fatalf("set_lan_dns OFF failed: %+v", r)
+	}
+	if eng.cfg.DNSListenAddr != "127.0.0.1:53" {
+		t.Fatalf("DNSListenAddr = %q, want 127.0.0.1:53", eng.cfg.DNSListenAddr)
+	}
+	// Strict <5 GB/day check steps 480p (2.0 Mbps) down smoothly to 360p (1.0 Mbps).
+	eng.mu.Lock()
+	eng.cfg.HouseholdOffsetBytes = 130_000_000_000
+	eng.cfg.HouseholdOffsetCycle = "2026-12-01"
+	eng.mu.Unlock()
+	checkTime := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	if got := eng.computeEffectiveVideoCap(checkTime, 1_000_000_000); got > 1.0 {
+		t.Fatalf("expected strict-budget cap <= 1.0 Mbps, got %.2f", got)
+	}
+}

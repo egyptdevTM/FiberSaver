@@ -375,7 +375,7 @@ func (s *Server) handleToggle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch body.Cmd {
-	case "set_auto_quality", "set_social_video", "set_study_mode", "pause_games":
+	case "set_auto_quality", "set_social_video", "set_study_mode", "pause_games", "set_lan_dns":
 	default:
 		http.Error(w, "invalid toggle command", http.StatusBadRequest)
 		return

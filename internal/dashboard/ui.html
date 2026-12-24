@@ -145,6 +145,7 @@
   </header>
 
   <div class="banner warn" id="warnBanner" role="status"></div>
+  <div class="banner warn" id="familyBanner" role="status"></div>
   <div class="banner" id="errorBanner" role="alert"></div>
 
   <div class="grid">
@@ -250,6 +251,25 @@
     </table>
   </section>
 
+  <details class="card dev-details" id="familyCard">
+    <summary data-i18n="familyTitle">Family Wi-Fi &amp; Router</summary>
+    <div class="details-body">
+      <div class="note" id="familySummary">-</div>
+      <ul style="margin:8px 0 10px;padding-inline-start:18px;font-size:13px;line-height:1.6">
+        <li data-i18n="tipTV">Smart TVs: drop playback quality to 480p or 720p (4K burns ~7 GB/hr).</li>
+        <li data-i18n="tipPhone">Phones: mark Wi-Fi as Metered and turn off WhatsApp, Photos, and iCloud auto-backup plus Reels/YouTube autoplay.</li>
+        <li data-i18n="tipConsole">Consoles &amp; other PCs: pause automatic game and system updates.</li>
+        <li data-i18n="tipRouter">WE Router: open 192.168.1.1 to check connected devices or set router DNS.</li>
+      </ul>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+        <button type="button" id="btnLanDNS" data-i18n="familyDnsOff">Family Router DNS: OFF</button>
+        <button type="button" id="btnCopyLanIP" style="display:none" data-i18n="copyIp">Copy IP</button>
+        <a id="routerLink" href="http://192.168.1.1" target="_blank" rel="noopener noreferrer" style="font-size:12px;color:var(--accent)" data-i18n="openRouter">Open Router</a>
+      </div>
+      <div class="note" id="lanDnsNote" style="margin-top:6px"></div>
+    </div>
+  </details>
+
   <details class="card dev-details">
     <summary data-i18n="detailsTitle">Details</summary>
     <div class="details-body">
@@ -322,6 +342,24 @@ const I18N = {
     autoQ: "Auto Quality",
     socialVid: "Social Video",
     studyToggle: "Study Block",
+    familyTitle: "Family Wi-Fi & Router",
+    tipTV: "Smart TVs: drop playback quality to 480p or 720p (4K burns ~7 GB/hr).",
+    tipPhone: "Phones: mark Wi-Fi as Metered and turn off WhatsApp, Photos, and iCloud auto-backup plus Reels/YouTube autoplay.",
+    tipConsole: "Consoles & other PCs: pause automatic game and system updates.",
+    tipRouter: "WE Router: open 192.168.1.1 to check connected devices or set router DNS.",
+    familyDnsOn: "Family Router DNS: ON",
+    familyDnsOff: "Family Router DNS: OFF",
+    copyIp: "Copy IP",
+    copied: "Copied!",
+    openRouter: "Open Router",
+    otherDevicesDelta: "Other home devices used",
+    otherDevicesTotal: "Other home devices used",
+    sinceLastCheck: "since last check",
+    ofHousehold: "of household total",
+    strictBudgetHint: "Under 5 GB/day left: auto-quality tightened.",
+    lanDnsHint: "Set router Primary DNS to",
+    lanDnsFallback: "and Secondary DNS to 8.8.8.8 (LAN-only, safe).",
+    lanDnsOffHint: "Optional: share this PC's ad/tracker filter with TVs, consoles, and iPhones on your home Wi-Fi (LAN-only).",
     budgetSafe: "Safe",
     budgetSlow: "Slow Down",
     budgetHard: "Save Hard",
@@ -406,6 +444,24 @@ const I18N = {
     autoQ: "جودة أوتوماتيك",
     socialVid: "فيديو السوشيال",
     studyToggle: "قفل التشتيت",
+    familyTitle: "واي فاي البيت والراوتر",
+    tipTV: "التلفزيون الذكي: خلّي الجودة 480p أو 720p (الـ 4K بيسحب حوالي 7 جيجا في الساعة).",
+    tipPhone: "الموبايلات: خلّي الواي فاي محدود واقفل النسخ التلقائي للواتساب والصور وتشغيل الفيديو لوحده.",
+    tipConsole: "البلايستيشن والأجهزة التانية: وقّف تحديثات الألعاب الأوتوماتيك.",
+    tipRouter: "راوتر WE: افتح 192.168.1.1 عشان تشوف مين متصل وتظبط الـ DNS.",
+    familyDnsOn: "حماية راوتر البيت: شغالة",
+    familyDnsOff: "حماية راوتر البيت: مقفولة",
+    copyIp: "انسخ الـ IP",
+    copied: "اتنسخ!",
+    openRouter: "افتح الراوتر",
+    otherDevicesDelta: "أجهزة تانية في البيت سحبت",
+    otherDevicesTotal: "أجهزة تانية في البيت سحبت",
+    sinceLastCheck: "من آخر مزامنة",
+    ofHousehold: "من إجمالي البيت",
+    strictBudgetHint: "باقي أقل من 5 جيجا في اليوم: الجودة اتنزّلت تلقائي.",
+    lanDnsHint: "حط في الراوتر Primary DNS:",
+    lanDnsFallback: "و Secondary DNS: 8.8.8.8 (للشبكة البيتية فقط).",
+    lanDnsOffHint: "اختياري: شارك منع الإعلانات مع التلفزيون والبلايستيشن والآيفون على واي فاي البيت.",
     budgetSafe: "أمان",
     budgetSlow: "هدّي شوية",
     budgetHard: "وفّر جامد",
@@ -620,6 +676,43 @@ async function poll() {
       warnBanner.classList.add("show");
     } else {
       warnBanner.classList.remove("show");
+    }
+    const famBanner = document.getElementById("familyBanner");
+    const fg = s.family_guard;
+    const famSummary = document.getElementById("familySummary");
+    const lanBtn = document.getElementById("btnLanDNS");
+    const copyBtn = document.getElementById("btnCopyLanIP");
+    const lanNote = document.getElementById("lanDnsNote");
+    if (fg) {
+      const share = (fg.other_devices_share_pct || 0).toFixed(0);
+      let msg = "";
+      if (fg.other_devices_delta_bytes > 0) {
+        msg = d.otherDevicesDelta + " ~" + fmtMB(fg.other_devices_delta_bytes) + " " + d.sinceLastCheck;
+      } else if (fg.other_devices_bytes > 0) {
+        msg = d.otherDevicesTotal + " ~" + fmtMB(fg.other_devices_bytes) + " (" + share + "% " + d.ofHousehold + ")";
+      }
+      if (fg.strict_budget) {
+        msg = msg ? (msg + " · " + d.strictBudgetHint) : d.strictBudgetHint;
+      }
+      if (famSummary) famSummary.textContent = msg || d.lanDnsOffHint;
+      if (famBanner) {
+        if ((fg.alert_level === "warn" || fg.alert_level === "critical") && msg) {
+          famBanner.textContent = msg;
+          famBanner.className = "banner show " + (fg.alert_level === "critical" ? "" : "warn");
+        } else {
+          famBanner.classList.remove("show");
+        }
+      }
+      if (lanBtn) lanBtn.textContent = fg.lan_dns_active ? d.familyDnsOn : d.familyDnsOff;
+      if (copyBtn) {
+        copyBtn.style.display = (fg.lan_dns_active && fg.lan_ip) ? "inline-block" : "none";
+        copyBtn.dataset.ip = fg.lan_ip || "";
+      }
+      if (lanNote) {
+        lanNote.textContent = (fg.lan_dns_active && fg.lan_ip)
+          ? (d.lanDnsHint + " " + fg.lan_ip + " " + d.lanDnsFallback)
+          : d.lanDnsOffHint;
+      }
     }
     document.getElementById("btnAutoQ").textContent = d.autoQ + (s.auto_quality ? " ✓" : "");
     document.getElementById("btnSocial").textContent = d.socialVid + (s.social_video ? " ✓" : "");
@@ -853,6 +946,13 @@ async function sendToggle(cmd, cur) {
 document.getElementById("btnAutoQ").addEventListener("click", () => sendToggle("set_auto_quality", window._lastStatus && window._lastStatus.auto_quality));
 document.getElementById("btnSocial").addEventListener("click", () => sendToggle("set_social_video", window._lastStatus && window._lastStatus.social_video));
 document.getElementById("btnStudy").addEventListener("click", () => sendToggle("set_study_mode", window._lastStatus && window._lastStatus.study_mode));
+document.getElementById("btnLanDNS").addEventListener("click", () => sendToggle("set_lan_dns", window._lastStatus && window._lastStatus.family_guard && window._lastStatus.family_guard.lan_dns_active));
+document.getElementById("btnCopyLanIP").addEventListener("click", async () => {
+  const b = document.getElementById("btnCopyLanIP");
+  const ip = b.dataset.ip || "";
+  if (!ip) return;
+  try { await navigator.clipboard.writeText(ip); b.textContent = I18N[lang].copied; setTimeout(() => { b.textContent = I18N[lang].copyIp; }, 1500); } catch (_) {}
+});
 let polling = false;
 async function safePoll() {
   if (polling || document.hidden) return;

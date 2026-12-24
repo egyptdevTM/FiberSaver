@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/egyptdevTM/FiberSaver/internal/core/burst"
+	"github.com/egyptdevTM/FiberSaver/internal/core/familyguard"
 )
 
 const (
@@ -117,9 +118,10 @@ type StatusPayload struct {
 	HourlyCapGB          float64      `json:"hourly_cap_gb,omitempty"`
 	HourlyBrakeActive    bool         `json:"hourly_brake_active,omitempty"`
 	HourlyWarning        string       `json:"hourly_warning,omitempty"`
-	NetworkTier          string       `json:"network_tier,omitempty"`
-	BurstAlert           *burst.Alert `json:"burst_alert,omitempty"`
-	ActivePolicyShields  []string     `json:"active_policy_shields,omitempty"`
+	NetworkTier          string              `json:"network_tier,omitempty"`
+	BurstAlert           *burst.Alert        `json:"burst_alert,omitempty"`
+	FamilyGuard          *familyguard.Report `json:"family_guard,omitempty"`
+	ActivePolicyShields  []string            `json:"active_policy_shields,omitempty"`
 	SuggestedVideoHosts  []string     `json:"suggested_video_hosts,omitempty"`
 	TopAppName           string       `json:"top_app_name,omitempty"`
 	TopAppBytes          int64        `json:"top_app_bytes,omitempty"`

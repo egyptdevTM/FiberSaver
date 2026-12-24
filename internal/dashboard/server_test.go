@@ -175,4 +175,21 @@ func TestDashboardAuthAndHostGuard(t *testing.T) {
 	if res.StatusCode != http.StatusOK || gotHost != "video.example.org" {
 		t.Fatalf("POST /api/approve-host = (%d, %q), want (200, video.example.org)", res.StatusCode, gotHost)
 	}
+
+	// Family Router DNS toggle passes through /api/toggle cleanly.
+	var gotCmd string
+	var gotVal bool
+	srv.SetToggleSetter(func(_ context.Context, cmd string, on bool) (ipc.Response, error) {
+		gotCmd = cmd
+		gotVal = on
+		return ipc.Response{OK: true}, nil
+	})
+	res, err = http.Post(base+"/api/toggle?t="+srv.token, "application/json", strings.NewReader(`{"cmd":"set_lan_dns","value":true}`))
+	if err != nil {
+		t.Fatalf("POST /api/toggle set_lan_dns: %v", err)
+	}
+	_ = res.Body.Close()
+	if res.StatusCode != http.StatusOK || gotCmd != "set_lan_dns" || !gotVal {
+		t.Fatalf("POST /api/toggle set_lan_dns = (%d, %q, %v), want (200, set_lan_dns, true)", res.StatusCode, gotCmd, gotVal)
+	}
 }

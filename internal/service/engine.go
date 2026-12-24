@@ -21,6 +21,7 @@ import (
 	"github.com/egyptdevTM/FiberSaver/internal/core/config"
 	"github.com/egyptdevTM/FiberSaver/internal/core/dnsfilter"
 	"github.com/egyptdevTM/FiberSaver/internal/core/dnsproxy"
+	"github.com/egyptdevTM/FiberSaver/internal/core/familyguard"
 	"github.com/egyptdevTM/FiberSaver/internal/core/hourly"
 	"github.com/egyptdevTM/FiberSaver/internal/core/lansync"
 	"github.com/egyptdevTM/FiberSaver/internal/core/ledger"
@@ -35,9 +36,10 @@ import (
 )
 
 const (
-	Version             = "0.15.4"
+	Version             = "0.15.5"
 	metaLastNICCounters = "last_nic_counters"
 	metaSavingsCycle    = "savings_cycle_v1"
+	metaFamilySnapshots = "family_isp_snapshots_v1"
 
 	DiskWarnBytes     uint64 = 2 << 30
 	DiskCriticalBytes uint64 = 256 << 20
@@ -103,6 +105,8 @@ type Engine struct {
 	antiCheatActive  []string
 	launchersActive  []string
 	loadedSavings    bool
+	loadedFamilySnaps bool
+	familySnaps       []familyguard.Snapshot
 	activeFilterIDs  []uint64
 	quicFilterIDs    []uint64
 	dotFilterIDs     []uint64
@@ -953,6 +957,8 @@ func (e *Engine) handleIPCWithAuth(req ipc.Request, callerAdmin bool) ipc.Respon
 		if err := config.Save(filepath.Join(dataDir, "config.json"), cfgCopy); err != nil {
 			return ipc.Response{OK: false, Error: fmt.Sprintf("save household offset: %v", err)}
 		}
+		snap := familyguard.SnapshotFromSync(now, cycleKey, int64(req.ISPUsedGB*1_000_000_000), usedNow)
+		e.recordFamilySnapshot(snap)
 		e.mu.Lock()
 		e.cfg = cfgCopy
 		pacSrv := e.pac
@@ -962,6 +968,65 @@ func (e *Engine) handleIPCWithAuth(req ipc.Request, callerAdmin bool) ipc.Respon
 		if pacSrv != nil && baseCap > 0 && !paused {
 			_ = pacSrv.SetCapMbps(e.computeEffectiveVideoCap(now, usedNow))
 		}
+		st := e.statusPayload()
+		return ipc.Response{OK: true, Status: &st}
+
+	case "set_lan_dns":
+		if !callerAdmin {
+			return ipc.Response{OK: false, Error: "administrator privileges required for set_lan_dns"}
+		}
+		if req.Value == nil {
+			return ipc.Response{OK: false, Error: "set_lan_dns requires boolean value"}
+		}
+		want := *req.Value
+		e.mu.Lock()
+		prevCfg := e.cfg
+		cfgCopy := e.cfg
+		cfgCopy.LANDNSEnabled = want
+		if want {
+			cfgCopy.DNSEnabled = true
+			cfgCopy.DNSListenAddr = "0.0.0.0:53"
+		} else {
+			cfgCopy.DNSListenAddr = "127.0.0.1:53"
+		}
+		runCtx := e.runCtx
+		dnsFac := e.dnsFactory
+		e.mu.Unlock()
+		cfgPath := filepath.Join(cfgCopy.DataDir, "config.json")
+		if err := config.Save(cfgPath, cfgCopy); err != nil {
+			return ipc.Response{OK: false, Error: fmt.Sprintf("save lan dns config: %v", err)}
+		}
+		if runCtx != nil && dnsFac != nil && cfgCopy.DNSEnabled {
+			newSrv, dErr := dnsFac(cfgCopy)
+			if dErr != nil {
+				_ = config.Save(cfgPath, prevCfg)
+				e.SetError(fmt.Sprintf("LAN DNS proxy init failed: %v", dErr))
+				return ipc.Response{OK: false, Error: fmt.Sprintf("init LAN DNS proxy: %v", dErr)}
+			}
+			e.mu.Lock()
+			prevCancel := e.dnsCancel
+			e.dnsCancel = nil
+			e.mu.Unlock()
+			if prevCancel != nil {
+				prevCancel()
+			}
+			if sErr := e.startDNS(runCtx, newSrv); sErr != nil {
+				if prevCfg.DNSEnabled {
+					if restoreSrv, rErr := dnsFac(prevCfg); rErr == nil {
+						_ = e.startDNS(runCtx, restoreSrv)
+					}
+				}
+				_ = config.Save(cfgPath, prevCfg)
+				e.SetError(fmt.Sprintf("LAN DNS bind failed: %v", sErr))
+				e.syncDoTGuard()
+				return ipc.Response{OK: false, Error: fmt.Sprintf("LAN DNS bind failed: %v", sErr)}
+			}
+		}
+		e.mu.Lock()
+		e.cfg = cfgCopy
+		e.lastErr = ""
+		e.mu.Unlock()
+		e.syncDoTGuard()
 		st := e.statusPayload()
 		return ipc.Response{OK: true, Status: &st}
 
@@ -1543,6 +1608,15 @@ func (e *Engine) statusPayload() ipc.StatusPayload {
 		runsOutEarly = plan.RunsOutEarlyDays
 		budgetLevel = plan.Level
 	}
+	e.ensureFamilySnapsLoaded()
+	e.mu.Lock()
+	snapsCopy := append([]familyguard.Snapshot(nil), e.familySnaps...)
+	e.mu.Unlock()
+	famRep := familyguard.Evaluate(snapsCopy, cycleKey, used+peerBytes, activeOffset, dailyAllow)
+	famRep.LANDNSActive = lanDNS && dnsOn
+	if famRep.LANDNSActive || famRep.AlertLevel != "" || famRep.StrictBudget {
+		famRep.LANIP = familyguard.DetectLANIPv4()
+	}
 	e.mu.Lock()
 	schedRule := schedule.Rule{
 		Enabled:   e.cfg.SaverScheduleEnabled,
@@ -1646,6 +1720,7 @@ func (e *Engine) statusPayload() ipc.StatusPayload {
 		HourlyWarning:        hStatus.WarningMessage,
 		NetworkTier:          netTier.String(),
 		BurstAlert:           bAlert,
+		FamilyGuard:          &famRep,
 		ActivePolicyShields:  shields,
 		SuggestedVideoHosts:  suggestedHosts,
 		TopAppName:           topName,
@@ -2313,7 +2388,12 @@ func (e *Engine) computeEffectiveVideoCap(now time.Time, deviceUsed int64) float
 		effUsed := budget.EffectiveUsed(deviceUsed+peerBytes, activeOff)
 		if cfg.AutoQuality {
 			if plan, pErr := budget.Evaluate(effUsed, capBytes, now, cfg.RenewalDay); pErr == nil {
-				if step := budget.StepDownCap(tierVideoCap, plan.Level); step < targetCap {
+				level := plan.Level
+				// Tighten smoothly when remaining household budget falls under 5 GB/day.
+				if effUsed > 0 && plan.DailyAllowanceBytes < familyguard.SafeHomeDailyBytes && level == budget.LevelSafe {
+					level = budget.LevelSlowDown
+				}
+				if step := budget.StepDownCap(tierVideoCap, level); step < targetCap {
 					targetCap = step
 				}
 			}
@@ -2396,6 +2476,48 @@ func pruneOldDiagnostics(dataDir string, cutoff time.Time) {
 		if info, iErr := ent.Info(); iErr == nil && info.ModTime().Before(cutoff) {
 			_ = os.Remove(filepath.Join(dataDir, name))
 		}
+	}
+}
+
+func (e *Engine) ensureFamilySnapsLoaded() {
+	e.mu.Lock()
+	if e.loadedFamilySnaps {
+		e.mu.Unlock()
+		return
+	}
+	e.loadedFamilySnaps = true
+	st := e.store
+	e.mu.Unlock()
+	if st == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	raw, ok, err := st.GetMeta(ctx, metaFamilySnapshots)
+	cancel()
+	if err != nil || !ok || raw == "" {
+		return
+	}
+	if snaps, pErr := familyguard.ParseSnapshots(raw); pErr == nil {
+		e.mu.Lock()
+		e.familySnaps = snaps
+		e.mu.Unlock()
+	}
+}
+
+func (e *Engine) recordFamilySnapshot(s familyguard.Snapshot) {
+	e.ensureFamilySnapsLoaded()
+	e.mu.Lock()
+	next := familyguard.AppendSnapshot(e.familySnaps, s)
+	e.familySnaps = next
+	st := e.store
+	e.mu.Unlock()
+	if st == nil {
+		return
+	}
+	if raw, err := familyguard.EncodeSnapshots(next); err == nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		_ = st.SetMeta(ctx, metaFamilySnapshots, raw)
+		cancel()
 	}
 }
 
