@@ -35,7 +35,7 @@ import (
 )
 
 const (
-	Version             = "0.15.0"
+	Version             = "0.15.1"
 	metaLastNICCounters = "last_nic_counters"
 	metaSavingsCycle    = "savings_cycle_v1"
 
@@ -1174,13 +1174,12 @@ func (e *Engine) HandleIPCWithAuth(req ipc.Request, callerAdmin bool) ipc.Respon
 		svcOwners := winapi.ServiceOwnersByPID()
 		out := make([]ipc.TopProcessEntry, 0, len(rows))
 		for _, r := range rows {
-			name := winapi.ProcessName(r.PID)
+			name := resolveProcessName(r.PID, svcOwners)
+			if name == "" {
+				name = r.Name
+			}
 			if name == "" {
 				name = fmt.Sprintf("pid %d", r.PID)
-			} else if strings.EqualFold(name, "svchost.exe") {
-				if svcName := svcOwners[r.PID]; svcName != "" && !strings.EqualFold(svcName, "svchost.exe") {
-					name = "svchost(" + svcName + ")"
-				}
 			}
 			out = append(out, ipc.TopProcessEntry{
 				PID:     r.PID,
@@ -1685,10 +1684,15 @@ func (e *Engine) takeSnapshot(ctx context.Context) {
 	}
 
 	var rows []ledger.Row
+	var svcOwners map[uint32]string
+	if len(snap.Processes) > 0 {
+		svcOwners = winapi.ServiceOwnersByPID()
+	}
 	for _, p := range snap.Processes {
 		rows = append(rows, ledger.Row{
 			BucketUnix: now.Unix(),
 			PID:        p.PID,
+			Name:       resolveProcessName(p.PID, svcOwners),
 			RxBytes:    clampInt64(p.RxBytes),
 			TxBytes:    clampInt64(p.TxBytes),
 		})
@@ -1697,6 +1701,7 @@ func (e *Engine) takeSnapshot(ctx context.Context) {
 		rows = append(rows, ledger.Row{
 			BucketUnix: now.Unix(),
 			PID:        0,
+			Name:       "unattributed",
 			RxBytes:    clampInt64(snap.UnattributedRx),
 			TxBytes:    clampInt64(snap.UnattributedTx),
 		})
@@ -1831,14 +1836,12 @@ func (e *Engine) takeSnapshot(ctx context.Context) {
 			mergedTx := make(map[string]int64, len(topRows))
 			displayNames := make(map[string]string, len(topRows))
 			for _, tr := range topRows {
-				nm := winapi.ProcessName(tr.PID)
+				nm := resolveProcessName(tr.PID, svcOwners)
+				if nm == "" {
+					nm = tr.Name
+				}
 				if nm == "" {
 					continue
-				}
-				if strings.EqualFold(nm, "svchost.exe") {
-					if svcName := svcOwners[tr.PID]; svcName != "" && !strings.EqualFold(svcName, "svchost.exe") {
-						nm = "svchost(" + svcName + ")"
-					}
 				}
 				key := strings.ToLower(nm)
 				merged[key] += tr.RxBytes + tr.TxBytes
@@ -2162,6 +2165,19 @@ func pruneOldDiagnostics(dataDir string, cutoff time.Time) {
 			_ = os.Remove(filepath.Join(dataDir, name))
 		}
 	}
+}
+
+func resolveProcessName(pid uint32, svcOwners map[uint32]string) string {
+	name := winapi.ProcessName(pid)
+	if name == "" {
+		return ""
+	}
+	if strings.EqualFold(name, "svchost.exe") && svcOwners != nil {
+		if svcName := svcOwners[pid]; svcName != "" && !strings.EqualFold(svcName, "svchost.exe") {
+			return "svchost(" + svcName + ")"
+		}
+	}
+	return name
 }
 
 func saveCounters(ctx context.Context, st *sqlite.Store, list []accounting.NICCounter) error {

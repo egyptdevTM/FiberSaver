@@ -61,6 +61,7 @@ type Status struct {
 type Row struct {
 	BucketUnix int64
 	PID        uint32
+	Name       string
 	RxBytes    int64
 	TxBytes    int64
 }

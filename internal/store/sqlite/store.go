@@ -17,11 +17,12 @@ import (
 
 const (
 	upsert5mSQL = `
-INSERT INTO usage_5m (bucket_unix, pid, rx_bytes, tx_bytes)
-VALUES (?, ?, ?, ?)
+INSERT INTO usage_5m (bucket_unix, pid, rx_bytes, tx_bytes, app_name)
+VALUES (?, ?, ?, ?, ?)
 ON CONFLICT(bucket_unix, pid) DO UPDATE SET
     rx_bytes = rx_bytes + excluded.rx_bytes,
-    tx_bytes = tx_bytes + excluded.tx_bytes;`
+    tx_bytes = tx_bytes + excluded.tx_bytes,
+    app_name = CASE WHEN excluded.app_name != '' THEN excluded.app_name ELSE usage_5m.app_name END;`
 
 	upsertHourlySQL = `
 INSERT INTO usage_hourly (bucket_unix, pid, rx_bytes, tx_bytes)
@@ -43,10 +44,10 @@ FROM usage_5m
 WHERE bucket_unix >= ? AND bucket_unix < ?;`
 
 	topProcessesSQL = `
-SELECT pid, COALESCE(SUM(rx_bytes), 0), COALESCE(SUM(tx_bytes), 0)
+SELECT pid, app_name, COALESCE(SUM(rx_bytes), 0), COALESCE(SUM(tx_bytes), 0)
 FROM usage_5m
 WHERE bucket_unix >= ? AND bucket_unix < ?
-GROUP BY pid
+GROUP BY pid, app_name
 ORDER BY SUM(rx_bytes + tx_bytes) DESC
 LIMIT ?;`
 
@@ -56,9 +57,10 @@ INSERT INTO meta (key, value) VALUES (?, ?)
 ON CONFLICT(key) DO UPDATE SET value = excluded.value;`
 )
 
-// ProcessUsage aggregates bytes per PID (PID 0 represents unattributed NIC traffic).
+// ProcessUsage aggregates bytes per PID and persisted executable name (PID 0 = unattributed).
 type ProcessUsage struct {
 	PID     uint32
+	Name    string
 	RxBytes int64
 	TxBytes int64
 }
@@ -116,6 +118,12 @@ func (s *Store) InitSchema(ctx context.Context) error {
 	if _, err := s.db.ExecContext(ctx, ledger.SchemaSQL); err != nil {
 		return fmt.Errorf("init schema: %w", err)
 	}
+	// Idempotent migration so existing databases remember executable names after PIDs exit.
+	if _, err := s.db.ExecContext(ctx, `ALTER TABLE usage_5m ADD COLUMN app_name TEXT NOT NULL DEFAULT '';`); err != nil {
+		if !strings.Contains(strings.ToLower(err.Error()), "duplicate column") {
+			return fmt.Errorf("migrate usage_5m.app_name: %w", err)
+		}
+	}
 	return nil
 }
 
@@ -163,7 +171,7 @@ func (s *Store) Add5m(ctx context.Context, rows []ledger.Row) error {
 		bHour := t.Truncate(time.Hour).Unix()
 		bDay := time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, time.UTC).Unix()
 
-		if _, err := stmt5m.ExecContext(ctx, b5m, r.PID, r.RxBytes, r.TxBytes); err != nil {
+		if _, err := stmt5m.ExecContext(ctx, b5m, r.PID, r.RxBytes, r.TxBytes, strings.TrimSpace(r.Name)); err != nil {
 			return fmt.Errorf("upsert 5m pid=%d: %w", r.PID, err)
 		}
 		if _, err := stmtHour.ExecContext(ctx, bHour, r.PID, r.RxBytes, r.TxBytes); err != nil {
@@ -206,7 +214,7 @@ func (s *Store) TopProcesses(ctx context.Context, start, end time.Time, limit in
 	var out []ProcessUsage
 	for rows.Next() {
 		var p ProcessUsage
-		if err := rows.Scan(&p.PID, &p.RxBytes, &p.TxBytes); err != nil {
+		if err := rows.Scan(&p.PID, &p.Name, &p.RxBytes, &p.TxBytes); err != nil {
 			return nil, fmt.Errorf("scan process usage: %w", err)
 		}
 		out = append(out, p)

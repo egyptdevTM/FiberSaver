@@ -115,3 +115,38 @@ func TestStoreResetUsage(t *testing.T) {
 		t.Fatalf("unrelated meta should stay intact, got (%q, %v)", v, ok)
 	}
 }
+
+func TestStorePersistsAppNameAndHandlesPIDReuse(t *testing.T) {
+	ctx := context.Background()
+	st, err := Open(ctx, filepath.Join(t.TempDir(), "names.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer func() { _ = st.Close() }()
+
+	t1 := time.Date(2026, 12, 24, 18, 0, 0, 0, time.UTC)
+	t2 := t1.Add(10 * time.Minute)
+	if err := st.Add5m(ctx, []ledger.Row{
+		{BucketUnix: t1.Unix(), PID: 5600, Name: "OneDrive.exe", RxBytes: 100, TxBytes: 5000},
+		// Same PID reused later for a different app in a new 5m bucket.
+		{BucketUnix: t2.Unix(), PID: 5600, Name: "steam.exe", RxBytes: 2000, TxBytes: 100},
+		// Conflict without a resolved name must preserve existing app_name.
+		{BucketUnix: t1.Unix(), PID: 5600, Name: "", RxBytes: 50, TxBytes: 50},
+	}); err != nil {
+		t.Fatalf("Add5m: %v", err)
+	}
+
+	top, err := st.TopProcesses(ctx, t1.Add(-time.Hour), t2.Add(time.Hour), 10)
+	if err != nil {
+		t.Fatalf("TopProcesses: %v", err)
+	}
+	if len(top) != 2 {
+		t.Fatalf("expected 2 distinct app entries on PID reuse, got %+v", top)
+	}
+	if top[0].Name != "OneDrive.exe" || top[0].TxBytes != 5050 {
+		t.Fatalf("expected OneDrive.exe preserving name with tx=5050, got %+v", top[0])
+	}
+	if top[1].Name != "steam.exe" || top[1].RxBytes != 2000 {
+		t.Fatalf("expected steam.exe with rx=2000, got %+v", top[1])
+	}
+}

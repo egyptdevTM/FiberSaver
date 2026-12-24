@@ -1,6 +1,6 @@
 # <img src="assets/fibersaver.svg" width="32" height="32" align="absmiddle" alt="FiberSaver"> FiberSaver
 
-Stretch your home or mobile internet quota on Windows and Android (`v0.15.0`). No extra drivers in default mode, no spying, no ads, and one click to pause for games or undo everything.
+Stretch your home or mobile internet quota on Windows and Android (`v0.15.1`). No extra drivers in default mode, no spying, no ads, and one click to pause for games or undo everything.
 
 > بالعربي (مصر): برنامج مجاني وخفيف يساعدك تحافظ على باقة النت في البيت أو الموبايل: بيمنع الإعلانات والتتبع، بينظم جودة الفيديو (`480p` للبيت و `360p` للهوت سبوت) وتحديثات البرامج والألعاب عشان الباقة تكمل معاك، وفيه زرار **وقّف للعب** وترجيع كل حاجة زي ما كانت في ثانية.
 
@@ -14,7 +14,7 @@ Stretch your home or mobile internet quota on Windows and Android (`v0.15.0`). N
 7. Want to undo everything? Right-click the tray icon and choose **Revert Policies** or **Uninstall Service**.
 
 ## Android App (Kotlin, No Root)
-Build the native Kotlin Android APK (`dev.egyptdev.fibersaver` `0.15.0`, `versionCode 150`) on Google Colab using [FiberSaver_Android_Build.ipynb](FiberSaver_Android_Build.ipynb), or grab the latest APK from [GitHub Releases](https://github.com/egyptdevTM/FiberSaver/releases). Includes:
+Build the native Kotlin Android APK (`dev.egyptdev.fibersaver` `0.15.1`, `versionCode 151`) on Google Colab using [FiberSaver_Android_Build.ipynb](FiberSaver_Android_Build.ipynb), or grab the latest APK from [GitHub Releases](https://github.com/egyptdevTM/FiberSaver/releases). Includes:
 - English and light Egyptian Arabic RTL (`values-ar`)
 - Local DNS filtering defaulting to `hagezi-pro-plus` (16 MB max list cap, tab-separated hosts support, IP-literal Google DoH `https://8.8.8.8/dns-query`, per-upstream cooldown, UDP/53 failover)
 - Android 10+ (API 29+) `VpnService.Builder.setHttpProxy` enabled by default with fail-open `; DIRECT` PAC and an in-app toggle

@@ -787,12 +787,16 @@ func runUsage(args []string) int {
 			fmt.Fprintln(w, "PID\tNAME\tRX_MB\tTX_MB")
 			for _, p := range top {
 				name := winapi.ProcessName(p.PID)
-				if name == "" {
-					name = "-"
-				} else if strings.EqualFold(name, "svchost.exe") {
+				if name != "" && strings.EqualFold(name, "svchost.exe") {
 					if svcName := svcOwners[p.PID]; svcName != "" && !strings.EqualFold(svcName, "svchost.exe") {
 						name = "svchost(" + svcName + ")"
 					}
+				}
+				if name == "" {
+					name = p.Name
+				}
+				if name == "" {
+					name = "-"
 				}
 				fmt.Fprintf(w, "%d\t%s\t%.2f\t%.2f\n", p.PID, name, float64(p.RxBytes)/1_000_000, float64(p.TxBytes)/1_000_000)
 			}
