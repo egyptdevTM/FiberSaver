@@ -10,7 +10,6 @@ settings:
     SWIFT_VERSION: "5.10"
     MARKETING_VERSION: "0.1.0"
     CURRENT_PROJECT_VERSION: "1"
-    PRODUCT_NAME: FiberSaver
     DEVELOPMENT_LANGUAGE: en
     ENABLE_HARDENED_RUNTIME: YES
 packages:
@@ -29,6 +28,7 @@ targets:
         embed: true
     settings:
       base:
+        PRODUCT_NAME: FiberSaver
         PRODUCT_BUNDLE_IDENTIFIER: dev.egyptdev.fibersaver.apple
         CODE_SIGN_ENTITLEMENTS: Config/FiberSaverApp.entitlements
         INFOPLIST_FILE: Config/Info-App.plist
@@ -44,6 +44,7 @@ targets:
         product: FiberSaverCore
     settings:
       base:
+        PRODUCT_NAME: FiberSaverTunnel
         PRODUCT_BUNDLE_IDENTIFIER: dev.egyptdev.fibersaver.apple.tunnel
         CODE_SIGN_ENTITLEMENTS: Config/FiberSaverTunnel.entitlements
         INFOPLIST_FILE: Config/Info-Tunnel.plist

@@ -51,7 +51,7 @@ workflows:
         script: |
           set -euo pipefail
           cd apple
-          command -v xcodegen >/dev/null 2>&1 || brew install xcodegen
+          HOMEBREW_NO_AUTO_UPDATE=1 command -v xcodegen >/dev/null 2>&1 || HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
           xcodegen generate
 
           echo "=== Building unsigned macOS app (Release) ==="

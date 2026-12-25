@@ -236,7 +236,7 @@ public final class DnsFilter: @unchecked Sendable {
         }
         var hasRule = false
         text.enumerateLines { line, stop in
-            if case let (true, _)? = parseLine(line) {
+            if parseLine(line)?.isBlock == true {
                 hasRule = true
                 stop = true
             }
