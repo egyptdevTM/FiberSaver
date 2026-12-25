@@ -12,13 +12,24 @@ on:
       - "apple/**"
       - ".github/workflows/apple.yml"
   workflow_dispatch:
+    inputs:
+      runner:
+        description: "GitHub Actions macOS runner"
+        required: false
+        default: "macos-15-intel"
+        type: choice
+        options:
+          - macos-15-intel
+          - macos-26-intel
+          - macos-latest
+          - macos-15
 
 permissions:
   contents: write
 
 jobs:
   build-and-test:
-    runs-on: macos-15
+    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
     timeout-minutes: 25
     defaults:
       run:
@@ -29,6 +40,7 @@ jobs:
 
       - name: Swift version
         run: |
+          uname -m
           swift --version
           xcodebuild -version
 
@@ -43,11 +55,14 @@ jobs:
 
       - name: Package macOS CLI archive
         run: |
+          ARCH="$(uname -m)"
+          PKG="fibersaver-0.1.0-macos-${ARCH}.tar.gz"
+          echo "PKG=${PKG}" >> "$GITHUB_ENV"
           mkdir -p dist
           cp .build/release/fibersaver dist/fibersaver
           cp README.md dist/README.md
-          tar -czf fibersaver-0.1.0-macos.tar.gz -C dist fibersaver README.md
-          shasum -a 256 fibersaver-0.1.0-macos.tar.gz > SHA256SUMS-apple.txt
+          tar -czf "${PKG}" -C dist fibersaver README.md
+          shasum -a 256 "${PKG}" > SHA256SUMS-apple.txt
           cat SHA256SUMS-apple.txt
 
       - name: Generate Xcode project and compile unsigned macOS + iOS Simulator builds
@@ -78,7 +93,7 @@ jobs:
         with:
           name: fibersaver-apple-macos-cli
           path: |
-            apple/fibersaver-0.1.0-macos.tar.gz
+            apple/${{ env.PKG }}
             apple/SHA256SUMS-apple.txt
 
       - name: Publish macOS CLI artifact to latest release
@@ -87,8 +102,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           LATEST_TAG=$(gh release view --json tagName -q .tagName)
-          echo "Uploading Apple macOS CLI artifacts to $LATEST_TAG"
+          echo "Uploading ${PKG} and SHA256SUMS-apple.txt to $LATEST_TAG"
           gh release upload "$LATEST_TAG" \
-            fibersaver-0.1.0-macos.tar.gz \
+            "${PKG}" \
             SHA256SUMS-apple.txt \
             --clobber
