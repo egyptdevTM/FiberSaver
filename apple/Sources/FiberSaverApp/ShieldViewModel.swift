@@ -1,0 +1,230 @@
+import Foundation
+import SwiftUI
+import FiberSaverCore
+#if canImport(NetworkExtension)
+import NetworkExtension
+#endif
+
+@MainActor
+final class ShieldViewModel: ObservableObject {
+    @Published var config: FiberSaverConfig
+    @Published var isActive = false
+    @Published var lastError: String?
+    @Published var totals = SQLiteStore.Totals(
+        rxBytes: 0, txBytes: 0, dnsQueries: 0, dnsBlocked: 0, videoPaced: 0, videoSaved: 0, bulkPaced: 0
+    )
+    @Published var plan: BudgetPlan
+    @Published var family: FamilyReport
+    @Published var savings: SavingsSnapshot
+    @Published var showDetails = false
+    @Published var showFamily = false
+    @Published var capInput: String
+    @Published var renewInput: String
+    @Published var ispInput: String
+
+    private let configURL = FiberSaverConfig.defaultConfigURL()
+    private let store: SQLiteStore?
+    private let estimator = SavingsEstimator()
+    private var timer: Timer?
+
+    var l10n: L10n { L10n(config.language) }
+    var isArabic: Bool { config.language == .ar }
+
+    var statusTitle: String {
+        if lastError != nil { return l10n.statusNeedsAttention }
+        if !isActive { return l10n.statusOff }
+        if config.pauseForGames { return l10n.statusPaused }
+        return l10n.statusSaving
+    }
+
+    init() {
+        let loaded = (try? FiberSaverConfig.load(from: FiberSaverConfig.defaultConfigURL())) ?? FiberSaverConfig()
+        self.config = loaded
+        self.store = try? SQLiteStore(url: FiberSaverConfig.defaultDatabaseURL())
+        self.capInput = String(format: "%.0f", loaded.monthlyCapGB)
+        self.renewInput = String(loaded.renewalDay)
+        self.ispInput = String(format: "%.1f", loaded.ispReportedUsedGB)
+        let p = Budget.evaluate(now: Date(), monthlyCapGB: loaded.monthlyCapGB, renewalDay: loaded.renewalDay, localUsedBytes: 0, ispReportedUsedGB: loaded.ispReportedUsedGB)
+        self.plan = p
+        self.family = FamilyGuard.evaluate(snapshots: loaded.familySnapshots, plan: p, ispReportedUsedGB: loaded.ispReportedUsedGB, localUsedBytes: 0)
+        self.savings = estimator.snapshot(dnsBlockedCount: 0, videoPacedBytes: 0, videoSavedEstBytes: 0, bulkPacedBytes: 0)
+        refreshStats()
+        syncTunnelStatus()
+        timer = Timer.scheduledTimer(withTimeInterval: 5.0, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                self?.refreshStats()
+            }
+        }
+    }
+
+    deinit {
+        timer?.invalidate()
+    }
+
+    func refreshStats() {
+        let bounds = Budget.cycleBounds(now: Date(), renewalDay: config.renewalDay)
+        let startDay = SQLiteStore.dayKey(bounds.start)
+        let t = (try? store?.sumSince(dayInclusive: startDay)) ?? totals
+        totals = t
+        #if os(macOS)
+        let hw = InterfaceStats.readHardwareTotals()
+        let localUsed = max(t.rxBytes + t.txBytes, Int64(min(hw.rxBytes + hw.txBytes, UInt64(Int64.max / 2))))
+        #else
+        let localUsed = t.rxBytes + t.txBytes
+        #endif
+        let p = Budget.evaluate(
+            now: Date(),
+            monthlyCapGB: config.monthlyCapGB,
+            renewalDay: config.renewalDay,
+            localUsedBytes: localUsed,
+            ispReportedUsedGB: config.ispReportedUsedGB
+        )
+        plan = p
+        family = FamilyGuard.evaluate(
+            snapshots: config.familySnapshots,
+            plan: p,
+            ispReportedUsedGB: config.ispReportedUsedGB,
+            localUsedBytes: localUsed
+        )
+        let snap = estimator.snapshot(
+            dnsBlockedCount: t.dnsBlocked,
+            videoPacedBytes: t.videoPaced,
+            videoSavedEstBytes: t.videoSaved,
+            bulkPacedBytes: t.bulkPaced
+        )
+        estimator.recordSample(now: Date(), usedBytes: p.effectiveUsedBytes, savedBytes: snap.totalSavedEstBytes)
+        savings = estimator.snapshot(
+            dnsBlockedCount: t.dnsBlocked,
+            videoPacedBytes: t.videoPaced,
+            videoSavedEstBytes: t.videoSaved,
+            bulkPacedBytes: t.bulkPaced
+        )
+    }
+
+    func persistAndPushConfig() {
+        config.sanitize()
+        do {
+            try config.save(to: configURL)
+            lastError = nil
+        } catch {
+            lastError = error.localizedDescription
+        }
+        refreshStats()
+        #if canImport(NetworkExtension)
+        guard let data = try? JSONEncoder().encode(config) else { return }
+        NETunnelProviderManager.loadAllFromPreferences { managers, _ in
+            guard let mgr = managers?.first,
+                  let session = mgr.connection as? NETunnelProviderSession
+            else { return }
+            try? session.sendProviderMessage(data) { _ in }
+        }
+        #endif
+    }
+
+    func toggleShield() {
+        #if canImport(NetworkExtension)
+        NETunnelProviderManager.loadAllFromPreferences { [weak self] managers, loadErr in
+            Task { @MainActor in
+                guard let self else { return }
+                if let loadErr {
+                    self.lastError = loadErr.localizedDescription
+                    return
+                }
+                let mgr = managers?.first ?? NETunnelProviderManager()
+                let proto = (mgr.protocolConfiguration as? NETunnelProviderProtocol) ?? NETunnelProviderProtocol()
+                proto.providerBundleIdentifier = FiberSaverMeta.tunnelBundleID
+                proto.serverAddress = "127.0.0.1"
+                mgr.protocolConfiguration = proto
+                mgr.localizedDescription = "FiberSaver Local Shield"
+                mgr.isEnabled = true
+
+                if mgr.connection.status == .connected || mgr.connection.status == .connecting {
+                    mgr.connection.stopVPNTunnel()
+                    self.isActive = false
+                    return
+                }
+                mgr.saveToPreferences { saveErr in
+                    Task { @MainActor in
+                        if let saveErr {
+                            self.lastError = saveErr.localizedDescription
+                            return
+                        }
+                        do {
+                            try mgr.connection.startVPNTunnel()
+                            self.isActive = true
+                            self.lastError = nil
+                        } catch {
+                            self.lastError = error.localizedDescription
+                        }
+                    }
+                }
+            }
+        }
+        #else
+        lastError = "NetworkExtension unavailable on this target."
+        #endif
+    }
+
+    func syncTunnelStatus() {
+        #if canImport(NetworkExtension)
+        NETunnelProviderManager.loadAllFromPreferences { [weak self] managers, _ in
+            Task { @MainActor in
+                guard let status = managers?.first?.connection.status else { return }
+                self?.isActive = (status == .connected || status == .connecting)
+            }
+        }
+        #endif
+    }
+
+    func setQuality(_ preset: QualityPreset) {
+        config.pauseForGames = false
+        config.videoCapMbps = preset.mbps
+        persistAndPushConfig()
+    }
+
+    func togglePauseForGames() {
+        config.pauseForGames.toggle()
+        persistAndPushConfig()
+    }
+
+    func boostSavings() {
+        config.pauseForGames = false
+        if config.videoCapMbps > QualityPreset.p360.mbps {
+            config.videoCapMbps = QualityPreset.p360.mbps
+        }
+        config.blocklistPreset = "hagezi-pro-plus"
+        config.dnsEnabled = true
+        config.pacEnabled = true
+        config.autoQuality = true
+        persistAndPushConfig()
+    }
+
+    func applyQuotaInputs() {
+        if let cap = Double(capInput), cap.isFinite, cap >= 0 {
+            config.monthlyCapGB = cap
+        }
+        if let day = Int(renewInput), day >= 1, day <= 31 {
+            config.renewalDay = day
+        }
+        persistAndPushConfig()
+    }
+
+    func syncIspUsage() {
+        guard let gb = Double(ispInput), gb.isFinite, gb >= 0 else { return }
+        config.ispReportedUsedGB = gb
+        let ispBytes = Int64(min(gb * Budget.bytesPerGB, Double(Int64.max / 2)))
+        let localUsed = totals.rxBytes + totals.txBytes
+        config.familySnapshots = FamilyGuard.appendSnapshot(
+            config.familySnapshots,
+            nowUnixSec: Int64(Date().timeIntervalSince1970),
+            ispUsedBytes: ispBytes,
+            localUsedBytes: localUsed
+        )
+        persistAndPushConfig()
+    }
+
+    func toggleLanguage() {
+        config.language = (config.language == .en) ? .ar : .en
+        persistAndPushConfig()
+    }
+}

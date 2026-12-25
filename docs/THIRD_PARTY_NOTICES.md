@@ -15,3 +15,6 @@ FiberSaver is licensed under the Apache-2.0 License.
 - `rustls` `0.23` (Apache-2.0 / ISC / MIT) with `ring` `0.17` (ISC / BoringSSL / OpenSSL-legacy license notices, zero runtime OpenSSL dependency)
 - `webpki-roots` `0.26` (MPL-2.0 / CDLA-Permissive-2.0)
 - `serde` / `serde_json` `1.0` (MIT / Apache-2.0)
+
+## Apple Edition (`FiberSaverApple` `v0.1.0`, Swift)
+- **Zero third-party dependencies.** Built exclusively with Apple system frameworks and libraries (`Foundation`, `SQLite3`, `Network`, `NetworkExtension`, `SwiftUI`).

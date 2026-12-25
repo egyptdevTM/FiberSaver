@@ -1,0 +1,323 @@
+import Foundation
+#if canImport(Network)
+import Network
+
+public final class PacProxyServer: @unchecked Sendable {
+    private let queue = DispatchQueue(label: "dev.egyptdev.fibersaver.pac", qos: .utility, attributes: .concurrent)
+    private let stateLock = NSLock()
+    private let tunnelSlots = DispatchSemaphore(value: 48)
+    private let port: UInt16
+    private var listener: NWListener?
+
+    private var videoCapMbps: Double
+    private var bulkCapMbps: Double
+    private var customHosts: [String]
+    private var videoPacedBytes: Int64 = 0
+    private var bulkPacedBytes: Int64 = 0
+
+    private static let maxHeaderBytes = 16 * 1024
+    private static let maxHeaderLines = 64
+    private static let idleTimeoutSeconds: TimeInterval = 180
+
+    public init(port: UInt16 = FiberSaverMeta.defaultPacPort, videoCapMbps: Double = 2.0, bulkCapMbps: Double = 8.0, customHosts: [String] = []) {
+        self.port = port
+        self.videoCapMbps = videoCapMbps
+        self.bulkCapMbps = bulkCapMbps
+        self.customHosts = customHosts
+    }
+
+    public func updateCaps(videoMbps: Double, bulkMbps: Double, customHosts: [String]) {
+        stateLock.lock()
+        self.videoCapMbps = max(0.25, min(100.0, videoMbps))
+        self.bulkCapMbps = max(0.5, min(100.0, bulkMbps))
+        self.customHosts = customHosts
+        stateLock.unlock()
+    }
+
+    public func snapshotCounters() -> (videoBytes: Int64, bulkBytes: Int64, activeVideoCap: Double) {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return (videoPacedBytes, bulkPacedBytes, videoCapMbps)
+    }
+
+    public func start() throws {
+        let params = NWParameters.tcp
+        params.allowLocalEndpointReuse = true
+        guard let nwPort = NWEndpoint.Port(rawValue: port) else {
+            throw NSError(domain: "PacProxy", code: 1, userInfo: [NSLocalizedDescriptionKey: "invalid port"])
+        }
+        params.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: nwPort)
+        let listener = try NWListener(using: params)
+        listener.newConnectionHandler = { [weak self] conn in
+            self?.handleIncoming(conn)
+        }
+        listener.start(queue: queue)
+        stateLock.lock()
+        self.listener = listener
+        stateLock.unlock()
+    }
+
+    public func stop() {
+        stateLock.lock()
+        let current = listener
+        listener = nil
+        stateLock.unlock()
+        current?.cancel()
+    }
+
+    private func handleIncoming(_ client: NWConnection) {
+        client.start(queue: queue)
+        readRequestHead(from: client, buffer: Data())
+    }
+
+    private func readRequestHead(from client: NWConnection, buffer: Data) {
+        client.receive(minimumIncompleteLength: 1, maximumLength: 4096) { [weak self] data, _, isComplete, error in
+            guard let self else {
+                client.cancel()
+                return
+            }
+            if error != nil || (isComplete && (data == nil || data?.isEmpty == true)) {
+                client.cancel()
+                return
+            }
+            var acc = buffer
+            if let data { acc.append(data) }
+            if acc.count > Self.maxHeaderBytes {
+                self.sendSimple(client, status: "431 Request Header Fields Too Large", body: "")
+                return
+            }
+            if let range = acc.range(of: Data("\r\n\r\n".utf8)) {
+                let headerData = acc[..<range.lowerBound]
+                guard let headerStr = String(data: headerData, encoding: .utf8) else {
+                    self.sendSimple(client, status: "400 Bad Request", body: "")
+                    return
+                }
+                let lines = headerStr.components(separatedBy: "\r\n")
+                guard !lines.isEmpty, lines.count <= Self.maxHeaderLines else {
+                    self.sendSimple(client, status: "400 Bad Request", body: "")
+                    return
+                }
+                self.routeRequest(client, requestLine: lines[0])
+                return
+            }
+            if isComplete {
+                client.cancel()
+                return
+            }
+            self.readRequestHead(from: client, buffer: acc)
+        }
+    }
+
+    private func routeRequest(_ client: NWConnection, requestLine: String) {
+        let parts = requestLine.split(separator: " ")
+        guard parts.count >= 2 else {
+            sendSimple(client, status: "400 Bad Request", body: "")
+            return
+        }
+        let method = parts[0].uppercased()
+        let target = String(parts[1])
+
+        if method == "GET" && (target == "/proxy.pac" || target.hasPrefix("/proxy.pac?")) {
+            stateLock.lock()
+            let hosts = customHosts
+            stateLock.unlock()
+            let script = PacScript.render(port: port, customHosts: hosts)
+            let body = Data(script.utf8)
+            let head = "HTTP/1.1 200 OK\r\nContent-Type: application/x-ns-proxy-autoconfig\r\nCache-Control: no-store\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n"
+            var resp = Data(head.utf8)
+            resp.append(body)
+            client.send(content: resp, completion: .contentProcessed { _ in client.cancel() })
+            return
+        }
+
+        guard method == "CONNECT" else {
+            sendSimple(client, status: "405 Method Not Allowed", body: "HTTPS CONNECT only\n")
+            return
+        }
+        guard let (host, targetPort) = Self.parseAuthority(target),
+              NetGuard.isPublicSSRFTarget(host)
+        else {
+            sendSimple(client, status: "403 Forbidden", body: "Blocked target\n")
+            return
+        }
+        guard tunnelSlots.wait(timeout: .now()) == .success else {
+            sendSimple(client, status: "503 Service Unavailable", body: "Busy\n")
+            return
+        }
+
+        guard let endpointPort = NWEndpoint.Port(rawValue: targetPort) else {
+            tunnelSlots.signal()
+            sendSimple(client, status: "400 Bad Request", body: "")
+            return
+        }
+
+        let upstream = NWConnection(host: NWEndpoint.Host(host), port: endpointPort, using: .tcp)
+        let isBulk = PacScript.isBulkHost(host)
+        let started = LockedBool()
+
+        upstream.stateUpdateHandler = { [weak self] state in
+            guard let self else {
+                upstream.cancel()
+                client.cancel()
+                return
+            }
+            switch state {
+            case .ready:
+                guard started.flipIfFalse() else { return }
+                let ok = Data("HTTP/1.1 200 Connection Established\r\n\r\n".utf8)
+                client.send(content: ok, completion: .contentProcessed { err in
+                    if err != nil {
+                        self.tunnelSlots.signal()
+                        upstream.cancel()
+                        client.cancel()
+                        return
+                    }
+                    self.bridge(client: client, upstream: upstream, isBulk: isBulk)
+                })
+            case .failed, .cancelled:
+                guard started.flipIfFalse() else { return }
+                self.tunnelSlots.signal()
+                self.sendSimple(client, status: "502 Bad Gateway", body: "")
+            default:
+                break
+            }
+        }
+        upstream.start(queue: queue)
+    }
+
+    private func bridge(client: NWConnection, upstream: NWConnection, isBulk: Bool) {
+        let group = DispatchGroup()
+        let lastActivity = LockedDate()
+
+        let watchdog = DispatchSource.makeTimerSource(queue: queue)
+        watchdog.schedule(deadline: .now() + 30, repeating: 30)
+        watchdog.setEventHandler {
+            if Date().timeIntervalSince(lastActivity.get()) > Self.idleTimeoutSeconds {
+                client.cancel()
+                upstream.cancel()
+            }
+        }
+        watchdog.resume()
+
+        group.enter()
+        pump(from: client, to: upstream, pace: false, isBulk: false, activity: lastActivity) {
+            upstream.send(content: nil, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { _ in })
+            group.leave()
+        }
+
+        group.enter()
+        pump(from: upstream, to: client, pace: true, isBulk: isBulk, activity: lastActivity) {
+            client.send(content: nil, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { _ in })
+            group.leave()
+        }
+
+        group.notify(queue: queue) { [weak self] in
+            watchdog.cancel()
+            client.cancel()
+            upstream.cancel()
+            self?.tunnelSlots.signal()
+        }
+    }
+
+    private func pump(
+        from src: NWConnection,
+        to dst: NWConnection,
+        pace: Bool,
+        isBulk: Bool,
+        activity: LockedDate,
+        done: @escaping () -> Void
+    ) {
+        src.receive(minimumIncompleteLength: 1, maximumLength: 8192) { [weak self] data, _, isComplete, error in
+            guard let self else { done(); return }
+            if let data, !data.isEmpty {
+                activity.touch()
+                var delayMs = 0.0
+                if pace {
+                    self.stateLock.lock()
+                    let capMbps = isBulk ? self.bulkCapMbps : self.videoCapMbps
+                    if capMbps < 99.0 {
+                        if isBulk {
+                            self.bulkPacedBytes += Int64(data.count)
+                        } else {
+                            self.videoPacedBytes += Int64(data.count)
+                        }
+                        let bytesPerSec = (capMbps * 1_000_000.0) / 8.0
+                        delayMs = min(120.0, (Double(data.count) / bytesPerSec) * 1000.0)
+                    }
+                    self.stateLock.unlock()
+                }
+                let proceed = {
+                    dst.send(content: data, completion: .contentProcessed { sendErr in
+                        if sendErr != nil || isComplete {
+                            done()
+                        } else {
+                            self.pump(from: src, to: dst, pace: pace, isBulk: isBulk, activity: activity, done: done)
+                        }
+                    })
+                }
+                if delayMs >= 1.0 {
+                    self.queue.asyncAfter(deadline: .now() + .milliseconds(Int(delayMs)), execute: proceed)
+                } else {
+                    proceed()
+                }
+                return
+            }
+            if error != nil || isComplete {
+                done()
+            } else {
+                self.pump(from: src, to: dst, pace: pace, isBulk: isBulk, activity: activity, done: done)
+            }
+        }
+    }
+
+    private func sendSimple(_ client: NWConnection, status: String, body: String) {
+        let data = Data(body.utf8)
+        let msg = "HTTP/1.1 \(status)\r\nContent-Type: text/plain\r\nContent-Length: \(data.count)\r\nConnection: close\r\n\r\n\(body)"
+        client.send(content: Data(msg.utf8), completion: .contentProcessed { _ in client.cancel() })
+    }
+
+    public static func parseAuthority(_ authority: String) -> (host: String, port: UInt16)? {
+        if authority.hasPrefix("[") {
+            guard let close = authority.firstIndex(of: "]") else { return nil }
+            let host = String(authority[authority.index(after: authority.startIndex)..<close])
+            let rest = authority[authority.index(after: close)...]
+            guard rest.hasPrefix(":"), let port = UInt16(rest.dropFirst()), port > 0 else { return nil }
+            return (host, port)
+        }
+        guard let colon = authority.lastIndex(of: ":") else { return nil }
+        let host = String(authority[..<colon])
+        guard !host.isEmpty, let port = UInt16(authority[authority.index(after: colon)...]), port > 0 else { return nil }
+        return (host, port)
+    }
+}
+
+private final class LockedBool: @unchecked Sendable {
+    private let lock = NSLock()
+    private var flag = false
+
+    func flipIfFalse() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        if flag { return false }
+        flag = true
+        return true
+    }
+}
+
+private final class LockedDate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = Date()
+
+    func touch() {
+        lock.lock()
+        value = Date()
+        lock.unlock()
+    }
+
+    func get() -> Date {
+        lock.lock()
+        defer { lock.unlock() }
+        return value
+    }
+}
+#endif

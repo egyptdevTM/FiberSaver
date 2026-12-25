@@ -1,0 +1,52 @@
+name: FiberSaver
+options:
+  bundleIdPrefix: dev.egyptdev
+  deploymentTarget:
+    iOS: "16.0"
+    macOS: "13.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "5.10"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    PRODUCT_NAME: FiberSaver
+    DEVELOPMENT_LANGUAGE: en
+    ENABLE_HARDENED_RUNTIME: YES
+packages:
+  FiberSaverLocal:
+    path: .
+targets:
+  FiberSaverApp:
+    type: application
+    supportedDestinations: [iOS, macOS]
+    sources:
+      - path: Sources/FiberSaverApp
+    dependencies:
+      - package: FiberSaverLocal
+        product: FiberSaverCore
+      - target: FiberSaverTunnel
+        embed: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.egyptdev.fibersaver.apple
+        CODE_SIGN_ENTITLEMENTS: Config/FiberSaverApp.entitlements
+        INFOPLIST_FILE: Config/Info-App.plist
+        CODE_SIGN_STYLE: Automatic
+        SWIFT_EMIT_LOC_STRINGS: NO
+  FiberSaverTunnel:
+    type: app-extension
+    supportedDestinations: [iOS, macOS]
+    sources:
+      - path: Sources/FiberSaverTunnel
+    dependencies:
+      - package: FiberSaverLocal
+        product: FiberSaverCore
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.egyptdev.fibersaver.apple.tunnel
+        CODE_SIGN_ENTITLEMENTS: Config/FiberSaverTunnel.entitlements
+        INFOPLIST_FILE: Config/Info-Tunnel.plist
+        CODE_SIGN_STYLE: Automatic
+        SKIP_INSTALL: YES
+        APPLICATION_EXTENSION_API_ONLY: YES

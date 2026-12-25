@@ -1,0 +1,94 @@
+name: Apple (Swift)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "apple/**"
+      - ".github/workflows/apple.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "apple/**"
+      - ".github/workflows/apple.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-test:
+    runs-on: macos-15
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: apple
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Swift version
+        run: |
+          swift --version
+          xcodebuild -version
+
+      - name: Run SwiftPM unit tests
+        run: swift test --parallel
+
+      - name: Build release macOS CLI
+        run: |
+          swift build -c release --product fibersaver
+          .build/release/fibersaver version
+          .build/release/fibersaver selftest
+
+      - name: Package macOS CLI archive
+        run: |
+          mkdir -p dist
+          cp .build/release/fibersaver dist/fibersaver
+          cp README.md dist/README.md
+          tar -czf fibersaver-0.1.0-macos.tar.gz -C dist fibersaver README.md
+          shasum -a 256 fibersaver-0.1.0-macos.tar.gz > SHA256SUMS-apple.txt
+          cat SHA256SUMS-apple.txt
+
+      - name: Generate Xcode project and compile unsigned macOS + iOS Simulator builds
+        run: |
+          brew install xcodegen
+          xcodegen generate
+          xcodebuild \
+            -project FiberSaver.xcodeproj \
+            -scheme FiberSaverApp \
+            -configuration Release \
+            -destination "generic/platform=macOS" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+          xcodebuild \
+            -project FiberSaver.xcodeproj \
+            -scheme FiberSaverApp \
+            -configuration Debug \
+            -destination "generic/platform=iOS Simulator" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Upload unsigned macOS CLI artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: fibersaver-apple-macos-cli
+          path: |
+            apple/fibersaver-0.1.0-macos.tar.gz
+            apple/SHA256SUMS-apple.txt
+
+      - name: Publish macOS CLI artifact to latest release
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          LATEST_TAG=$(gh release view --json tagName -q .tagName)
+          echo "Uploading Apple macOS CLI artifacts to $LATEST_TAG"
+          gh release upload "$LATEST_TAG" \
+            fibersaver-0.1.0-macos.tar.gz \
+            SHA256SUMS-apple.txt \
+            --clobber

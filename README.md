@@ -1,6 +1,6 @@
 # <img src="assets/fibersaver.svg" width="32" height="32" align="absmiddle" alt="FiberSaver"> FiberSaver
 
-Stretch your home or mobile internet quota on Windows, Android (`v0.15.6`), and Linux (`v0.1.0`, Rust). No extra drivers in default mode, no spying, no ads, and one click to pause for games or undo everything.
+Stretch your home or mobile internet quota on Windows, Android (`v0.15.6`), Linux (`v0.1.0`, Rust), and iOS/iPadOS/macOS (`v0.1.0`, Swift). No extra drivers in default mode, no spying, no ads, and one click to pause for games or undo everything.
 
 > بالعربي (مصر): برنامج مجاني وخفيف يساعدك تحافظ على باقة النت في البيت أو الموبايل: بيمنع الإعلانات والتتبع، بينظم جودة الفيديو (`480p` للبيت و `360p` للهوت سبوت) وتحديثات البرامج والألعاب عشان الباقة تكمل معاك، وفيه زرار **وقّف للعب** وترجيع كل حاجة زي ما كانت في ثانية.
 
@@ -32,6 +32,12 @@ Grab `fibersaver_0.1.0_amd64.deb`, `fibersaver-0.1.0-linux-x86_64.tar.gz`, and `
 - Tier 1.5 HTTP/1.1 `/proxy.pac` + `CONNECT` video (`240p`..`1080p`) & bulk update (`8.0`/`3.0 Mbps`) pacer with `"https://"` `DIRECT` guard, IPv4+IPv6 SSRF blocking, 64-line/16 KB header cap, `180s` idle timeout, and `shutdown(Write)` half-close
 - Embedded localhost HTTP/1.1 dashboard (English + light Egyptian Arabic RTL, `<bdi dir="ltr">`, `HttpOnly; SameSite=Strict` cookie, CSP `frame-ancestors 'none'`, Family Mode, profiles, **Pause for Games**, collapsed `Details`)
 - Hardened `systemd` unit (`MemoryMax=48M`, `CAP_NET_BIND_SERVICE`) plus reversible `/etc/resolv.conf` backup/restore (`sudo fibersaver recover`)
+
+## Apple Edition (Pure Swift, iOS 16+ / iPadOS / macOS 13+)
+Ground-up native Swift implementation (`v0.1.0`, zero third-party dependencies) in [apple/](apple/) with XcodeGen (`apple/project.yml`) and free GitHub Actions `macos-15` CI ([.github/workflows/apple.yml](.github/workflows/apple.yml)). See [apple/README.md](apple/README.md) for Xcode/sideloading steps and iOS sandbox limits.
+- **Core + CLI (`SwiftPM`):** `FiberSaverCore` (SSRF IPv4+IPv6 guard, HaGeZi/OISD ETag blocklist + `CD=1`/EDNS0/RFC 2308 SOA DNS handling, RFC 8484 DoH, strict `"https://"` `CONNECT` PAC pacer via `NWListener`, Feb 31 budget cycle, hourly sleep-gap drop, Family Mode, honest savings math, system `libsqlite3` WAL store, Darwin `getifaddrs` WAN counter reader) plus `fibersaver` CLI and 10 XCTest unit tests
+- **Tunnel Extension (`NEPacketTunnelProvider`):** Local virtual DNS IP (`198.18.0.2`) + loopback `NEProxySettings` PAC pacing (zero remote VPN routing, zero TLS MITM, bounded for iOS's 50 MB Jetsam limit)
+- **SwiftUI App (`iOS` + `macOS` `MenuBarExtra`):** English + light Egyptian Arabic RTL, **Saved vs Used**, **Pause for Games**, **Boost Savings**, `240p`..`1080p`, **Family Mode**, collapsed **Details**, and honest iOS Low Data Mode / carrier GB guidance
 
 ---
 
