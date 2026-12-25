@@ -1,6 +1,6 @@
 # <img src="assets/fibersaver.svg" width="32" height="32" align="absmiddle" alt="FiberSaver"> FiberSaver
 
-Stretch your home or mobile internet quota on Windows and Android (`v0.15.6`), plus **Preview (needs testing)** builds for Linux (`v0.1.0`, Rust) and iOS/iPadOS/macOS (`v0.1.0`, Swift). No extra drivers in default mode, no spying, no ads, and one click to pause for games or undo everything.
+Stretch your home or mobile internet quota on Windows and Android (`v0.15.6`), plus **Linux Preview** (`v0.1.0`, Rust) and **Apple Preview** (`v0.1.0`, Swift, iOS/iPadOS/macOS). No extra drivers in default mode, no spying, no ads, and one click to pause for games or undo everything.
 
 > بالعربي (مصر): برنامج مجاني وخفيف يساعدك تحافظ على باقة النت في البيت أو الموبايل: بيمنع الإعلانات والتتبع، بينظم جودة الفيديو (`480p` للبيت و `360p` للهوت سبوت) وتحديثات البرامج والألعاب عشان الباقة تكمل معاك، وفيه زرار **وقّف للعب** وترجيع كل حاجة زي ما كانت في ثانية.
 
@@ -23,11 +23,11 @@ Build the native Kotlin Android APK (`dev.egyptdev.fibersaver` `0.15.6`, `versio
 - Separate video pacing (`240p` to `1080p`, uniform 5-button row, effective cap shown in Details, **Boost Savings** never raises `240p` to `360p`) and bulk update download lane (`8.0 Mbps`, unthrottled bytes skipped from `video_paced_bytes` on **Pause for Games**)
 - Singleton SQLite WAL stats store (transactional `addDns`/`addVideo`), API 26 to 28 Usage Access compatibility, **Saved vs Used** card, live idle/saving/using rate, off-main-thread `usageExec` reads (for both polling and **Sync ISP**, guarded with `finally` and `pendingRefresh`), reused top-5 data-burner buttons (no tap loss on refresh), **Pause for Games**, and a Quick Settings tile that falls back to opening the app on Android 12+ background FGS limits
 
-## Linux Edition (Preview, Needs Testing, Pure Rust)
-> **Preview status:** Early build (`fibersaver` `0.1.0`) that has passed unit tests and `selftest` in Colab, **not yet field-tested on daily desktop/router Linux setups**. Expect rough edges and report issues.
+## Linux Preview (Needs Testing, Pure Rust)
+> **Linux Preview:** Early build (`fibersaver` `0.1.0`) that has passed unit tests and `selftest` in Colab, **not yet field-tested on daily desktop/router Linux setups**. Expect rough edges and report issues.
 
-Grab `fibersaver_0.1.0_amd64.deb`, `fibersaver-0.1.0-linux-x86_64.tar.gz`, and `SHA256SUMS-linux.txt` from [GitHub Releases](https://github.com/egyptdevTM/FiberSaver/releases/tag/v0.15.6), or rebuild from source on Google Colab using [FiberSaver_Linux_Rust_Build.ipynb](FiberSaver_Linux_Rust_Build.ipynb). Verified: `9/9` Rust unit tests (`0.02s`), `2.6M` release binary, `selftest OK`.
-- Quick install (Debian/Ubuntu): `sudo dpkg -i fibersaver_0.1.0_amd64.deb && sudo systemctl enable --now fibersaver` (undo anytime with `sudo fibersaver recover`)
+Grab `fibersaver-preview_0.1.0_amd64.deb`, `fibersaver-preview-0.1.0-linux-x86_64.tar.gz`, and `SHA256SUMS-linux.txt` from [GitHub Releases](https://github.com/egyptdevTM/FiberSaver/releases/tag/v0.15.6), or rebuild from source on Google Colab using [FiberSaver_Linux_Rust_Build.ipynb](FiberSaver_Linux_Rust_Build.ipynb). Verified: `9/9` Rust unit tests (`0.02s`), `2.6M` release binary, `selftest OK`.
+- Quick install (Debian/Ubuntu): `sudo dpkg -i fibersaver-preview_0.1.0_amd64.deb && sudo systemctl enable --now fibersaver` (undo anytime with `sudo fibersaver recover`)
 - Pure Rust TLS (`rustls` 0.23 + `webpki-roots` 0.26, zero OpenSSL) with IP-literal SAN verification on `https://8.8.8.8/dns-query` DoH upstreams
 - Bundled SQLite WAL quota ledger (`rusqlite` `0.32`) tracking `/proc/net/dev` hardware WAN counters (skipping loopback, Docker, WSL, VM, and VPN interfaces) with 90-day auto-prune and `TRUNCATE` checkpoints
 - Fail-open local DNS proxy (`127.0.0.1:53` + `[::1]:53`) with HaGeZi Multi Pro+ / Pro / TIF / OISD Big ETag cache, `CD=1` cache protection, echoed question validation, `QR=1` drop, RFC 2308 SOA, LAN bypass, and strict `allow_lan_only` enforcement
@@ -35,10 +35,10 @@ Grab `fibersaver_0.1.0_amd64.deb`, `fibersaver-0.1.0-linux-x86_64.tar.gz`, and `
 - Embedded localhost HTTP/1.1 dashboard (English + light Egyptian Arabic RTL, `<bdi dir="ltr">`, `HttpOnly; SameSite=Strict` cookie, CSP `frame-ancestors 'none'`, Family Mode, profiles, **Pause for Games**, collapsed `Details`)
 - Hardened `systemd` unit (`MemoryMax=48M`, `CAP_NET_BIND_SERVICE`) plus reversible `/etc/resolv.conf` backup/restore (`sudo fibersaver recover`)
 
-## Apple Edition (Preview, Needs Testing, Pure Swift, iOS 16+ / iPadOS / macOS 13+)
-> **Preview / Pending first Codemagic build:** Early source implementation (`v0.1.0`, zero third-party dependencies) building via **Codemagic (`mac_mini_m2`)** in [codemagic.yaml](codemagic.yaml) (GitHub Actions hosted macOS runners cancelled both `macos-15` `51816812419` and `macos-15-intel` `51819593811` due to capacity shortages). Artifacts are unsigned and **need live macOS/iOS device testing** before daily use.
+## Apple Preview (Needs Testing, Pure Swift, iOS 16+ / iPadOS / macOS 13+)
+> **Apple Preview:** Early build (`v0.1.0`, zero third-party dependencies) compiled on **Codemagic (`mac_mini_m2`, Xcode `27.2`, Swift `6.4.2`)** via [codemagic.yaml](codemagic.yaml). Artifacts are **unsigned** and **need live macOS/iOS device testing** before daily use.
 
-Native Swift package in [apple/](apple/) with XcodeGen (`apple/project.yml`), Codemagic CI ([codemagic.yaml](codemagic.yaml)), and backup manual GitHub Actions workflow ([.github/workflows/apple.yml](.github/workflows/apple.yml)). See [apple/README.md](apple/README.md) for Xcode/sideloading steps and iOS sandbox limits.
+Grab `FiberSaver-0.1.0-ios-unsigned.ipa`, `FiberSaver-0.1.0-macos-unsigned.app.zip`, and `SHA256SUMS-apple.txt` from [GitHub Releases](https://github.com/egyptdevTM/FiberSaver/releases/tag/v0.15.6). Source in [apple/](apple/) with XcodeGen (`apple/project.yml`), Codemagic CI ([codemagic.yaml](codemagic.yaml)), and manual backup workflow ([.github/workflows/apple.yml](.github/workflows/apple.yml)). Verified: `10/10` XCTest unit tests, `fibersaver` CLI `selftest OK`, both `.ipa` and `.app.zip` contain embedded `FiberSaverTunnel.appex`. See [apple/README.md](apple/README.md) for signing/sideloading steps and iOS sandbox limits.
 - **Core + CLI (`SwiftPM`):** `FiberSaverCore` (SSRF IPv4+IPv6 guard, HaGeZi/OISD ETag blocklist + `CD=1`/EDNS0/RFC 2308 SOA DNS handling, RFC 8484 DoH, strict `"https://"` `CONNECT` PAC pacer via `NWListener`, Feb 31 budget cycle, hourly sleep-gap drop, Family Mode, honest savings math, system `libsqlite3` WAL store, Darwin `getifaddrs` WAN counter reader) plus `fibersaver` CLI and 10 XCTest unit tests
 - **Tunnel Extension (`NEPacketTunnelProvider`):** Local virtual DNS IP (`198.18.0.2`) + loopback `NEProxySettings` PAC pacing (zero remote VPN routing, zero TLS MITM, bounded for iOS's 50 MB Jetsam limit)
 - **SwiftUI App (`iOS` + `macOS` `MenuBarExtra`):** English + light Egyptian Arabic RTL, **Saved vs Used**, **Pause for Games**, **Boost Savings**, `240p`..`1080p`, **Family Mode**, collapsed **Details**, and honest iOS Low Data Mode / carrier GB guidance

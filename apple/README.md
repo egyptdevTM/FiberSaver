@@ -1,6 +1,6 @@
-# FiberSaver Apple Edition (Preview, Needs Testing, Swift)
+# FiberSaver Apple Preview (Needs Testing, Swift)
 
-> **Preview / Pending first Codemagic build:** Early ground-up Swift implementation (`v0.1.0`) targeting **iOS 16+** and **macOS 13+** with zero third-party dependencies (`Foundation`, `SQLite3`, `Network`, `NetworkExtension`, and `SwiftUI`). Builds run on **Codemagic** (`mac_mini_m2`) via [codemagic.yaml](../codemagic.yaml) (GitHub Actions hosted macOS runners cancelled both `macos-15` and `macos-15-intel` due to capacity shortages). Artifacts are unsigned and **need live device testing** before daily use.
+> **Apple Preview:** Early ground-up Swift implementation (`v0.1.0`) targeting **iOS 16+** and **macOS 13+** with zero third-party dependencies (`Foundation`, `SQLite3`, `Network`, `NetworkExtension`, and `SwiftUI`). Compiled cleanly on **Codemagic (`mac_mini_m2`, Xcode `27.2`, Swift `6.4.2`)** via [codemagic.yaml](../codemagic.yaml): `10/10` XCTest tests pass, `fibersaver` CLI `selftest OK`, and unsigned `FiberSaver-0.1.0-ios-unsigned.ipa` + `FiberSaver-0.1.0-macos-unsigned.app.zip` (both containing embedded `FiberSaverTunnel.appex`) are published on [GitHub Releases](https://github.com/egyptdevTM/FiberSaver/releases/tag/v0.15.6). Artifacts are unsigned and **need live device testing** before daily use.
 
 ## What's Included
 - **`Sources/FiberSaverCore/`:** OS-agnostic pure Swift logic:
