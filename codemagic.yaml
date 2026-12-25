@@ -1,0 +1,113 @@
+workflows:
+  apple-preview-build:
+    name: FiberSaver Apple Preview (Swift, M2)
+    instance_type: mac_mini_m2
+    max_build_duration: 30
+    environment:
+      xcode: latest
+    triggering:
+      events:
+        - push
+        - pull_request
+      branch_patterns:
+        - pattern: main
+          include: true
+      cancel_previous_builds: true
+    when:
+      changeset:
+        includes:
+          - "apple/**"
+          - "codemagic.yaml"
+    scripts:
+      - name: Print toolchain info
+        script: |
+          set -euo pipefail
+          uname -m
+          sw_vers
+          swift --version
+          xcodebuild -version
+
+      - name: Run SwiftPM unit tests
+        script: |
+          set -euo pipefail
+          cd apple
+          swift test --parallel
+
+      - name: Build and package macOS CLI (arm64)
+        script: |
+          set -euo pipefail
+          cd apple
+          ARCH="$(uname -m)"
+          swift build -c release --product fibersaver
+          .build/release/fibersaver version
+          .build/release/fibersaver selftest
+          rm -rf dist && mkdir -p dist/cli
+          cp .build/release/fibersaver dist/cli/fibersaver
+          cp README.md dist/cli/README.md
+          tar -czf "dist/fibersaver-0.1.0-macos-${ARCH}.tar.gz" -C dist/cli fibersaver README.md
+          rm -rf dist/cli
+
+      - name: Generate Xcode project and build unsigned macOS + iOS apps
+        script: |
+          set -euo pipefail
+          cd apple
+          command -v xcodegen >/dev/null 2>&1 || brew install xcodegen
+          xcodegen generate
+
+          echo "=== Building unsigned macOS app (Release) ==="
+          xcodebuild \
+            -project FiberSaver.xcodeproj \
+            -scheme FiberSaverApp \
+            -configuration Release \
+            -destination "generic/platform=macOS" \
+            -derivedDataPath build/mac \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+          MAC_APP="build/mac/Build/Products/Release/FiberSaver.app"
+          if [ -d "$MAC_APP" ]; then
+            ditto -c -k --sequesterRsrc --keepParent "$MAC_APP" "dist/FiberSaver-0.1.0-macos-unsigned.app.zip"
+          fi
+
+          echo "=== Building unsigned iOS app (Release, device) ==="
+          xcodebuild \
+            -project FiberSaver.xcodeproj \
+            -scheme FiberSaverApp \
+            -configuration Release \
+            -destination "generic/platform=iOS" \
+            -derivedDataPath build/ios \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+          IOS_APP="build/ios/Build/Products/Release-iphoneos/FiberSaver.app"
+          if [ -d "$IOS_APP" ]; then
+            rm -rf build/ipa && mkdir -p build/ipa/Payload
+            cp -R "$IOS_APP" build/ipa/Payload/FiberSaver.app
+            (cd build/ipa && zip -qry ../../dist/FiberSaver-0.1.0-ios-unsigned.ipa Payload)
+          fi
+
+          echo "=== Building unsigned iOS Simulator app (Debug) ==="
+          xcodebuild \
+            -project FiberSaver.xcodeproj \
+            -scheme FiberSaverApp \
+            -configuration Debug \
+            -destination "generic/platform=iOS Simulator" \
+            -derivedDataPath build/sim \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Generate SHA-256 checksums
+        script: |
+          set -euo pipefail
+          cd apple/dist
+          find . -maxdepth 1 -type f ! -name 'SHA256SUMS-apple.txt' -exec basename {} \; | sort | xargs shasum -a 256 > /tmp/SHA256SUMS-apple.txt
+          mv /tmp/SHA256SUMS-apple.txt SHA256SUMS-apple.txt
+          ls -lh
+          cat SHA256SUMS-apple.txt
+    artifacts:
+      - apple/dist/*
+      - /tmp/xcodebuild_logs/*.log

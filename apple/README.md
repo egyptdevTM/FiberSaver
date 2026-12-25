@@ -1,6 +1,6 @@
 # FiberSaver Apple Edition (Preview, Needs Testing, Swift)
 
-> **Preview / Currently unbuilt:** Early ground-up Swift implementation (`v0.1.0`) targeting **iOS 16+** and **macOS 13+** with zero third-party dependencies (`Foundation`, `SQLite3`, `Network`, `NetworkExtension`, and `SwiftUI`). **Cannot currently be built in this repo's environment:** there is no local Mac/Xcode machine (development runs on Windows), and GitHub Actions hosted macOS runners cancelled both `macos-15` (run `51816812419`) and `macos-15-intel` (run `51819593811`) before starting due to capacity shortages. No prebuilt macOS/iOS binaries are published yet. If you have a Mac with Xcode, you can build locally using the commands below.
+> **Preview / Pending first Codemagic build:** Early ground-up Swift implementation (`v0.1.0`) targeting **iOS 16+** and **macOS 13+** with zero third-party dependencies (`Foundation`, `SQLite3`, `Network`, `NetworkExtension`, and `SwiftUI`). Builds run on **Codemagic** (`mac_mini_m2`) via [codemagic.yaml](../codemagic.yaml) (GitHub Actions hosted macOS runners cancelled both `macos-15` and `macos-15-intel` due to capacity shortages). Artifacts are unsigned and **need live device testing** before daily use.
 
 ## What's Included
 - **`Sources/FiberSaverCore/`:** OS-agnostic pure Swift logic:
@@ -23,7 +23,10 @@
 - **Network Extension entitlement:** Real iOS hardware requires the `com.apple.developer.networking.networkextension` (`packet-tunnel-provider`) entitlement signed by an Apple Developer account (or a compatible sideloading tool/certificate). Free personal Apple IDs can still run the SwiftUI UI, unit tests, and macOS CLI build.
 
 ## Build & Test
-### SwiftPM (macOS / GitHub Actions `macos-15`)
+### Codemagic (Recommended, Free `mac_mini_m2` Minutes)
+Connect this repository in Codemagic and run workflow `apple-preview-build` from [codemagic.yaml](../codemagic.yaml). It runs `swift test`, builds the `arm64` macOS CLI (`fibersaver-0.1.0-macos-arm64.tar.gz`), generates `FiberSaver.xcodeproj` with `xcodegen`, builds unsigned `FiberSaver-0.1.0-macos-unsigned.app.zip` + `FiberSaver-0.1.0-ios-unsigned.ipa` + iOS Simulator debug app, and writes `SHA256SUMS-apple.txt`.
+
+### SwiftPM (Local Mac)
 ```bash
 cd apple
 swift test
