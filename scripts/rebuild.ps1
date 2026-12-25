@@ -1,6 +1,7 @@
 param(
     [switch]$NoTray,
-    [switch]$SkipService
+    [switch]$SkipService,
+    [switch]$SkipHealthCheck
 )
 
 $ErrorActionPreference = "Stop"
@@ -71,6 +72,47 @@ try {
     Write-Host "=== [5/5] Relaunch tray if previously running ==="
     if ($hadTray -and -not $NoTray) {
         Start-Process -FilePath $TargetExe -WorkingDirectory $RepoRoot
+    }
+
+    if (-not $SkipService -and -not $SkipHealthCheck) {
+        $svc = Get-Service -Name FiberSaver -ErrorAction SilentlyContinue
+        if ($svc) {
+            Write-Host "=== [Health] Post-swap live diag check ==="
+            $diagPath = Join-Path $env:TEMP ("fibersaver-rebuild-diag-{0}.json" -f $PID)
+            try {
+                $expectedVer = $null
+                $engText = Get-Content (Join-Path $RepoRoot "internal\service\engine.go") -Raw -ErrorAction SilentlyContinue
+                if ($engText -match 'Version\s*=\s*"(\d+\.\d+\.\d+)"') { $expectedVer = $Matches[1] }
+
+                $healthy = $false
+                $lastDiag = $null
+                for ($attempt = 0; $attempt -lt 6; $attempt++) {
+                    Start-Sleep -Seconds 2
+                    Remove-Item $diagPath -Force -ErrorAction SilentlyContinue
+                    & $TargetExe diag -out $diagPath | Out-Null
+                    if (Test-Path $diagPath) {
+                        $raw = [System.IO.File]::ReadAllText($diagPath, [System.Text.Encoding]::UTF8).TrimStart([char]0xFEFF)
+                        $lastDiag = $raw | ConvertFrom-Json
+                        $st = $lastDiag.service_status
+                        if ($st) {
+                            $verOk = (-not $expectedVer) -or ($st.version -eq $expectedVer)
+                            if ($verOk -and $st.dns_active -and $st.pac_active -and $st.etw_active -and $st.wfp_active -and -not $st.last_error) {
+                                $healthy = $true
+                                break
+                            }
+                        }
+                    }
+                }
+                if (-not $healthy) {
+                    $st = if ($lastDiag) { $lastDiag.service_status } else { $null }
+                    $detail = if ($st) { "version=$($st.version) dns=$($st.dns_active) pac=$($st.pac_active) etw=$($st.etw_active) wfp=$($st.wfp_active) err=$($st.last_error)" } elseif ($lastDiag) { "service_error=$($lastDiag.service_error)" } else { "no diag output" }
+                    throw "Post-swap health check failed: $detail"
+                }
+                Write-Host "HEALTH OK: version=$($lastDiag.service_status.version) dns=true pac=true etw=true wfp=true alloc=$($lastDiag.service_status.service_alloc_mb)MB"
+            } finally {
+                Remove-Item $diagPath -Force -ErrorAction SilentlyContinue
+            }
+        }
     }
 
     Write-Host "=== REBUILD OK ==="

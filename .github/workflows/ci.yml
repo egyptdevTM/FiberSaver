@@ -25,18 +25,31 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - name: Vet
-        run: go vet ./...
+      - name: Repo integrity, version parity, and hygiene guard
+        run: python scripts/check_repo.py
 
-      - name: Test (zero cgo)
+      - name: Vet (release and dev build tags)
+        run: |
+          go vet ./...
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          go vet -tags dev ./cmd/fibersaver
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Test (zero cgo, release and dev tags)
         env:
           CGO_ENABLED: "0"
-        run: go test -count=1 ./...
+        run: |
+          go test -count=1 ./...
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          go test -tags dev -count=1 ./cmd/fibersaver
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Test with race detector
+      - name: Test with race detector (full)
         env:
           CGO_ENABLED: "1"
-        run: go test -race -count=1 ./internal/...
+        run: |
+          go test -race -count=1 ./internal/... ./cmd/fibersaver
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Build single unified FiberSaver.exe (win-x64, zero cgo)
         env:
@@ -51,3 +64,33 @@ jobs:
           GOOS: windows
           GOARCH: arm64
         run: go build -trimpath -ldflags="-H=windowsgui -s -w" -o bin/FiberSaver-arm64.exe ./cmd/fibersaver
+
+      - name: Verify embedded requireAdministrator manifest
+        run: |
+          Add-Type -TypeDefinition @"
+          using System;
+          using System.Runtime.InteropServices;
+          using System.Text;
+          public static class MR {
+            [DllImport("kernel32.dll", CharSet=CharSet.Unicode)] static extern IntPtr LoadLibraryExW(string p, IntPtr h, uint f);
+            [DllImport("kernel32.dll")] static extern bool FreeLibrary(IntPtr h);
+            [DllImport("kernel32.dll")] static extern IntPtr FindResourceW(IntPtr h, IntPtr n, IntPtr t);
+            [DllImport("kernel32.dll")] static extern IntPtr LoadResource(IntPtr h, IntPtr r);
+            [DllImport("kernel32.dll")] static extern IntPtr LockResource(IntPtr g);
+            [DllImport("kernel32.dll")] static extern uint SizeofResource(IntPtr h, IntPtr r);
+            public static string Read(string p) {
+              IntPtr m = LoadLibraryExW(p, IntPtr.Zero, 2);
+              try {
+                IntPtr r = FindResourceW(m, (IntPtr)1, (IntPtr)24);
+                uint s = SizeofResource(m, r);
+                byte[] b = new byte[s];
+                Marshal.Copy(LockResource(LoadResource(m, r)), b, 0, (int)s);
+                return Encoding.UTF8.GetString(b);
+              } finally { FreeLibrary(m); }
+            }
+          }
+          "@
+          $m = [MR]::Read((Resolve-Path 'bin\FiberSaver.exe').Path)
+          if (-not $m.Contains('requireAdministrator')) { throw "Missing requireAdministrator manifest (amd64)" }
+          $mArm = [MR]::Read((Resolve-Path 'bin\FiberSaver-arm64.exe').Path)
+          if (-not $mArm.Contains('requireAdministrator')) { throw "Missing requireAdministrator manifest (arm64)" }

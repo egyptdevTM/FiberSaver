@@ -41,6 +41,7 @@
 - Standalone tasks use built-in platform primitives unless a library is requested or clearly safer (encryption, auth, HTML sanitization, time zones).
 - Write flat, readable logic using guard clauses and early returns. Keep hot paths lean. Avoid vague wrapper nouns (`Manager`, `Helper`, `Processor`, `Handler`, `Factory`) unless idiomatic to the framework. Comment only *why* a non-obvious constraint exists, never *what* the code does.
 - Fix root causes, add targeted tests when a test setup exists, and never delete or weaken tests to force a pass. Run checks you can execute; when you cannot, trace carefully and state that you did not run them.
+- **Anti-Regression Rule (Standing):** Eliminate regression risk from rapid iteration by keeping production guards and agentic workflow assets upgraded together. Run `scripts/check_repo.py` (via `.githooks/pre-commit`, CI, and `verify.ps1`), test `-tags dev` alongside release builds, require `scripts/rebuild.ps1` post-swap `diag` health proof, and whenever a new bug class escapes (cross-platform, CI, versioning, or packaging), add a deterministic check in `scripts/check_repo.py` / CI / `e2e_audit.py` so it cannot recur.
 
 ## 6. Code, UX & Product Review Rules
 - Start by identifying the target audience, explicit goals, and stated constraints from code, comments, or prompt. Judge strictly against those, not generic minimalism or personal taste.
