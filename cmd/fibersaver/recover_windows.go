@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os/exec"
 	"strings"
@@ -39,12 +40,19 @@ func purgeNRPTRules(_ context.Context, dryRun bool) error {
 		fmt.Printf("nrpt: would remove:\n%s\n", strings.Join(matched, "\n"))
 		return nil
 	}
+	var errs []error
+	removed := 0
 	for _, n := range matched {
 		if err := reg.DeleteKey("HKLM", nrptPolicyRoot+`\`+n); err != nil {
-			return fmt.Errorf("delete NRPT key %s: %w", n, err)
+			errs = append(errs, fmt.Errorf("delete NRPT key %s: %w", n, err))
+			continue
 		}
+		removed++
 	}
-	fmt.Printf("nrpt: cleared %d FiberSaver rule(s)\n", len(matched))
+	if len(errs) > 0 {
+		return fmt.Errorf("cleared %d/%d NRPT rule(s): %w", removed, len(matched), errors.Join(errs...))
+	}
+	fmt.Printf("nrpt: cleared %d FiberSaver rule(s)\n", removed)
 	return nil
 }
 
@@ -60,13 +68,17 @@ func resetAdapterDHCP(ctx context.Context, alias string, dryRun bool) error {
 		return nil
 	}
 	netsh := system32Exe("netsh.exe")
+	var errs []error
 	out4, err4 := exec.CommandContext(ctx, netsh, "interface", "ipv4", "set", "dnsservers", "name="+alias, "source=dhcp").CombinedOutput()
 	if err4 != nil {
-		return fmt.Errorf("reset IPv4 DNS on %q: %s (%w)", alias, strings.TrimSpace(string(out4)), err4)
+		errs = append(errs, fmt.Errorf("reset IPv4 DNS on %q: %s (%w)", alias, strings.TrimSpace(string(out4)), err4))
 	}
 	out6, err6 := exec.CommandContext(ctx, netsh, "interface", "ipv6", "set", "dnsservers", "name="+alias, "source=dhcp").CombinedOutput()
 	if err6 != nil {
-		return fmt.Errorf("reset IPv6 DNS on %q: %s (%w)", alias, strings.TrimSpace(string(out6)), err6)
+		errs = append(errs, fmt.Errorf("reset IPv6 DNS on %q: %s (%w)", alias, strings.TrimSpace(string(out6)), err6))
+	}
+	if len(errs) > 0 {
+		return errors.Join(errs...)
 	}
 	fmt.Printf("dns: restored DHCP on %q\n", alias)
 	return nil

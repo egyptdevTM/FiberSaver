@@ -78,3 +78,45 @@ func TestPickLANIPv4Prefers192168(t *testing.T) {
 		t.Fatalf("PickLANIPv4 = %q, want 192.168.1.10", got)
 	}
 }
+
+func TestStrictBudgetAtZeroAndSkipsVirtualAdaptersAndClockSkew(t *testing.T) {
+	// Zero daily allowance left (100% exhausted) must keep StrictBudget true.
+	repZero := Evaluate(nil, "2026-12-01", 150_000_000_000, 0, 0)
+	if !repZero.StrictBudget {
+		t.Fatal("expected StrictBudget=true when dailyAllowanceBytes == 0")
+	}
+
+	// Inverted / unsorted snapshots must be sorted and never emit false delta on dt <= 0.
+	unsorted := []Snapshot{
+		{UnixSec: 5000, CycleKey: "2026-12-01", ISPBytes: 25_000_000_000, PCBytes: 5_000_000_000},
+		{UnixSec: 1000, CycleKey: "2026-12-01", ISPBytes: 10_000_000_000, PCBytes: 1_000_000_000},
+	}
+	repSorted := Evaluate(unsorted, "2026-12-01", 5_000_000_000, 20_000_000_000, 6_000_000_000)
+	if repSorted.OtherDevicesDeltaBytes != 11_000_000_000 {
+		t.Fatalf("OtherDevicesDeltaBytes = %d, want 11000000000", repSorted.OtherDevicesDeltaBytes)
+	}
+
+	sameTime := []Snapshot{
+		{UnixSec: 5000, CycleKey: "2026-12-01", ISPBytes: 10_000_000_000, PCBytes: 1_000_000_000},
+		{UnixSec: 5000, CycleKey: "2026-12-01", ISPBytes: 25_000_000_000, PCBytes: 1_000_000_000},
+	}
+	repSame := Evaluate(sameTime, "2026-12-01", 1_000_000_000, 0, 6_000_000_000)
+	if repSame.OtherDevicesDeltaBytes != 0 {
+		t.Fatalf("expected 0 delta when dt == 0, got %d", repSame.OtherDevicesDeltaBytes)
+	}
+
+	// Virtual/VPN adapters must be ignored even if they use 192.168.x.x.
+	ifaces := []net.Interface{
+		{Name: "vEthernet (Default Switch)", Flags: net.FlagUp},
+		{Name: "VMware Network Adapter VMnet8", Flags: net.FlagUp},
+		{Name: "Ethernet", Flags: net.FlagUp},
+	}
+	addrs := map[string][]net.Addr{
+		"vEthernet (Default Switch)":    {&net.IPNet{IP: net.ParseIP("192.168.56.1"), Mask: net.CIDRMask(24, 32)}},
+		"VMware Network Adapter VMnet8": {&net.IPNet{IP: net.ParseIP("192.168.211.1"), Mask: net.CIDRMask(24, 32)}},
+		"Ethernet":                      {&net.IPNet{IP: net.ParseIP("10.0.0.15"), Mask: net.CIDRMask(24, 32)}},
+	}
+	if got := PickLANIPv4(ifaces, func(i net.Interface) ([]net.Addr, error) { return addrs[i.Name], nil }); got != "10.0.0.15" {
+		t.Fatalf("PickLANIPv4 = %q, want 10.0.0.15 (skip virtual 192.168.x.x)", got)
+	}
+}

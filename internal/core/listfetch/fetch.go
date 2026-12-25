@@ -98,14 +98,17 @@ func (f *Fetcher) Fetch(ctx context.Context, rawURL, destPath string) (Result, e
 	if err != nil {
 		return Result{}, fmt.Errorf("build request: %w", err)
 	}
-	req.Header.Set("User-Agent", "FiberSaver/0.15.5 (Windows; +https://github.com/egyptdevTM/FiberSaver)")
+	req.Header.Set("User-Agent", "FiberSaver/0.15.6 (Windows; +https://github.com/egyptdevTM/FiberSaver)")
+	sentConditional := false
 	if hasPrev && prevMeta.URL == parsed.String() {
 		if st, sErr := os.Stat(destPath); sErr == nil && st.Size() > 0 && (prevMeta.Bytes == 0 || st.Size() == prevMeta.Bytes) {
 			if prevMeta.ETag != "" {
 				req.Header.Set("If-None-Match", prevMeta.ETag)
+				sentConditional = true
 			}
 			if prevMeta.LastModified != "" {
 				req.Header.Set("If-Modified-Since", prevMeta.LastModified)
+				sentConditional = true
 			}
 		}
 	}
@@ -119,10 +122,18 @@ func (f *Fetcher) Fetch(ctx context.Context, rawURL, destPath string) (Result, e
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode == http.StatusNotModified {
-		if _, statErr := os.Stat(destPath); statErr == nil {
+		actualCond := resp.Request != nil && (resp.Request.Header.Get("If-None-Match") != "" || resp.Request.Header.Get("If-Modified-Since") != "")
+		if !sentConditional || !actualCond {
+			return Result{}, fmt.Errorf("server returned unexpected 304 without conditional request")
+		}
+		if st, statErr := os.Stat(destPath); statErr == nil {
+			cachedBytes := prevMeta.Bytes
+			if cachedBytes == 0 {
+				cachedBytes = st.Size()
+			}
 			return Result{
 				NotModified: true,
-				Bytes:       prevMeta.Bytes,
+				Bytes:       cachedBytes,
 				ETag:        prevMeta.ETag,
 				Path:        destPath,
 			}, nil
@@ -215,9 +226,14 @@ func (f *Fetcher) httpClient() (*http.Client, *http.Transport) {
 	}
 	return &http.Client{
 		Transport: transport,
+		Timeout:   f.timeout * 4,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) > MaxRedirects {
 				return fmt.Errorf("too many redirects (max %d)", MaxRedirects)
+			}
+			if len(via) > 0 && !strings.EqualFold(req.URL.Host, via[0].URL.Host) {
+				req.Header.Del("If-None-Match")
+				req.Header.Del("If-Modified-Since")
 			}
 			return f.validateURL(req.URL)
 		},

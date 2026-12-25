@@ -153,13 +153,15 @@ func runServiceLoop(ctx context.Context, cfg config.Config, pipeName string, int
 		return err
 	}
 
+	loopCtx, loopCancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		eng.Run(ctx)
+		eng.Run(loopCtx)
 	}()
 
 	err = srv.Serve(ctx, nil)
+	loopCancel()
 	<-done
 	return err
 }
@@ -176,6 +178,9 @@ func installWindowsService(dataDir string) error {
 	scPath := system32Exe("sc.exe")
 
 	cleanDataDir := trimTrailingBackslashForQuote(dataDir)
+	if strings.ContainsAny(cleanDataDir, "\"\r\n\x00") || strings.ContainsAny(absExe, "\"\r\n\x00") {
+		return fmt.Errorf("executable or data directory path contains invalid quote/control characters")
+	}
 	binPath := fmt.Sprintf(`"%s" -service -data-dir "%s"`, absExe, cleanDataDir)
 	out, err := exec.Command(scPath, "create", windowsServiceName,
 		"binPath=", binPath,
@@ -183,7 +188,18 @@ func installWindowsService(dataDir string) error {
 		"DisplayName=", "FiberSaver Bandwidth Saver",
 	).CombinedOutput()
 	if err != nil {
-		return fmt.Errorf("sc create failed: %s (%w)", strings.TrimSpace(string(out)), err)
+		if strings.Contains(string(out), "1073") {
+			cOut, cErr := exec.Command(scPath, "config", windowsServiceName,
+				"binPath=", binPath,
+				"start=", "auto",
+				"DisplayName=", "FiberSaver Bandwidth Saver",
+			).CombinedOutput()
+			if cErr != nil {
+				return fmt.Errorf("sc config failed: %s (%w)", strings.TrimSpace(string(cOut)), cErr)
+			}
+		} else {
+			return fmt.Errorf("sc create failed: %s (%w)", strings.TrimSpace(string(out)), err)
+		}
 	}
 
 	_, _ = exec.Command(scPath, "description", windowsServiceName,
@@ -228,9 +244,13 @@ func uninstallWindowsService() error {
 }
 
 func isServiceState(scQueryOutput, code string) bool {
+	want := ": " + code + " "
 	for _, line := range strings.Split(scQueryOutput, "\n") {
 		up := strings.ToUpper(strings.TrimSpace(line))
-		if strings.HasPrefix(up, "STATE") && strings.Contains(up, ": "+code+" ") {
+		if strings.Contains(up, want) &&
+			!strings.Contains(up, "TYPE") &&
+			!strings.Contains(up, "EXIT_CODE") &&
+			!strings.Contains(up, "(0X") {
 			return true
 		}
 	}
@@ -239,6 +259,10 @@ func isServiceState(scQueryOutput, code string) bool {
 
 func trimTrailingBackslashForQuote(p string) string {
 	cleaned := filepath.Clean(strings.TrimSpace(p))
+	// Preserve trailing backslash on bare drive roots like "C:\" by escaping it for CreateProcess quoting.
+	if len(cleaned) == 3 && cleaned[1] == ':' && cleaned[2] == '\\' {
+		return cleaned + `\`
+	}
 	return strings.TrimRight(cleaned, `\`)
 }
 
@@ -313,7 +337,7 @@ func buildConfiguredDNSProxy(cfg config.Config) (*dnsproxy.Proxy, error) {
 		flt.SetExtraBlocked(dnsfilter.StudyModeDomains)
 	}
 	extraListen := ""
-	if listen == "127.0.0.1:53" {
+	if listen == "127.0.0.1:53" || listen == "0.0.0.0:53" {
 		extraListen = "[::1]:53"
 	}
 	proxy, err := dnsproxy.New(dnsproxy.Config{

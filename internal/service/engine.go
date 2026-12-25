@@ -36,7 +36,7 @@ import (
 )
 
 const (
-	Version             = "0.15.5"
+	Version             = "0.15.6"
 	metaLastNICCounters = "last_nic_counters"
 	metaSavingsCycle    = "savings_cycle_v1"
 	metaFamilySnapshots = "family_isp_snapshots_v1"
@@ -85,6 +85,9 @@ type Engine struct {
 	mtuProbe    func(ctx context.Context, host string) (int, error)
 
 	mu               sync.Mutex
+	cfgMu            sync.Mutex
+	pacReloadMu      sync.Mutex
+	familyLoadMu     sync.Mutex
 	snapMu           sync.Mutex
 	burstMu          sync.Mutex
 	hourlyMu         sync.Mutex
@@ -97,8 +100,10 @@ type Engine struct {
 	etwEventsLost    uint32
 	etwBuffersLost   uint32
 	dnsActive        bool
+	dnsDone          chan struct{}
 	dnsCancel        context.CancelFunc
 	pacActive        bool
+	pacDone          chan struct{}
 	pacCancel        context.CancelFunc
 	defenderOK       bool
 	defenderWarn     string
@@ -118,6 +123,7 @@ type Engine struct {
 	mtuProbing       bool
 	lastSnapshotUnix int64
 	lastErr          string
+	errByComp        map[string]string
 	lastUsedBytes    int64
 	lastAdapters     int
 	lastMetered      int
@@ -134,8 +140,19 @@ type Engine struct {
 	topAppBytes       int64
 	lastSavedSavJSON  string
 	lastSavedCounters string
+	cachedLANIP       string
+	cachedLANIPAt     time.Time
+	cachedShields     []string
+	cachedShieldsAt   time.Time
+	cachedPACWired    bool
+	cachedPACWiredAt  time.Time
+	cachedSugHosts    []string
+	cachedSugHostsAt  time.Time
+	prevDNSEnabled    *bool
+	prevDNSListen     string
 
 	pidMu        sync.Mutex
+	pidEpoch     uint64
 	pidNames     map[uint32]string
 	resolvePIDFn func(uint32) string
 	eventLog     func(level, component, event string, fields map[string]any)
@@ -461,14 +478,7 @@ func (e *Engine) Run(ctx context.Context) {
 
 	if e.cfg.LANSyncEnabled && len(strings.TrimSpace(e.cfg.LANSyncToken)) >= lansync.MinTokenBytes && e.syncAgg != nil {
 		token := e.cfg.LANSyncToken
-		devID := strings.TrimSpace(e.cfg.DeviceID)
-		if devID == "" {
-			if hn, err := os.Hostname(); err == nil && hn != "" {
-				devID = hn
-			} else {
-				devID = "windows-pc"
-			}
-		}
+		devID := e.resolvedDeviceID(e.cfg.DeviceID)
 		go func() {
 			_ = lansync.ServeUDP(ctx, lansync.DefaultPort, token, e.syncAgg)
 		}()
@@ -509,7 +519,9 @@ func (e *Engine) Run(ctx context.Context) {
 			e.mu.Lock()
 			e.etwActive = false
 			if err != nil && ctx.Err() == nil {
-				e.lastErr = fmt.Sprintf("ETW unavailable (using NIC totals): %v", err)
+				e.setCompErrorLocked("etw", fmt.Sprintf("ETW unavailable (using NIC totals): %v", err))
+			} else if err == nil {
+				e.setCompErrorLocked("etw", "")
 			}
 			e.mu.Unlock()
 		}()
@@ -652,18 +664,21 @@ func (e *Engine) handleIPCWithAuth(req ipc.Request, callerAdmin bool) ipc.Respon
 			return ipc.Response{OK: false, Error: "set_quic_guard requires boolean value"}
 		}
 		v := *req.Value
+		e.cfgMu.Lock()
 		e.mu.Lock()
 		cfgCopy := e.cfg
 		cfgCopy.AutoFixQUIC = &v
 		dataDir := cfgCopy.DataDir
 		e.mu.Unlock()
 		if err := config.Save(filepath.Join(dataDir, "config.json"), cfgCopy); err != nil {
+			e.cfgMu.Unlock()
 			return ipc.Response{OK: false, Error: fmt.Sprintf("save auto_fix_quic: %v", err)}
 		}
 		e.mu.Lock()
 		e.cfg = cfgCopy
 		e.lastAdapterSig = "" // force re-probe on next snapshot when re-enabled
 		e.mu.Unlock()
+		e.cfgMu.Unlock()
 		e.syncQUICGuard()
 		st := e.statusPayload()
 		return ipc.Response{OK: true, Status: &st}
@@ -676,31 +691,31 @@ func (e *Engine) handleIPCWithAuth(req ipc.Request, callerAdmin bool) ipc.Respon
 			return ipc.Response{OK: false, Error: "set_dns requires boolean value"}
 		}
 		want := *req.Value
+		e.cfgMu.Lock()
 		e.mu.Lock()
 		prevCfg := e.cfg
 		cfgCopy := e.cfg
 		cfgCopy.DNSEnabled = want
+		if !want {
+			cfgCopy.LANDNSEnabled = false
+		}
 		runCtx := e.runCtx
 		dnsFac := e.dnsFactory
 		e.mu.Unlock()
 		cfgPath := filepath.Join(cfgCopy.DataDir, "config.json")
 		if err := config.Save(cfgPath, cfgCopy); err != nil {
+			e.cfgMu.Unlock()
 			return ipc.Response{OK: false, Error: fmt.Sprintf("save dns config: %v", err)}
 		}
 		if want && runCtx != nil && dnsFac != nil {
 			newSrv, dErr := dnsFac(cfgCopy)
 			if dErr != nil {
 				_ = config.Save(cfgPath, prevCfg)
-				e.SetError(fmt.Sprintf("DNS proxy start failed: %v", dErr))
+				e.cfgMu.Unlock()
+				e.setCompError("dns", fmt.Sprintf("DNS proxy start failed: %v", dErr))
 				return ipc.Response{OK: false, Error: fmt.Sprintf("start DNS proxy: %v", dErr)}
 			}
-			e.mu.Lock()
-			prevCancel := e.dnsCancel
-			e.dnsCancel = nil
-			e.mu.Unlock()
-			if prevCancel != nil {
-				prevCancel()
-			}
+			e.stopDNSAndWait()
 			if sErr := e.startDNS(runCtx, newSrv); sErr != nil {
 				// Restore previous running DNS proxy best-effort on bind failure.
 				if prevCfg.DNSEnabled {
@@ -709,32 +724,31 @@ func (e *Engine) handleIPCWithAuth(req ipc.Request, callerAdmin bool) ipc.Respon
 					}
 				}
 				_ = config.Save(cfgPath, prevCfg)
-				e.SetError(fmt.Sprintf("DNS proxy bind failed: %v", sErr))
+				e.cfgMu.Unlock()
+				e.setCompError("dns", fmt.Sprintf("DNS proxy bind failed: %v", sErr))
 				e.syncDoTGuard()
 				return ipc.Response{OK: false, Error: fmt.Sprintf("DNS bind failed: %v", sErr)}
 			}
 			e.mu.Lock()
 			e.cfg = cfgCopy
-			e.lastErr = ""
 			e.mu.Unlock()
+			e.clearCompError("dns")
 		} else if !want {
 			e.mu.Lock()
 			e.cfg = cfgCopy
-			prevCancel := e.dnsCancel
-			e.dnsCancel = nil
-			e.dnsActive = false
-			e.dns = nil
-			e.lastErr = ""
+			e.prevDNSEnabled = nil
+			e.prevDNSListen = ""
 			e.mu.Unlock()
-			if prevCancel != nil {
-				prevCancel()
-			}
+			e.stopDNSAndWait()
+			e.clearCompError("dns")
+			e.clearCompError("lan_dns")
 		} else {
 			e.mu.Lock()
 			e.cfg = cfgCopy
-			e.lastErr = "DNS preference saved; restart FiberSaver service to apply"
 			e.mu.Unlock()
+			e.setCompError("dns", "DNS preference saved; restart FiberSaver service to apply")
 		}
+		e.cfgMu.Unlock()
 		e.syncDoTGuard()
 		st := e.statusPayload()
 		return ipc.Response{OK: true, Status: &st}
@@ -747,6 +761,8 @@ func (e *Engine) handleIPCWithAuth(req ipc.Request, callerAdmin bool) ipc.Respon
 			return ipc.Response{OK: false, Error: "set_pac requires boolean value"}
 		}
 		want := *req.Value
+		e.cfgMu.Lock()
+		e.pacReloadMu.Lock()
 		e.mu.Lock()
 		prevCfg := e.cfg
 		cfgCopy := e.cfg
@@ -762,22 +778,20 @@ func (e *Engine) handleIPCWithAuth(req ipc.Request, callerAdmin bool) ipc.Respon
 		e.mu.Unlock()
 		cfgPath := filepath.Join(cfgCopy.DataDir, "config.json")
 		if err := config.Save(cfgPath, cfgCopy); err != nil {
+			e.pacReloadMu.Unlock()
+			e.cfgMu.Unlock()
 			return ipc.Response{OK: false, Error: fmt.Sprintf("save PAC config: %v", err)}
 		}
 		if want && runCtx != nil && pacFac != nil {
 			newSrv, pErr := pacFac(cfgCopy)
 			if pErr != nil {
 				_ = config.Save(cfgPath, prevCfg)
-				e.SetError(fmt.Sprintf("PAC pacer start failed: %v", pErr))
+				e.pacReloadMu.Unlock()
+				e.cfgMu.Unlock()
+				e.setCompError("pac", fmt.Sprintf("PAC pacer start failed: %v", pErr))
 				return ipc.Response{OK: false, Error: fmt.Sprintf("start PAC pacer: %v", pErr)}
 			}
-			e.mu.Lock()
-			prevCancel := e.pacCancel
-			e.pacCancel = nil
-			e.mu.Unlock()
-			if prevCancel != nil {
-				prevCancel()
-			}
+			e.stopPACAndWait()
 			if sErr := e.startPAC(runCtx, newSrv); sErr != nil {
 				if prevCfg.PACEnabled {
 					if restoreSrv, rErr := pacFac(prevCfg); rErr == nil {
@@ -785,15 +799,17 @@ func (e *Engine) handleIPCWithAuth(req ipc.Request, callerAdmin bool) ipc.Respon
 					}
 				}
 				_ = config.Save(cfgPath, prevCfg)
-				e.SetError(fmt.Sprintf("PAC pacer bind failed: %v", sErr))
+				e.pacReloadMu.Unlock()
+				e.cfgMu.Unlock()
+				e.setCompError("pac", fmt.Sprintf("PAC pacer bind failed: %v", sErr))
 				return ipc.Response{OK: false, Error: fmt.Sprintf("PAC bind failed: %v", sErr)}
 			}
 			e.mu.Lock()
 			e.cfg = cfgCopy
 			usedNow := e.lastUsedBytes
 			paused := e.pauseForGames
-			e.lastErr = ""
 			e.mu.Unlock()
+			e.clearCompError("pac")
 			if !paused {
 				_ = newSrv.SetCapMbps(e.computeEffectiveVideoCap(time.Now().UTC(), usedNow))
 			}
@@ -804,17 +820,19 @@ func (e *Engine) handleIPCWithAuth(req ipc.Request, callerAdmin bool) ipc.Respon
 			e.pacCancel = nil
 			e.pacActive = false
 			e.pac = nil
-			e.lastErr = ""
 			e.mu.Unlock()
+			e.clearCompError("pac")
 			if prevCancel != nil {
 				prevCancel()
 			}
 		} else {
 			e.mu.Lock()
 			e.cfg = cfgCopy
-			e.lastErr = "Video pacer preference saved; restart FiberSaver service to apply"
 			e.mu.Unlock()
+			e.setCompError("pac", "Video pacer preference saved; restart FiberSaver service to apply")
 		}
+		e.pacReloadMu.Unlock()
+		e.cfgMu.Unlock()
 		st := e.statusPayload()
 		return ipc.Response{OK: true, Status: &st}
 
@@ -825,12 +843,14 @@ func (e *Engine) handleIPCWithAuth(req ipc.Request, callerAdmin bool) ipc.Respon
 		if math.IsNaN(req.Mbps) || math.IsInf(req.Mbps, 0) || req.Mbps <= 0 || req.Mbps > 1000 {
 			return ipc.Response{OK: false, Error: "set_pac_cap requires mbps between 0 and 1000"}
 		}
+		e.cfgMu.Lock()
 		e.mu.Lock()
 		cfgCopy := e.cfg
 		cfgCopy.PACCapMbps = req.Mbps
 		dataDir := cfgCopy.DataDir
 		e.mu.Unlock()
 		if err := config.Save(filepath.Join(dataDir, "config.json"), cfgCopy); err != nil {
+			e.cfgMu.Unlock()
 			return ipc.Response{OK: false, Error: fmt.Sprintf("save PAC cap: %v", err)}
 		}
 		e.mu.Lock()
@@ -839,6 +859,7 @@ func (e *Engine) handleIPCWithAuth(req ipc.Request, callerAdmin bool) ipc.Respon
 		paused := e.pauseForGames
 		usedNow := e.lastUsedBytes
 		e.mu.Unlock()
+		e.cfgMu.Unlock()
 		// Respect active game pause, hourly brake, schedule, and mobile hotspot caps.
 		if pacSrv != nil && !paused {
 			_ = pacSrv.SetCapMbps(e.computeEffectiveVideoCap(time.Now().UTC(), usedNow))
@@ -853,12 +874,14 @@ func (e *Engine) handleIPCWithAuth(req ipc.Request, callerAdmin bool) ipc.Respon
 		if math.IsNaN(req.CapGB) || math.IsInf(req.CapGB, 0) || req.CapGB < 0.1 || req.CapGB > 100000 {
 			return ipc.Response{OK: false, Error: "set_cap_gb requires cap_gb between 0.1 and 100000"}
 		}
+		e.cfgMu.Lock()
 		e.mu.Lock()
 		cfgCopy := e.cfg
 		cfgCopy.CapGB = req.CapGB
 		dataDir := cfgCopy.DataDir
 		e.mu.Unlock()
 		if err := config.Save(filepath.Join(dataDir, "config.json"), cfgCopy); err != nil {
+			e.cfgMu.Unlock()
 			return ipc.Response{OK: false, Error: fmt.Sprintf("save cap_gb: %v", err)}
 		}
 		e.mu.Lock()
@@ -868,6 +891,7 @@ func (e *Engine) handleIPCWithAuth(req ipc.Request, callerAdmin bool) ipc.Respon
 		paused := e.pauseForGames
 		baseCap := e.cfg.PACCapMbps
 		e.mu.Unlock()
+		e.cfgMu.Unlock()
 		if pacSrv != nil && baseCap > 0 && !paused {
 			_ = pacSrv.SetCapMbps(e.computeEffectiveVideoCap(time.Now().UTC(), usedNow))
 		}
@@ -886,12 +910,14 @@ func (e *Engine) handleIPCWithAuth(req ipc.Request, callerAdmin bool) ipc.Respon
 		if err != nil {
 			return ipc.Response{OK: false, Error: err.Error()}
 		}
+		e.cfgMu.Lock()
 		e.mu.Lock()
 		cfgCopy := e.cfg
 		cfgCopy.RenewalDay = req.RenewalDay
 		dataDir := cfgCopy.DataDir
 		e.mu.Unlock()
 		if err := config.Save(filepath.Join(dataDir, "config.json"), cfgCopy); err != nil {
+			e.cfgMu.Unlock()
 			return ipc.Response{OK: false, Error: fmt.Sprintf("save renewal_day: %v", err)}
 		}
 		e.mu.Lock()
@@ -902,6 +928,7 @@ func (e *Engine) handleIPCWithAuth(req ipc.Request, callerAdmin bool) ipc.Respon
 		usedNow := e.lastUsedBytes
 		e.hourlyStatus = hourly.Status{}
 		e.mu.Unlock()
+		e.cfgMu.Unlock()
 		e.hourlyMu.Lock()
 		e.hourlyGuard = hourly.NewGuard()
 		e.hourlyMu.Unlock()
@@ -940,24 +967,32 @@ func (e *Engine) handleIPCWithAuth(req ipc.Request, callerAdmin bool) ipc.Respon
 			return ipc.Response{OK: false, Error: "set_isp_used_gb requires isp_used_gb between 0 and 100000"}
 		}
 		now := time.Now().UTC()
+		e.cfgMu.Lock()
 		e.mu.Lock()
 		cfgCopy := e.cfg
 		win, _ := ledger.MonthlyCycle(now, cfgCopy.RenewalDay)
 		cycleKey := win.Start.Format("2006-01-02")
 		usedNow := e.lastUsedBytes
-		off, err := budget.ComputeOffset(int64(req.ISPUsedGB*1_000_000_000), usedNow)
+		e.mu.Unlock()
+		var peerBytes int64
+		if e.syncAgg != nil {
+			peerBytes, _ = e.syncAgg.Summary(e.resolvedDeviceID(cfgCopy.DeviceID))
+		}
+		trackedTotal := usedNow + peerBytes
+		ispBytes := int64(req.ISPUsedGB * 1_000_000_000)
+		off, err := budget.ComputeOffset(ispBytes, trackedTotal)
 		if err != nil {
-			e.mu.Unlock()
+			e.cfgMu.Unlock()
 			return ipc.Response{OK: false, Error: err.Error()}
 		}
 		cfgCopy.HouseholdOffsetBytes = off
 		cfgCopy.HouseholdOffsetCycle = cycleKey
 		dataDir := cfgCopy.DataDir
-		e.mu.Unlock()
 		if err := config.Save(filepath.Join(dataDir, "config.json"), cfgCopy); err != nil {
+			e.cfgMu.Unlock()
 			return ipc.Response{OK: false, Error: fmt.Sprintf("save household offset: %v", err)}
 		}
-		snap := familyguard.SnapshotFromSync(now, cycleKey, int64(req.ISPUsedGB*1_000_000_000), usedNow)
+		snap := familyguard.SnapshotFromSync(now, cycleKey, ispBytes, trackedTotal)
 		e.recordFamilySnapshot(snap)
 		e.mu.Lock()
 		e.cfg = cfgCopy
@@ -965,6 +1000,7 @@ func (e *Engine) handleIPCWithAuth(req ipc.Request, callerAdmin bool) ipc.Respon
 		paused := e.pauseForGames
 		baseCap := e.cfg.PACCapMbps
 		e.mu.Unlock()
+		e.cfgMu.Unlock()
 		if pacSrv != nil && baseCap > 0 && !paused {
 			_ = pacSrv.SetCapMbps(e.computeEffectiveVideoCap(now, usedNow))
 		}
@@ -979,53 +1015,74 @@ func (e *Engine) handleIPCWithAuth(req ipc.Request, callerAdmin bool) ipc.Respon
 			return ipc.Response{OK: false, Error: "set_lan_dns requires boolean value"}
 		}
 		want := *req.Value
+		e.cfgMu.Lock()
 		e.mu.Lock()
 		prevCfg := e.cfg
 		cfgCopy := e.cfg
 		cfgCopy.LANDNSEnabled = want
+		nextPrevEn := e.prevDNSEnabled
+		nextPrevListen := e.prevDNSListen
 		if want {
+			if !prevCfg.LANDNSEnabled {
+				en := prevCfg.DNSEnabled
+				nextPrevEn = &en
+				nextPrevListen = prevCfg.DNSListenAddr
+			}
 			cfgCopy.DNSEnabled = true
 			cfgCopy.DNSListenAddr = "0.0.0.0:53"
 		} else {
-			cfgCopy.DNSListenAddr = "127.0.0.1:53"
+			if nextPrevEn != nil {
+				cfgCopy.DNSEnabled = *nextPrevEn
+				nextPrevEn = nil
+			}
+			if nextPrevListen != "" {
+				cfgCopy.DNSListenAddr = nextPrevListen
+				nextPrevListen = ""
+			} else if cfgCopy.DNSListenAddr == "0.0.0.0:53" {
+				cfgCopy.DNSListenAddr = "127.0.0.1:53"
+			}
 		}
 		runCtx := e.runCtx
 		dnsFac := e.dnsFactory
 		e.mu.Unlock()
 		cfgPath := filepath.Join(cfgCopy.DataDir, "config.json")
 		if err := config.Save(cfgPath, cfgCopy); err != nil {
+			e.cfgMu.Unlock()
 			return ipc.Response{OK: false, Error: fmt.Sprintf("save lan dns config: %v", err)}
 		}
-		if runCtx != nil && dnsFac != nil && cfgCopy.DNSEnabled {
-			newSrv, dErr := dnsFac(cfgCopy)
-			if dErr != nil {
-				_ = config.Save(cfgPath, prevCfg)
-				e.SetError(fmt.Sprintf("LAN DNS proxy init failed: %v", dErr))
-				return ipc.Response{OK: false, Error: fmt.Sprintf("init LAN DNS proxy: %v", dErr)}
-			}
-			e.mu.Lock()
-			prevCancel := e.dnsCancel
-			e.dnsCancel = nil
-			e.mu.Unlock()
-			if prevCancel != nil {
-				prevCancel()
-			}
-			if sErr := e.startDNS(runCtx, newSrv); sErr != nil {
-				if prevCfg.DNSEnabled {
-					if restoreSrv, rErr := dnsFac(prevCfg); rErr == nil {
-						_ = e.startDNS(runCtx, restoreSrv)
-					}
+		if runCtx != nil && dnsFac != nil {
+			e.stopDNSAndWait()
+			if cfgCopy.DNSEnabled {
+				newSrv, dErr := dnsFac(cfgCopy)
+				if dErr != nil {
+					_ = config.Save(cfgPath, prevCfg)
+					e.cfgMu.Unlock()
+					e.setCompError("lan_dns", fmt.Sprintf("LAN DNS proxy init failed: %v", dErr))
+					return ipc.Response{OK: false, Error: fmt.Sprintf("init LAN DNS proxy: %v", dErr)}
 				}
-				_ = config.Save(cfgPath, prevCfg)
-				e.SetError(fmt.Sprintf("LAN DNS bind failed: %v", sErr))
-				e.syncDoTGuard()
-				return ipc.Response{OK: false, Error: fmt.Sprintf("LAN DNS bind failed: %v", sErr)}
+				if sErr := e.startDNS(runCtx, newSrv); sErr != nil {
+					if prevCfg.DNSEnabled {
+						if restoreSrv, rErr := dnsFac(prevCfg); rErr == nil {
+							_ = e.startDNS(runCtx, restoreSrv)
+						}
+					}
+					_ = config.Save(cfgPath, prevCfg)
+					e.cfgMu.Unlock()
+					e.setCompError("lan_dns", fmt.Sprintf("LAN DNS bind failed: %v", sErr))
+					e.syncDoTGuard()
+					return ipc.Response{OK: false, Error: fmt.Sprintf("LAN DNS bind failed: %v", sErr)}
+				}
 			}
+			e.clearCompError("lan_dns")
+		} else {
+			e.setCompError("lan_dns", "Family Router DNS preference saved; restart FiberSaver service to apply")
 		}
 		e.mu.Lock()
 		e.cfg = cfgCopy
-		e.lastErr = ""
+		e.prevDNSEnabled = nextPrevEn
+		e.prevDNSListen = nextPrevListen
 		e.mu.Unlock()
+		e.cfgMu.Unlock()
 		e.syncDoTGuard()
 		st := e.statusPayload()
 		return ipc.Response{OK: true, Status: &st}
@@ -1037,12 +1094,14 @@ func (e *Engine) handleIPCWithAuth(req ipc.Request, callerAdmin bool) ipc.Respon
 		if req.Value == nil {
 			return ipc.Response{OK: false, Error: "set_auto_quality requires boolean value"}
 		}
+		e.cfgMu.Lock()
 		e.mu.Lock()
 		cfgCopy := e.cfg
 		cfgCopy.AutoQuality = *req.Value
 		dataDir := cfgCopy.DataDir
 		e.mu.Unlock()
 		if err := config.Save(filepath.Join(dataDir, "config.json"), cfgCopy); err != nil {
+			e.cfgMu.Unlock()
 			return ipc.Response{OK: false, Error: fmt.Sprintf("save auto_quality: %v", err)}
 		}
 		e.mu.Lock()
@@ -1051,6 +1110,7 @@ func (e *Engine) handleIPCWithAuth(req ipc.Request, callerAdmin bool) ipc.Respon
 		paused := e.pauseForGames
 		usedNow := e.lastUsedBytes
 		e.mu.Unlock()
+		e.cfgMu.Unlock()
 		if pacSrv != nil && !paused {
 			_ = pacSrv.SetCapMbps(e.computeEffectiveVideoCap(time.Now().UTC(), usedNow))
 		}
@@ -1065,12 +1125,14 @@ func (e *Engine) handleIPCWithAuth(req ipc.Request, callerAdmin bool) ipc.Respon
 			return ipc.Response{OK: false, Error: "set_study_mode requires boolean value"}
 		}
 		on := *req.Value
+		e.cfgMu.Lock()
 		e.mu.Lock()
 		cfgCopy := e.cfg
 		cfgCopy.StudyMode = on
 		dataDir := cfgCopy.DataDir
 		e.mu.Unlock()
 		if err := config.Save(filepath.Join(dataDir, "config.json"), cfgCopy); err != nil {
+			e.cfgMu.Unlock()
 			return ipc.Response{OK: false, Error: fmt.Sprintf("save study_mode: %v", err)}
 		}
 		e.mu.Lock()
@@ -1078,6 +1140,7 @@ func (e *Engine) handleIPCWithAuth(req ipc.Request, callerAdmin bool) ipc.Respon
 		dnsSrv := e.dns
 		paused := e.pauseForGames
 		e.mu.Unlock()
+		e.cfgMu.Unlock()
 		if dnsSrv != nil {
 			if on && !paused {
 				dnsSrv.SetExtraBlocked(dnsfilter.StudyModeDomains)
@@ -1096,6 +1159,7 @@ func (e *Engine) handleIPCWithAuth(req ipc.Request, callerAdmin bool) ipc.Respon
 			return ipc.Response{OK: false, Error: "set_social_video requires boolean value"}
 		}
 		on := *req.Value
+		e.cfgMu.Lock()
 		e.mu.Lock()
 		prevCfg := e.cfg
 		cfgCopy := e.cfg
@@ -1104,16 +1168,24 @@ func (e *Engine) handleIPCWithAuth(req ipc.Request, callerAdmin bool) ipc.Respon
 		e.mu.Unlock()
 		cfgPath := filepath.Join(dataDir, "config.json")
 		if err := config.Save(cfgPath, cfgCopy); err != nil {
+			e.cfgMu.Unlock()
 			return ipc.Response{OK: false, Error: fmt.Sprintf("save social_video: %v", err)}
 		}
 		if err := e.reloadPAC(cfgCopy); err != nil {
 			_ = config.Save(cfgPath, prevCfg)
-			e.SetError(fmt.Sprintf("PAC reload failed: %v", err))
+			if prevCfg.PACEnabled {
+				_ = e.restorePAC(prevCfg)
+			}
+			e.cfgMu.Unlock()
+			e.setCompError("pac", fmt.Sprintf("PAC reload failed: %v", err))
 			return ipc.Response{OK: false, Error: fmt.Sprintf("PAC reload failed: %v", err)}
 		}
 		e.mu.Lock()
 		e.cfg = cfgCopy
+		e.cachedSugHostsAt = time.Time{}
 		e.mu.Unlock()
+		e.cfgMu.Unlock()
+		e.clearCompError("pac")
 		st := e.statusPayload()
 		return ipc.Response{OK: true, Status: &st}
 
@@ -1125,12 +1197,14 @@ func (e *Engine) handleIPCWithAuth(req ipc.Request, callerAdmin bool) ipc.Respon
 		if !autocover.SafeVideoHost(host) {
 			return ipc.Response{OK: false, Error: fmt.Sprintf("host %q is not eligible for video pacing", req.Host)}
 		}
+		e.cfgMu.Lock()
 		e.mu.Lock()
 		prevCfg := e.cfg
 		cfgCopy := e.cfg
 		for _, existing := range cfgCopy.CustomVideoDomains {
 			if strings.EqualFold(existing, host) {
 				e.mu.Unlock()
+				e.cfgMu.Unlock()
 				st := e.statusPayload()
 				return ipc.Response{OK: true, Status: &st}
 			}
@@ -1140,16 +1214,24 @@ func (e *Engine) handleIPCWithAuth(req ipc.Request, callerAdmin bool) ipc.Respon
 		e.mu.Unlock()
 		cfgPath := filepath.Join(dataDir, "config.json")
 		if err := config.Save(cfgPath, cfgCopy); err != nil {
+			e.cfgMu.Unlock()
 			return ipc.Response{OK: false, Error: fmt.Sprintf("save custom video host: %v", err)}
 		}
 		if err := e.reloadPAC(cfgCopy); err != nil {
 			_ = config.Save(cfgPath, prevCfg)
-			e.SetError(fmt.Sprintf("PAC reload failed: %v", err))
+			if prevCfg.PACEnabled {
+				_ = e.restorePAC(prevCfg)
+			}
+			e.cfgMu.Unlock()
+			e.setCompError("pac", fmt.Sprintf("PAC reload failed: %v", err))
 			return ipc.Response{OK: false, Error: fmt.Sprintf("PAC reload failed: %v", err)}
 		}
 		e.mu.Lock()
 		e.cfg = cfgCopy
+		e.cachedSugHostsAt = time.Time{}
 		e.mu.Unlock()
+		e.cfgMu.Unlock()
+		e.clearCompError("pac")
 		st := e.statusPayload()
 		return ipc.Response{OK: true, Status: &st}
 
@@ -1164,12 +1246,14 @@ func (e *Engine) handleIPCWithAuth(req ipc.Request, callerAdmin bool) ipc.Respon
 		if math.IsNaN(val) || math.IsInf(val, 0) || val < 0 || val > 500 {
 			return ipc.Response{OK: false, Error: "hourly_cap_gb must be between 0 (off) and 500"}
 		}
+		e.cfgMu.Lock()
 		e.mu.Lock()
 		cfgCopy := e.cfg
 		cfgCopy.HourlyCapGB = val
 		dataDir := cfgCopy.DataDir
 		e.mu.Unlock()
 		if err := config.Save(filepath.Join(dataDir, "config.json"), cfgCopy); err != nil {
+			e.cfgMu.Unlock()
 			return ipc.Response{OK: false, Error: fmt.Sprintf("save hourly_cap_gb: %v", err)}
 		}
 		e.mu.Lock()
@@ -1179,6 +1263,7 @@ func (e *Engine) handleIPCWithAuth(req ipc.Request, callerAdmin bool) ipc.Respon
 		paused := e.pauseForGames
 		tierNow := e.networkTier
 		e.mu.Unlock()
+		e.cfgMu.Unlock()
 		e.hourlyMu.Lock()
 		if e.hourlyGuard != nil {
 			_, effHourly := autocover.AutoTightenTargets(tierNow, cfgCopy.PACCapMbps, val)
@@ -1199,7 +1284,9 @@ func (e *Engine) handleIPCWithAuth(req ipc.Request, callerAdmin bool) ipc.Respon
 			return ipc.Response{OK: false, Error: "administrator privileges required for set_profile"}
 		}
 		prof := strings.ToLower(strings.TrimSpace(req.Profile))
+		e.cfgMu.Lock()
 		e.mu.Lock()
+		prevCfg := e.cfg
 		cfgCopy := e.cfg
 		prevSocial := cfgCopy.SocialVideo
 		e.mu.Unlock()
@@ -1239,9 +1326,11 @@ func (e *Engine) handleIPCWithAuth(req ipc.Request, callerAdmin bool) ipc.Respon
 			cfgCopy.SocialVideo = false
 			cfgCopy.StudyMode = false
 		default:
+			e.cfgMu.Unlock()
 			return ipc.Response{OK: false, Error: fmt.Sprintf("unknown profile %q", req.Profile)}
 		}
 		if err := config.Save(filepath.Join(cfgCopy.DataDir, "config.json"), cfgCopy); err != nil {
+			e.cfgMu.Unlock()
 			return ipc.Response{OK: false, Error: fmt.Sprintf("save profile: %v", err)}
 		}
 		e.mu.Lock()
@@ -1270,12 +1359,24 @@ func (e *Engine) handleIPCWithAuth(req ipc.Request, callerAdmin bool) ipc.Respon
 		e.hourlyMu.Unlock()
 		if prevSocial != cfgCopy.SocialVideo {
 			if err := e.reloadPAC(cfgCopy); err != nil {
-				e.SetError(fmt.Sprintf("PAC reload failed: %v", err))
+				_ = config.Save(filepath.Join(prevCfg.DataDir, "config.json"), prevCfg)
+				e.mu.Lock()
+				e.cfg = prevCfg
+				e.mu.Unlock()
+				if prevCfg.PACEnabled {
+					_ = e.restorePAC(prevCfg)
+				}
+				e.cfgMu.Unlock()
+				e.setCompError("pac", fmt.Sprintf("PAC reload failed: %v", err))
 				return ipc.Response{OK: false, Error: fmt.Sprintf("PAC reload failed: %v", err)}
 			}
 		} else if pacSrv != nil && !paused {
 			_ = pacSrv.SetCapMbps(e.computeEffectiveVideoCap(time.Now().UTC(), usedNow))
 		}
+		e.mu.Lock()
+		e.cachedSugHostsAt = time.Time{}
+		e.mu.Unlock()
+		e.cfgMu.Unlock()
 		st := e.statusPayload()
 		return ipc.Response{OK: true, Status: &st}
 
@@ -1346,16 +1447,39 @@ func (e *Engine) handleIPCWithAuth(req ipc.Request, callerAdmin bool) ipc.Respon
 	}
 }
 
+func (e *Engine) stopDNSAndWait() {
+	e.mu.Lock()
+	cancel := e.dnsCancel
+	done := e.dnsDone
+	e.dnsCancel = nil
+	e.dnsDone = nil
+	e.dnsActive = false
+	e.dns = nil
+	e.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	if done != nil {
+		select {
+		case <-done:
+		case <-time.After(1500 * time.Millisecond):
+		}
+	}
+}
+
 func (e *Engine) startDNS(parent context.Context, dnsSrv *dnsproxy.Proxy) error {
 	ctx, cancel := context.WithCancel(parent)
+	done := make(chan struct{})
 	e.mu.Lock()
-	if e.dnsCancel != nil {
-		e.dnsCancel()
-	}
+	prevCancel := e.dnsCancel
 	e.dns = dnsSrv
 	e.dnsCancel = cancel
+	e.dnsDone = done
 	e.dnsActive = false
 	e.mu.Unlock()
+	if prevCancel != nil {
+		prevCancel()
+	}
 
 	udpReady := make(chan string, 1)
 	tcpReady := make(chan string, 1)
@@ -1390,41 +1514,99 @@ done:
 			e.dnsActive = false
 			e.dns = nil
 			e.dnsCancel = nil
-			e.lastErr = fmt.Sprintf("DNS proxy bind failed (port 53 in use?): %v", bindErr)
+			e.dnsDone = nil
+			e.setCompErrorLocked("dns", fmt.Sprintf("DNS proxy bind failed (port 53 in use?): %v", bindErr))
 		}
 		e.mu.Unlock()
+		close(done)
 		return bindErr
 	}
 	e.dnsActive = uOK && tOK
 	e.mu.Unlock()
 
+	if !(uOK && tOK) {
+		go func(haveU, haveT bool) {
+			for !(haveU && haveT) {
+				select {
+				case <-udpReady:
+					haveU = true
+				case <-tcpReady:
+					haveT = true
+				case <-ctx.Done():
+					return
+				}
+			}
+			e.mu.Lock()
+			if e.dns == dnsSrv && ctx.Err() == nil {
+				e.dnsActive = true
+			}
+			e.mu.Unlock()
+		}(uOK, tOK)
+	}
+
 	go func() {
-		uErr := <-errCh
-		tErr := <-errCh
+		defer close(done)
+		firstErr := <-errCh
+		if firstErr != nil && ctx.Err() == nil {
+			e.mu.Lock()
+			if e.dns == dnsSrv {
+				e.dnsActive = false
+				e.setCompErrorLocked("dns", fmt.Sprintf("DNS proxy error: %v", firstErr))
+			}
+			e.mu.Unlock()
+			cancel()
+		}
+		secondErr := <-errCh
+		if secondErr != nil && ctx.Err() == nil {
+			e.mu.Lock()
+			if e.dns == dnsSrv {
+				e.dnsActive = false
+				e.setCompErrorLocked("dns", fmt.Sprintf("DNS proxy error: %v", secondErr))
+			}
+			e.mu.Unlock()
+		}
 		e.mu.Lock()
 		if e.dns == dnsSrv {
 			e.dnsActive = false
-			if uErr != nil && ctx.Err() == nil {
-				e.lastErr = fmt.Sprintf("DNS UDP proxy error: %v", uErr)
-			} else if tErr != nil && ctx.Err() == nil {
-				e.lastErr = fmt.Sprintf("DNS TCP proxy error: %v", tErr)
-			}
 		}
 		e.mu.Unlock()
 	}()
 	return nil
 }
 
+func (e *Engine) stopPACAndWait() {
+	e.mu.Lock()
+	cancel := e.pacCancel
+	done := e.pacDone
+	e.pacCancel = nil
+	e.pacDone = nil
+	e.pacActive = false
+	e.pac = nil
+	e.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	if done != nil {
+		select {
+		case <-done:
+		case <-time.After(1500 * time.Millisecond):
+		}
+	}
+}
+
 func (e *Engine) startPAC(parent context.Context, pacSrv *pacproxy.Server) error {
 	ctx, cancel := context.WithCancel(parent)
+	done := make(chan struct{})
 	e.mu.Lock()
-	if e.pacCancel != nil {
-		e.pacCancel()
-	}
+	prevCancel := e.pacCancel
 	e.pac = pacSrv
 	e.pacCancel = cancel
+	e.pacDone = done
 	e.pacActive = false
 	e.mu.Unlock()
+	if prevCancel != nil {
+		prevCancel()
+	}
 
 	ready := make(chan string, 1)
 	errCh := make(chan error, 1)
@@ -1444,11 +1626,13 @@ func (e *Engine) startPAC(parent context.Context, pacSrv *pacproxy.Server) error
 			e.pacActive = false
 			e.pac = nil
 			e.pacCancel = nil
+			e.pacDone = nil
 			if err != nil {
-				e.lastErr = fmt.Sprintf("PAC video pacer bind failed: %v", err)
+				e.setCompErrorLocked("pac", fmt.Sprintf("PAC video pacer bind failed: %v", err))
 			}
 		}
 		e.mu.Unlock()
+		close(done)
 		return err
 	case <-time.After(600 * time.Millisecond):
 		// Keep pacActive false until ready fires rather than reporting an unconfirmed bind.
@@ -1466,12 +1650,13 @@ func (e *Engine) startPAC(parent context.Context, pacSrv *pacproxy.Server) error
 	}
 
 	go func() {
+		defer close(done)
 		pErr := <-errCh
 		e.mu.Lock()
 		if e.pac == pacSrv {
 			e.pacActive = false
 			if pErr != nil && ctx.Err() == nil {
-				e.lastErr = fmt.Sprintf("PAC video pacer error: %v", pErr)
+				e.setCompErrorLocked("pac", fmt.Sprintf("PAC video pacer error: %v", pErr))
 			}
 		}
 		e.mu.Unlock()
@@ -1479,15 +1664,57 @@ func (e *Engine) startPAC(parent context.Context, pacSrv *pacproxy.Server) error
 	return nil
 }
 
-// SetError records a diagnostic message surfaced in status responses.
-func (e *Engine) SetError(msg string) {
+func (e *Engine) setCompErrorLocked(comp, msg string) {
+	if e.errByComp == nil {
+		e.errByComp = make(map[string]string)
+	}
+	if msg == "" {
+		delete(e.errByComp, comp)
+	} else {
+		e.errByComp[comp] = msg
+	}
+	e.recomputeLastErrLocked()
+}
+
+func (e *Engine) recomputeLastErrLocked() {
+	for _, k := range []string{"dns", "lan_dns", "pac", "etw", "engine"} {
+		if v := e.errByComp[k]; v != "" {
+			e.lastErr = v
+			return
+		}
+	}
+	for _, v := range e.errByComp {
+		if v != "" {
+			e.lastErr = v
+			return
+		}
+	}
+	e.lastErr = ""
+}
+
+func (e *Engine) setCompError(comp, msg string) {
 	e.mu.Lock()
-	e.lastErr = msg
+	e.setCompErrorLocked(comp, msg)
 	fn := e.eventLog
 	e.mu.Unlock()
 	if msg != "" && fn != nil {
-		fn("error", "engine", "error", map[string]any{"error": msg})
+		fn("error", comp, "error", map[string]any{"error": msg})
 	}
+}
+
+func (e *Engine) clearCompError(comp string) {
+	e.mu.Lock()
+	e.setCompErrorLocked(comp, "")
+	e.mu.Unlock()
+}
+
+// SetError records a diagnostic message surfaced in status responses.
+func (e *Engine) SetError(msg string) {
+	if strings.HasPrefix(msg, "ETW ") {
+		e.setCompError("etw", msg)
+		return
+	}
+	e.setCompError("engine", msg)
 }
 
 func (e *Engine) statusPayload() ipc.StatusPayload {
@@ -1542,19 +1769,7 @@ func (e *Engine) statusPayload() ipc.StatusPayload {
 	topBytes := e.topAppBytes
 	socialFlag := e.cfg.SocialVideo
 	customHosts := append([]string(nil), e.cfg.CustomVideoDomains...)
-	e.mu.Unlock()
-
-	var suggestedHosts []string
-	if dnsSrv != nil {
-		suggestedHosts = pickSuggestedVideoHosts(
-			dnsSrv.CachedDomains(now),
-			pacproxy.BuildSuffixes(socialFlag, customHosts),
-			5,
-		)
-	}
-	shields := activePolicyShields(winapi.NewWindowsRegistry())
-	e.mu.Lock()
-	t2Dec := tier2.Evaluate(tier2.GateInput{
+	t2In := tier2.GateInput{
 		OptIn:           e.cfg.Tier2OptIn,
 		HVCIEnabled:     hvciOn,
 		AntiCheatActive: acActive,
@@ -1562,8 +1777,40 @@ func (e *Engine) statusPayload() ipc.StatusPayload {
 		ExpectedSHA256:  e.cfg.Tier2ExpectedSHA256,
 		RateMbps:        e.cfg.PACCapMbps,
 		MTU:             pathMTU,
-	})
+	}
+	sugCached := e.cachedSugHosts
+	sugFresh := now.Sub(e.cachedSugHostsAt) < 15*time.Second
+	shields := e.cachedShields
+	shieldsFresh := now.Sub(e.cachedShieldsAt) < 30*time.Second
+	browserWired := e.cachedPACWired
+	wiredFresh := now.Sub(e.cachedPACWiredAt) < 15*time.Second
+	lanIP := e.cachedLANIP
+	lanIPFresh := now.Sub(e.cachedLANIPAt) < 30*time.Second
 	e.mu.Unlock()
+
+	var suggestedHosts []string
+	if sugFresh {
+		suggestedHosts = append([]string(nil), sugCached...)
+	} else if dnsSrv != nil {
+		suggestedHosts = pickSuggestedVideoHosts(
+			dnsSrv.CachedDomains(now),
+			pacproxy.BuildSuffixes(socialFlag, customHosts),
+			5,
+		)
+		e.mu.Lock()
+		e.cachedSugHosts = append([]string(nil), suggestedHosts...)
+		e.cachedSugHostsAt = now
+		e.mu.Unlock()
+	}
+	if !shieldsFresh {
+		shields = activePolicyShields(winapi.NewWindowsRegistry())
+		e.mu.Lock()
+		e.cachedShields = append([]string(nil), shields...)
+		e.cachedShieldsAt = now
+		e.mu.Unlock()
+	}
+	// Evaluate Tier 2 gate (disk Lstat/SHA-256 read) outside e.mu so polls never stall engine locks.
+	t2Dec := tier2.Evaluate(t2In)
 
 	var dnsQueries, dnsBlocked, dnsCacheHits uint64
 	if dnsSrv != nil {
@@ -1581,9 +1828,14 @@ func (e *Engine) statusPayload() ipc.StatusPayload {
 		bulkCap = ps.BulkCapMbps
 		e.savings.UpdateVideo(ps.PacedBytes, ps.SavedEstBytes, ps.ActiveTunnels, ps.LiveMbps, ps.CapMbps)
 	}
-	browserWired := false
-	if pacOn {
+	if pacOn && !wiredFresh {
 		browserWired = winapi.IsBrowserPACWired(winapi.NewWindowsRegistry())
+		e.mu.Lock()
+		e.cachedPACWired = browserWired
+		e.cachedPACWiredAt = now
+		e.mu.Unlock()
+	} else if !pacOn {
+		browserWired = false
 	}
 	savSnap := e.savings.Snapshot()
 	win, _ := ledger.MonthlyCycle(now, renewalDay)
@@ -1595,7 +1847,7 @@ func (e *Engine) statusPayload() ipc.StatusPayload {
 	var peerBytes int64
 	var peerCount int
 	if e.syncAgg != nil {
-		peerBytes, peerCount = e.syncAgg.Summary(deviceID)
+		peerBytes, peerCount = e.syncAgg.Summary(e.resolvedDeviceID(deviceID))
 	}
 	effectiveUsed := budget.EffectiveUsed(used+peerBytes, activeOffset)
 	var dailyAllow int64
@@ -1615,7 +1867,14 @@ func (e *Engine) statusPayload() ipc.StatusPayload {
 	famRep := familyguard.Evaluate(snapsCopy, cycleKey, used+peerBytes, activeOffset, dailyAllow)
 	famRep.LANDNSActive = lanDNS && dnsOn
 	if famRep.LANDNSActive || famRep.AlertLevel != "" || famRep.StrictBudget {
-		famRep.LANIP = familyguard.DetectLANIPv4()
+		if !lanIPFresh {
+			lanIP = familyguard.DetectLANIPv4()
+			e.mu.Lock()
+			e.cachedLANIP = lanIP
+			e.cachedLANIPAt = now
+			e.mu.Unlock()
+		}
+		famRep.LANIP = lanIP
 	}
 	e.mu.Lock()
 	schedRule := schedule.Rule{
@@ -1962,9 +2221,11 @@ func (e *Engine) takeSnapshot(ctx context.Context) {
 	if shouldPrune {
 		if err := e.store.PruneOlderThan(ctx, ledger.PruneCutoff(now)); err == nil {
 			if info, sErr := os.Stat(cfgSnap.DBPath() + "-wal"); sErr == nil && info.Size() > (256<<10) {
-				_ = e.store.CheckpointTruncate(ctx)
-			} else {
-				_ = e.store.Checkpoint(ctx)
+				if cErr := e.store.CheckpointTruncate(ctx); cErr != nil {
+					e.logEvent("warn", "sqlite", "wal_checkpoint_failed", map[string]any{"op": "truncate", "error": cErr.Error()})
+				}
+			} else if cErr := e.store.Checkpoint(ctx); cErr != nil {
+				e.logEvent("warn", "sqlite", "wal_checkpoint_failed", map[string]any{"op": "passive", "error": cErr.Error()})
 			}
 			e.mu.Lock()
 			e.lastPruneDay = dayKey
@@ -1999,7 +2260,9 @@ func (e *Engine) takeSnapshot(ctx context.Context) {
 	} else if !pauseWrites {
 		// Truncate SQLite WAL back to 0 bytes once it grows past 256 KiB (PASSIVE alone leaves file size unchanged).
 		if info, sErr := os.Stat(cfgSnap.DBPath() + "-wal"); sErr == nil && info.Size() > (256<<10) {
-			_ = e.store.CheckpointTruncate(ctx)
+			if cErr := e.store.CheckpointTruncate(ctx); cErr != nil {
+				e.logEvent("warn", "sqlite", "wal_checkpoint_failed", map[string]any{"op": "truncate", "error": cErr.Error()})
+			}
 		}
 	}
 
@@ -2014,13 +2277,13 @@ func (e *Engine) takeSnapshot(ctx context.Context) {
 	}
 
 	e.mu.Lock()
-	e.lastUsedBytes = total
+	if e.cfg.RenewalDay == cfgSnap.RenewalDay {
+		e.lastUsedBytes = total
+	}
 	e.lastAdapters = len(current)
 	e.lastMetered = meteredCount
 	e.lastSnapshotUnix = now.Unix()
-	if !(e.etw != nil && !e.etwActive && strings.HasPrefix(e.lastErr, "ETW ")) {
-		e.lastErr = ""
-	}
+	e.setCompErrorLocked("engine", "")
 	pacSrv := e.pac
 	paused := e.pauseForGames
 	baseCap := e.cfg.PACCapMbps
@@ -2127,7 +2390,7 @@ func (e *Engine) takeSnapshot(ctx context.Context) {
 		}
 		var peerB int64
 		if e.syncAgg != nil {
-			peerB, _ = e.syncAgg.Summary(deviceID)
+			peerB, _ = e.syncAgg.Summary(e.resolvedDeviceID(deviceID))
 		}
 		effUsedNow := budget.EffectiveUsed(total+peerB, activeOff)
 		if effUsedNow < 0 {
@@ -2163,7 +2426,6 @@ func (e *Engine) takeSnapshot(ctx context.Context) {
 	dnsSrvNow := e.dns
 	dnsIsActive := e.dnsActive
 	dnsEnabledNow := e.cfg.DNSEnabled
-	dnsCfgNow := e.cfg
 	dnsFac := e.dnsFactory
 	runCtx := e.runCtx
 	e.mu.Unlock()
@@ -2177,11 +2439,25 @@ func (e *Engine) takeSnapshot(ctx context.Context) {
 		e.autoLearnSafeVideoHosts(now, dnsSrvNow)
 	}
 	if dnsEnabledNow && !dnsIsActive && dnsFac != nil && runCtx != nil {
-		if newDNS, dErr := dnsFac(dnsCfgNow); dErr == nil {
-			if sErr := e.startDNS(runCtx, newDNS); sErr == nil {
-				e.SetError("")
-				e.logEvent("info", "dns", "dns_restart", map[string]any{"ok": true})
+		if e.cfgMu.TryLock() {
+			e.mu.Lock()
+			stillEnabled := e.cfg.DNSEnabled
+			stillInactive := !e.dnsActive
+			inFlight := e.dns != nil && e.dnsDone != nil
+			curCfg := e.cfg
+			fac := e.dnsFactory
+			rCtx := e.runCtx
+			e.mu.Unlock()
+			if stillEnabled && stillInactive && !inFlight && fac != nil && rCtx != nil {
+				e.stopDNSAndWait()
+				if newDNS, dErr := fac(curCfg); dErr == nil {
+					if sErr := e.startDNS(rCtx, newDNS); sErr == nil {
+						e.clearCompError("dns")
+						e.logEvent("info", "dns", "dns_restart", map[string]any{"ok": true})
+					}
+				}
 			}
+			e.cfgMu.Unlock()
 		}
 	}
 
@@ -2383,7 +2659,7 @@ func (e *Engine) computeEffectiveVideoCap(now time.Time, deviceUsed int64) float
 		}
 		var peerBytes int64
 		if e.syncAgg != nil {
-			peerBytes, _ = e.syncAgg.Summary(cfg.DeviceID)
+			peerBytes, _ = e.syncAgg.Summary(e.resolvedDeviceID(cfg.DeviceID))
 		}
 		effUsed := budget.EffectiveUsed(deviceUsed+peerBytes, activeOff)
 		if cfg.AutoQuality {
@@ -2421,22 +2697,43 @@ func (e *Engine) computeEffectiveVideoCap(now time.Time, deviceUsed int64) float
 	return targetCap
 }
 
+func (e *Engine) resolvedDeviceID(raw string) string {
+	devID := strings.TrimSpace(raw)
+	if devID != "" {
+		return devID
+	}
+	if hn, err := os.Hostname(); err == nil && strings.TrimSpace(hn) != "" {
+		return strings.TrimSpace(hn)
+	}
+	return "windows-pc"
+}
+
 func (e *Engine) reloadPAC(cfgCopy config.Config) error {
+	return e.reloadPACInternal(cfgCopy, false)
+}
+
+func (e *Engine) restorePAC(cfgCopy config.Config) error {
+	return e.reloadPACInternal(cfgCopy, true)
+}
+
+func (e *Engine) reloadPACInternal(cfgCopy config.Config, force bool) error {
+	e.pacReloadMu.Lock()
+	defer e.pacReloadMu.Unlock()
 	e.mu.Lock()
 	pacActive := e.pacActive
-	pacCancel := e.pacCancel
 	pacFac := e.pacFactory
 	parent := e.runCtx
+	prevPAC := e.pac
 	e.mu.Unlock()
-	if !pacActive || pacFac == nil || parent == nil {
+	if (!pacActive && !force) || pacFac == nil || parent == nil {
 		return nil
 	}
-	if pacCancel != nil {
-		pacCancel()
-	}
+	e.stopPACAndWait()
 	var lastErr error
 	for attempt := 0; attempt < 3; attempt++ {
-		time.Sleep(150 * time.Millisecond)
+		if attempt > 0 {
+			time.Sleep(150 * time.Millisecond)
+		}
 		newPAC, err := pacFac(cfgCopy)
 		if err != nil {
 			lastErr = err
@@ -2454,8 +2751,10 @@ func (e *Engine) reloadPAC(cfgCopy config.Config) error {
 		return nil
 	}
 	e.mu.Lock()
-	e.pacActive = false
-	e.pac = nil
+	if e.pac == nil || e.pac == prevPAC {
+		e.pacActive = false
+		e.pac = nil
+	}
 	e.mu.Unlock()
 	return lastErr
 }
@@ -2480,28 +2779,41 @@ func pruneOldDiagnostics(dataDir string, cutoff time.Time) {
 }
 
 func (e *Engine) ensureFamilySnapsLoaded() {
+	e.familyLoadMu.Lock()
+	defer e.familyLoadMu.Unlock()
 	e.mu.Lock()
 	if e.loadedFamilySnaps {
 		e.mu.Unlock()
 		return
 	}
-	e.loadedFamilySnaps = true
 	st := e.store
 	e.mu.Unlock()
 	if st == nil {
+		e.mu.Lock()
+		e.loadedFamilySnaps = true
+		e.mu.Unlock()
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	raw, ok, err := st.GetMeta(ctx, metaFamilySnapshots)
 	cancel()
-	if err != nil || !ok || raw == "" {
+	if err != nil {
+		// Leave loadedFamilySnaps false so transient SQLite errors retry on next call.
 		return
 	}
-	if snaps, pErr := familyguard.ParseSnapshots(raw); pErr == nil {
-		e.mu.Lock()
-		e.familySnaps = snaps
-		e.mu.Unlock()
+	var loaded []familyguard.Snapshot
+	if ok && raw != "" {
+		if snaps, pErr := familyguard.ParseSnapshots(raw); pErr == nil {
+			loaded = snaps
+		}
 	}
+	e.mu.Lock()
+	for _, s := range e.familySnaps {
+		loaded = familyguard.AppendSnapshot(loaded, s)
+	}
+	e.familySnaps = loaded
+	e.loadedFamilySnaps = true
+	e.mu.Unlock()
 }
 
 func (e *Engine) recordFamilySnapshot(s familyguard.Snapshot) {
@@ -2533,6 +2845,7 @@ func (e *Engine) recordPIDName(pid uint32) {
 		e.pidMu.Unlock()
 		return
 	}
+	epoch := e.pidEpoch
 	fn := e.resolvePIDFn
 	e.pidMu.Unlock()
 	if fn == nil {
@@ -2540,7 +2853,7 @@ func (e *Engine) recordPIDName(pid uint32) {
 	}
 	if name := fn(pid); name != "" {
 		e.pidMu.Lock()
-		if len(e.pidNames) < 512 {
+		if e.pidEpoch == epoch && len(e.pidNames) < 512 {
 			e.pidNames[pid] = name
 		}
 		e.pidMu.Unlock()
@@ -2556,6 +2869,7 @@ func (e *Engine) cachedPIDName(pid uint32) string {
 
 func (e *Engine) resetPIDNames() {
 	e.pidMu.Lock()
+	e.pidEpoch++
 	if e.pidNames != nil {
 		clear(e.pidNames)
 	}
@@ -2584,8 +2898,12 @@ func saveCounters(ctx context.Context, st *sqlite.Store, list []accounting.NICCo
 }
 
 func (e *Engine) autoLearnSafeVideoHosts(now time.Time, dnsSrv *dnsproxy.Proxy) {
+	if !e.cfgMu.TryLock() {
+		return
+	}
+	defer e.cfgMu.Unlock()
 	e.mu.Lock()
-	if !e.cfg.PACEnabled || len(e.cfg.CustomVideoDomains) >= maxAutoLearnedVideoHosts {
+	if e.pauseForGames || !e.cfg.PACEnabled || len(e.cfg.CustomVideoDomains) >= maxAutoLearnedVideoHosts {
 		e.mu.Unlock()
 		return
 	}
@@ -2605,10 +2923,14 @@ func (e *Engine) autoLearnSafeVideoHosts(now time.Time, dnsSrv *dnsproxy.Proxy) 
 	}
 	if err := e.reloadPAC(cfgCopy); err != nil {
 		_ = config.Save(cfgPath, prevCfg)
+		if prevCfg.PACEnabled {
+			_ = e.restorePAC(prevCfg)
+		}
 		return
 	}
 	e.mu.Lock()
 	e.cfg = cfgCopy
+	e.cachedSugHostsAt = time.Time{}
 	e.mu.Unlock()
 }
 

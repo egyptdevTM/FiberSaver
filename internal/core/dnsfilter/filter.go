@@ -178,7 +178,9 @@ func (f *Filter) LoadAdblock(r io.Reader) (blockedCount, allowCount int, err err
 			continue
 		}
 		if strings.HasPrefix(line, "0.0.0.0 ") || strings.HasPrefix(line, "0.0.0.0\t") ||
-			strings.HasPrefix(line, "127.0.0.1 ") || strings.HasPrefix(line, "127.0.0.1\t") {
+			strings.HasPrefix(line, "127.0.0.1 ") || strings.HasPrefix(line, "127.0.0.1\t") ||
+			strings.HasPrefix(line, ":: ") || strings.HasPrefix(line, "::\t") ||
+			strings.HasPrefix(line, "::1 ") || strings.HasPrefix(line, "::1\t") {
 			if i := strings.IndexByte(line, '#'); i >= 0 {
 				line = line[:i]
 			}
@@ -193,7 +195,10 @@ func (f *Filter) LoadAdblock(r io.Reader) (blockedCount, allowCount int, err err
 			}
 			continue
 		}
-		if !strings.ContainsAny(line, " /\\$*?=:;#") {
+		if !strings.ContainsAny(line, " /\\$*?=:;#@") {
+			if _, err := netip.ParseAddr(line); err == nil {
+				continue
+			}
 			if dom := normalizeDomain(line); dom != "" {
 				rawBlock = append(rawBlock, dom)
 			}
@@ -226,11 +231,14 @@ func (f *Filter) Stats() (blockedCount, allowCount int) {
 
 // Check classifies a DNS query domain while honoring LAN bypass and exceptions.
 func (f *Filter) Check(rawDomain string) ForwardAction {
+	if strings.Trim(strings.ToLower(strings.TrimSpace(rawDomain)), ".") == "local" {
+		return ActionBypassLAN
+	}
 	dom := normalizeDomain(rawDomain)
 	if dom == "" {
 		return ActionForward
 	}
-	if strings.HasSuffix(dom, ".local") || dom == "local" ||
+	if strings.HasSuffix(dom, ".local") ||
 		strings.HasSuffix(dom, ".home.arpa") || dom == "home.arpa" {
 		return ActionBypassLAN
 	}
@@ -260,13 +268,14 @@ func extractAdblockDomain(s string) string {
 	}
 	if i := strings.IndexByte(s, '$'); i >= 0 {
 		modStr := strings.ToLower(strings.TrimSpace(s[i+1:]))
-		if modStr != "" {
-			for _, part := range strings.Split(modStr, ",") {
-				switch strings.TrimSpace(part) {
-				case "important", "all", "third-party", "3p", "document", "doc":
-				default:
-					return ""
-				}
+		if modStr == "" {
+			return ""
+		}
+		for _, part := range strings.Split(modStr, ",") {
+			switch strings.TrimSpace(part) {
+			case "important", "all", "third-party", "3p", "document", "doc":
+			default:
+				return ""
 			}
 		}
 		s = s[:i]

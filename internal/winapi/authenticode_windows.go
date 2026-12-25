@@ -1,9 +1,10 @@
-//go:build windows
+//go:build windows && (amd64 || arm64)
 
 package winapi
 
 import (
 	"fmt"
+	"runtime"
 	"strings"
 	"unsafe"
 
@@ -50,8 +51,7 @@ func VerifyAuthenticode(path, requiredSubject string) (string, error) {
 		RevocationChecks:            windows.WTD_REVOKE_WHOLECHAIN,
 		UnionChoice:                 windows.WTD_CHOICE_FILE,
 		FileOrCatalogOrBlobOrSgnrOrCert: unsafe.Pointer(&fileInfo),
-		StateAction:                 windows.WTD_STATEACTION_VERIFY,
-		ProvFlags:                   windows.WTD_CACHE_ONLY_URL_RETRIEVAL,
+		StateAction:                     windows.WTD_STATEACTION_VERIFY,
 	}
 	action := windows.WINTRUST_ACTION_GENERIC_VERIFY_V2
 	r1, _, _ := procWinVerifyTrust.Call(0, uintptr(unsafe.Pointer(&action)), uintptr(unsafe.Pointer(&trustData)))
@@ -148,6 +148,8 @@ func readSignerSubject(pathPtr *uint16) (string, error) {
 		uintptr(unsafe.Pointer(&certInfo)),
 		0,
 	)
+	runtime.KeepAlive(siBuf)
+	runtime.KeepAlive(&certInfo)
 	if ctxPtr == 0 {
 		return "", fmt.Errorf("signer certificate not found in signature store")
 	}

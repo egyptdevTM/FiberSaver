@@ -128,9 +128,17 @@ func (s *Store) InitSchema(ctx context.Context) error {
 		var cid, notNull, pk int
 		var name, colType string
 		var dflt sql.NullString
-		if err := rows.Scan(&cid, &name, &colType, &notNull, &dflt, &pk); err == nil && name == "app_name" {
+		if err := rows.Scan(&cid, &name, &colType, &notNull, &dflt, &pk); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("scan usage_5m schema: %w", err)
+		}
+		if name == "app_name" {
 			hasAppName = true
 		}
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return fmt.Errorf("iterate usage_5m schema: %w", err)
 	}
 	_ = rows.Close()
 	if !hasAppName {

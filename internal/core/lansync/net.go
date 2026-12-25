@@ -2,6 +2,7 @@ package lansync
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
@@ -32,18 +33,24 @@ func ServeUDP(ctx context.Context, port int, token string, agg *Aggregator) erro
 	}
 	defer func() { _ = pc.Close() }()
 
+	done := make(chan struct{})
+	defer close(done)
 	go func() {
-		<-ctx.Done()
-		_ = pc.Close()
+		select {
+		case <-ctx.Done():
+			_ = pc.Close()
+		case <-done:
+		}
 	}()
 
 	buf := make([]byte, maxSyncDatagram)
 	for {
 		n, addr, err := pc.ReadFrom(buf)
 		if err != nil {
-			if ctx.Err() != nil {
+			if ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
 				return nil
 			}
+			time.Sleep(5 * time.Millisecond)
 			continue
 		}
 		udpAddr, ok := addr.(*net.UDPAddr)

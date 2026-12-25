@@ -25,8 +25,12 @@ var (
 	prefixNAT64      = netip.MustParsePrefix("64:ff9b::/96")
 	prefixLocalNAT64 = netip.MustParsePrefix("64:ff9b:1::/48")
 	prefix6to4       = netip.MustParsePrefix("2002::/16")
+	prefixTeredo     = netip.MustParsePrefix("2001::/32")
 	prefixDoc6       = netip.MustParsePrefix("2001:db8::/32")
 	prefixDiscard6   = netip.MustParsePrefix("100::/64")
+	prefixCompat6    = netip.MustParsePrefix("::/96")
+	prefixSIIT6      = netip.MustParsePrefix("::ffff:0:0:0/96")
+	prefixSiteLocal6 = netip.MustParsePrefix("fec0::/10")
 	addrBroadcast    = netip.MustParseAddr("255.255.255.255")
 )
 
@@ -53,6 +57,8 @@ func IsWANAddress(addr netip.Addr) bool {
 			prefixReserved.Contains(unmapped) {
 			return false
 		}
+	} else if prefixCompat6.Contains(unmapped) || prefixSiteLocal6.Contains(unmapped) {
+		return false
 	}
 	return true
 }
@@ -79,8 +85,12 @@ func IsPublicSSRFTarget(addr netip.Addr) bool {
 	if prefixNAT64.Contains(unmapped) ||
 		prefixLocalNAT64.Contains(unmapped) ||
 		prefix6to4.Contains(unmapped) ||
+		prefixTeredo.Contains(unmapped) ||
 		prefixDoc6.Contains(unmapped) ||
-		prefixDiscard6.Contains(unmapped) {
+		prefixDiscard6.Contains(unmapped) ||
+		prefixSIIT6.Contains(unmapped) ||
+		prefixCompat6.Contains(unmapped) ||
+		prefixSiteLocal6.Contains(unmapped) {
 		return false
 	}
 	return true

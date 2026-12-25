@@ -129,8 +129,10 @@ func parseSNIExtension(data []byte) (string, bool, error) {
 		}
 		name := string(list[:nameLen])
 		list = list[nameLen:]
-		if nameType == tlsNameTypeHost && name != "" {
-			return strings.ToLower(strings.TrimSuffix(name, ".")), true, nil
+		if nameType == tlsNameTypeHost {
+			if clean := strings.ToLower(strings.TrimRight(name, ".")); clean != "" {
+				return clean, true, nil
+			}
 		}
 	}
 	return "", false, nil

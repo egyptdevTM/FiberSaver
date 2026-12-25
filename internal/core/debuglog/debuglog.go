@@ -116,7 +116,11 @@ func (l *Logger) Log(level, component, event string, fields map[string]any) {
 	}
 	if l.size+int64(len(raw)) > l.maxSize {
 		if err := l.rotateLocked(); err != nil {
-			return
+			// Re-open or keep existing file rather than silently dropping logs forever on Windows sharing violation.
+			_ = l.ensureOpenLocked()
+			if l.file == nil {
+				return
+			}
 		}
 	}
 	n, err := l.file.Write(raw)
@@ -185,36 +189,165 @@ func redactFields(in map[string]any) map[string]any {
 			out[k] = "[REDACTED]"
 			continue
 		}
-		if s, ok := v.(string); ok {
-			out[k] = scrubSecretValue(s)
-			continue
-		}
-		out[k] = v
+		out[k] = redactValue(v)
 	}
 	return out
 }
 
+func redactValue(v any) any {
+	switch t := v.(type) {
+	case string:
+		return scrubSecretValue(t)
+	case map[string]any:
+		return redactFields(t)
+	case map[string]string:
+		out := make(map[string]string, len(t))
+		for k, s := range t {
+			if isSensitiveKey(k) {
+				out[k] = "[REDACTED]"
+			} else {
+				out[k] = scrubSecretValue(s)
+			}
+		}
+		return out
+	case []any:
+		out := make([]any, len(t))
+		for i, el := range t {
+			out[i] = redactValue(el)
+		}
+		return out
+	case []string:
+		out := make([]string, len(t))
+		for i, s := range t {
+			out[i] = scrubSecretValue(s)
+		}
+		return out
+	case error:
+		if t == nil {
+			return nil
+		}
+		return scrubSecretValue(t.Error())
+	case fmt.Stringer:
+		if t == nil {
+			return nil
+		}
+		return scrubSecretValue(t.String())
+	default:
+		return v
+	}
+}
+
+// indexASCIIFold finds needle (lowercase pure ASCII) inside s[from:] without
+// changing UTF-8 byte lengths (avoids panics on runes like 'İ' U+0130).
+func indexASCIIFold(s, needle string, from int) int {
+	n := len(needle)
+	if n == 0 || from < 0 || from+n > len(s) {
+		return -1
+	}
+	for i := from; i+n <= len(s); i++ {
+		match := true
+		for j := 0; j < n; j++ {
+			b := s[i+j]
+			if b >= 'A' && b <= 'Z' {
+				b += 'a' - 'A'
+			}
+			if b != needle[j] {
+				match = false
+				break
+			}
+		}
+		if match {
+			return i
+		}
+	}
+	return -1
+}
+
+func isSecretStopChar(b byte) bool {
+	return b == ' ' || b == '\t' || b == '\r' || b == '\n' || b == '"' || b == '\'' || b == '&' || b == ';' || b == '#'
+}
+
 func scrubSecretValue(s string) string {
-	for _, p := range []string{"ghp_", "github_pat_", "Bearer "} {
-		if i := strings.Index(s, p); i >= 0 {
-			end := i + len(p)
-			for end < len(s) && s[end] != ' ' && s[end] != '"' && s[end] != '&' && s[end] != ';' {
+	// Scrub URL userinfo credentials (scheme://user:pass@host) using LastIndexByte('@').
+	for idx := 0; idx < len(s); {
+		pos := strings.Index(s[idx:], "://")
+		if pos < 0 {
+			break
+		}
+		start := idx + pos + 3
+		end := start
+		for end < len(s) && s[end] != '/' && s[end] != '?' && s[end] != '#' && !isSecretStopChar(s[end]) {
+			end++
+		}
+		if at := strings.LastIndexByte(s[start:end], '@'); at >= 0 {
+			s = s[:start] + "[REDACTED]@" + s[start+at+1:]
+			idx = start + len("[REDACTED]@")
+			continue
+		}
+		idx = start
+	}
+	for _, p := range []string{"bearer", "basic"} {
+		searchFrom := 0
+		for searchFrom < len(s) {
+			i := indexASCIIFold(s, p, searchFrom)
+			if i < 0 {
+				break
+			}
+			after := i + len(p)
+			if after >= len(s) || (s[after] != ' ' && s[after] != '\t') {
+				searchFrom = after
+				continue
+			}
+			valStart := after
+			for valStart < len(s) && (s[valStart] == ' ' || s[valStart] == '\t') {
+				valStart++
+			}
+			end := valStart
+			for end < len(s) && !isSecretStopChar(s[end]) {
 				end++
 			}
-			s = s[:i] + p + "[REDACTED]" + s[end:]
+			if end == valStart || s[valStart:end] == "[REDACTED]" {
+				searchFrom = end
+				continue
+			}
+			s = s[:valStart] + "[REDACTED]" + s[end:]
+			searchFrom = valStart + len("[REDACTED]")
+		}
+	}
+	for _, p := range []string{"ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "token=", "password=", "api_key=", "secret="} {
+		searchFrom := 0
+		for searchFrom < len(s) {
+			i := indexASCIIFold(s, p, searchFrom)
+			if i < 0 {
+				break
+			}
+			valStart := i + len(p)
+			end := valStart
+			for end < len(s) && !isSecretStopChar(s[end]) {
+				end++
+			}
+			if end == valStart || s[valStart:end] == "[REDACTED]" {
+				searchFrom = end
+				continue
+			}
+			s = s[:valStart] + "[REDACTED]" + s[end:]
+			searchFrom = valStart + len("[REDACTED]")
 		}
 	}
 	return s
 }
 
 func isSensitiveKey(k string) bool {
-	low := strings.ToLower(strings.TrimSpace(k))
-	for _, needle := range []string{"token", "secret", "password", "passwd", "authorization", "cookie", "apikey", "api_key", "private_key"} {
-		if strings.Contains(low, needle) {
+	norm := strings.NewReplacer("-", "", "_", "", " ", "").Replace(strings.ToLower(strings.TrimSpace(k)))
+	for _, needle := range []string{
+		"token", "secret", "password", "passwd", "authorization",
+		"cookie", "apikey", "privatekey", "session", "credential", "jwt",
+	} {
+		if strings.Contains(norm, needle) {
 			return true
 		}
 	}
-	return low == "key" || low == "auth"
+	return norm == "key" || norm == "auth"
 }
 
 // ReadTail returns up to limit recent entries matching optional component/event filters.

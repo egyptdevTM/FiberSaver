@@ -69,7 +69,9 @@ func (c *Checker) Check(ctx context.Context, manifestURL, currentVersion string)
 	}
 	req.Header.Set("User-Agent", "FiberSaver/"+currentVersion)
 
-	resp, err := c.httpClient().Do(req)
+	client := c.httpClient()
+	defer client.CloseIdleConnections()
+	resp, err := client.Do(req)
 	if err != nil {
 		return CheckResult{}, fmt.Errorf("fetch update manifest: %w", err)
 	}
@@ -104,7 +106,7 @@ func (c *Checker) Check(ctx context.Context, manifestURL, currentVersion string)
 		return CheckResult{}, fmt.Errorf("invalid manifest download_url: %w", err)
 	}
 	if name := strings.TrimSpace(m.AssetName); name != "" {
-		if strings.ContainsAny(name, `/\`) || name == "." || name == ".." || strings.Contains(name, "..") {
+		if !isSafeAssetName(name) {
 			return CheckResult{}, fmt.Errorf("update manifest asset_name contains unsafe path characters")
 		}
 	}
@@ -136,6 +138,25 @@ func VerifySHA256(r io.Reader, expectedHex string) error {
 		return fmt.Errorf("SHA-256 mismatch: got %s, want %s", got, want)
 	}
 	return nil
+}
+
+func isSafeAssetName(name string) bool {
+	if strings.ContainsAny(name, `/\:<>|"?*`) || name == "." || name == ".." || strings.Contains(name, "..") || strings.HasSuffix(name, ".") {
+		return false
+	}
+	for _, r := range name {
+		if r < 32 {
+			return false
+		}
+	}
+	base := strings.ToUpper(strings.TrimRight(strings.Split(name, ".")[0], " "))
+	switch base {
+	case "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$",
+		"COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+		"LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9":
+		return false
+	}
+	return true
 }
 
 func parseSHA256Hex(raw string) (string, error) {
@@ -193,6 +214,14 @@ func parseCoreSemver(v string) ([3]int, error) {
 		return out, fmt.Errorf("expected major.minor.patch")
 	}
 	for i, p := range parts {
+		if p == "" {
+			return out, fmt.Errorf("invalid numeric component %q", p)
+		}
+		for j := 0; j < len(p); j++ {
+			if p[j] < '0' || p[j] > '9' {
+				return out, fmt.Errorf("invalid numeric component %q", p)
+			}
+		}
 		n, err := strconv.Atoi(p)
 		if err != nil || n < 0 {
 			return out, fmt.Errorf("invalid numeric component %q", p)

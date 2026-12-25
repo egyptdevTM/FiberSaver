@@ -3,6 +3,7 @@ package policy
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -389,6 +390,9 @@ func ValidateValue(id string, value uint32) error {
 	if spec.ID == "windows_telemetry" && value > 3 {
 		return fmt.Errorf("windows_telemetry must be 0..3, got %d", value)
 	}
+	if (spec.ID == "do_max_bg_kbps" || spec.ID == "do_max_fg_kbps" || spec.ID == "bits_max_kbps" || spec.ID == "bits_max_off_kbps") && value > 10_000_000 {
+		return fmt.Errorf("%s must be <= 10000000 kbps, got %d", spec.ID, value)
+	}
 	return nil
 }
 
@@ -467,9 +471,30 @@ func LoadBackup(path string) (Backup, error) {
 	if path == "" {
 		return Backup{}, fmt.Errorf("backup path must not be empty")
 	}
-	data, err := os.ReadFile(path)
+	const maxBackupBytes = 1 << 20
+	fi, err := os.Lstat(path)
 	if err != nil {
 		return Backup{}, fmt.Errorf("read backup: %w", err)
+	}
+	if !fi.Mode().IsRegular() || fi.Size() > maxBackupBytes {
+		return Backup{}, fmt.Errorf("backup must be a regular file under 1 MiB")
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return Backup{}, fmt.Errorf("read backup: %w", err)
+	}
+	hfi, err := f.Stat()
+	if err != nil || !hfi.Mode().IsRegular() || hfi.Size() > maxBackupBytes {
+		_ = f.Close()
+		return Backup{}, fmt.Errorf("backup must be a regular file under 1 MiB")
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxBackupBytes+1))
+	_ = f.Close()
+	if err != nil {
+		return Backup{}, fmt.Errorf("read backup: %w", err)
+	}
+	if len(data) > maxBackupBytes {
+		return Backup{}, fmt.Errorf("backup exceeds 1 MiB limit")
 	}
 	var b Backup
 	if err := json.Unmarshal(data, &b); err != nil {
@@ -495,6 +520,13 @@ func validateBackup(b Backup) error {
 		}
 		if e.Hive != "HKLM" && e.Hive != "HKCU" {
 			return fmt.Errorf("backup entry %d has unsupported hive %q", i, e.Hive)
+		}
+		spec, ok := Find(e.PolicyID)
+		if !ok {
+			return fmt.Errorf("backup entry %d references unknown policy %q", i, e.PolicyID)
+		}
+		if !strings.EqualFold(e.Hive, spec.Hive) || !strings.EqualFold(e.Key, spec.Key) || !strings.EqualFold(e.ValueName, spec.ValueName) {
+			return fmt.Errorf("backup entry %d registry target does not match catalog for %q", i, e.PolicyID)
 		}
 		target := strings.ToUpper(e.Hive + `\` + e.Key + `\` + e.ValueName)
 		if _, dup := seen[target]; dup {

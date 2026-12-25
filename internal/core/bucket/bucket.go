@@ -102,7 +102,7 @@ func (b *TokenBucket) Evaluate(pktBytes int64, now time.Time) (Decision, error) 
 		b.tokens -= float64(pktBytes)
 		return Pass, nil
 	}
-	if b.queued+pktBytes <= b.queueLimit {
+	if pktBytes <= b.queueLimit-b.queued {
 		b.queued += pktBytes
 		return Queue, nil
 	}

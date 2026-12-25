@@ -75,7 +75,11 @@ func isLocalClientAddr(addr net.Addr) bool {
 		if err != nil {
 			return false
 		}
-		ip = net.ParseIP(host)
+		if na, pErr := netip.ParseAddr(host); pErr == nil {
+			na = na.Unmap()
+			return na.IsLoopback() || na.IsPrivate() || na.IsLinkLocalUnicast()
+		}
+		return false
 	}
 	if ip == nil {
 		return false
@@ -99,6 +103,7 @@ type Proxy struct {
 	dialer    net.Dialer
 	dohClient *http.Client
 	sem       chan struct{}
+	tcpSem    chan struct{}
 
 	cooldownMu      sync.Mutex
 	upstreamCoolMap map[string]time.Time
@@ -128,6 +133,9 @@ func New(cfg Config, filter *dnsfilter.Filter, cache *dnsfilter.DomainCache) (*P
 	if cache == nil {
 		cache = dnsfilter.NewDomainCache()
 	}
+	if isNonLoopbackListenAddr(cfg.ListenAddr) || isNonLoopbackListenAddr(cfg.ExtraListenAddr) {
+		cfg.AllowLANOnly = true
+	}
 	if len(cfg.LANUpstreams) == 0 {
 		cfg.LANUpstreams = cfg.Upstreams
 	}
@@ -138,6 +146,7 @@ func New(cfg Config, filter *dnsfilter.Filter, cache *dnsfilter.DomainCache) (*P
 		respCache:       newRespCache(),
 		dialer:          net.Dialer{Timeout: cfg.Timeout},
 		sem:             make(chan struct{}, maxConcurrentDNS),
+		tcpSem:          make(chan struct{}, maxConcurrentDNS/2),
 		upstreamCoolMap: make(map[string]time.Time),
 	}
 	p.dohClient = p.newDoHClient()
@@ -288,9 +297,9 @@ func (p *Proxy) serveTCP(ctx context.Context, listenAddr string, ready chan<- st
 			continue
 		}
 		select {
-		case p.sem <- struct{}{}:
+		case p.tcpSem <- struct{}{}:
 			go func() {
-				defer func() { <-p.sem }()
+				defer func() { <-p.tcpSem }()
 				p.handleTCPConn(ctx, conn)
 			}()
 		default:
@@ -298,6 +307,26 @@ func (p *Proxy) serveTCP(ctx context.Context, listenAddr string, ready chan<- st
 			_ = conn.Close()
 		}
 	}
+}
+
+func isNonLoopbackListenAddr(addr string) bool {
+	trimmed := strings.TrimSpace(addr)
+	if trimmed == "" {
+		return false
+	}
+	host, _, err := net.SplitHostPort(trimmed)
+	if err != nil {
+		return false
+	}
+	h := strings.Trim(strings.TrimSpace(host), "[]")
+	if h == "" {
+		return true
+	}
+	if ip, pErr := netip.ParseAddr(h); pErr == nil {
+		return !ip.Unmap().IsLoopback()
+	}
+	hl := strings.TrimSuffix(strings.ToLower(h), ".")
+	return hl != "localhost" && !strings.HasSuffix(hl, ".localhost")
 }
 
 func (p *Proxy) handleTCPConn(ctx context.Context, conn net.Conn) {
@@ -308,7 +337,10 @@ func (p *Proxy) handleTCPConn(ctx context.Context, conn net.Conn) {
 		p.errCount.Add(1)
 		return
 	}
-	_ = conn.SetDeadline(p.connDeadline(ctx))
+	dl := p.connDeadline(ctx)
+	_ = conn.SetDeadline(dl)
+	qCtx, qCancel := context.WithDeadline(ctx, dl)
+	defer qCancel()
 
 	var lenBuf [2]byte
 	if _, err := io.ReadFull(conn, lenBuf[:]); err != nil {
@@ -326,7 +358,7 @@ func (p *Proxy) handleTCPConn(ctx context.Context, conn net.Conn) {
 		return
 	}
 	p.queries.Add(1)
-	resp := p.ProcessQuery(ctx, req)
+	resp := p.ProcessQuery(qCtx, req)
 	if len(resp) == 0 || len(resp) > 65535 {
 		p.errCount.Add(1)
 		return
@@ -372,6 +404,10 @@ func (p *Proxy) handlePacket(ctx context.Context, pc net.PacketConn, client net.
 
 // ProcessQuery evaluates one raw DNS wire query and returns the wire response.
 func (p *Proxy) ProcessQuery(ctx context.Context, req []byte) []byte {
+	// Drop incoming DNS responses (QR=1) to prevent reflection/loops.
+	if len(req) >= dnsHeaderLen && (req[2]&0x80) != 0 {
+		return nil
+	}
 	domain, qEnd, err := ParseQuestionName(req)
 	if err != nil {
 		p.errCount.Add(1)
@@ -394,7 +430,8 @@ func (p *Proxy) ProcessQuery(ctx context.Context, req []byte) []byte {
 		qdCount := binary.BigEndian.Uint16(req[4:6])
 		qtype := parseQuestionType(req, qEnd)
 		qclass := parseQuestionClass(req, qEnd)
-		cacheableQuery := p.respCache != nil && qdCount == 1 && qtype != 0 && qclass == qclassIN
+		// Exclude CD=1 (DNSSEC Checking Disabled) so unvalidated answers never poison validating callers.
+		cacheableQuery := p.respCache != nil && qdCount == 1 && qtype != 0 && qclass == qclassIN && (req[3]&0x10) == 0
 		now := time.Now().UTC()
 		if cacheableQuery {
 			if hit, ok := p.respCache.get(req, domain, qtype, now); ok {
@@ -496,6 +533,14 @@ func (p *Proxy) forwardFailOpen(ctx context.Context, req []byte, qEnd int, domai
 		if err != nil || len(resp) < dnsHeaderLen {
 			p.markUpstreamFailed(upstream, time.Now().UTC())
 			continue
+		}
+		if binary.BigEndian.Uint16(req[4:6]) == 1 {
+			qt := parseQuestionType(req, qEnd)
+			qc := parseQuestionClass(req, qEnd)
+			if !matchesEchoedQuestion(resp, domain, qt, qc) {
+				p.markUpstreamFailed(upstream, time.Now().UTC())
+				continue
+			}
 		}
 		p.markUpstreamOK(upstream)
 		p.recordAnswers(resp, domain, time.Now().UTC())

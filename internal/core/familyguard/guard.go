@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"sort"
+	"strings"
 	"time"
 )
 
@@ -107,7 +109,7 @@ func Evaluate(snaps []Snapshot, cycleKey string, pcBytes, offsetBytes, dailyAllo
 	r.OtherDevicesBytes = otherTotal
 	r.OtherDevicesSharePct = sharePct
 	r.RouterURL = "http://192.168.1.1"
-	if dailyAllowanceBytes > 0 {
+	if dailyAllowanceBytes >= 0 {
 		r.DailyAllowanceGB = float64(dailyAllowanceBytes) / 1_000_000_000.0
 		if effectiveTotal > 0 && dailyAllowanceBytes < SafeHomeDailyBytes {
 			r.StrictBudget = true
@@ -120,6 +122,9 @@ func Evaluate(snaps []Snapshot, cycleKey string, pcBytes, offsetBytes, dailyAllo
 			cycleSnaps = append(cycleSnaps, s)
 		}
 	}
+	sort.SliceStable(cycleSnaps, func(i, j int) bool {
+		return cycleSnaps[i].UnixSec < cycleSnaps[j].UnixSec
+	})
 
 	if len(cycleSnaps) >= 2 {
 		latest := cycleSnaps[len(cycleSnaps)-1]
@@ -134,19 +139,19 @@ func Evaluate(snaps []Snapshot, cycleKey string, pcBytes, offsetBytes, dailyAllo
 		dt := latest.UnixSec - baseline.UnixSec
 		if dt > 0 {
 			r.DeltaHours = float64(dt) / 3600.0
-		}
-		ispDelta := latest.ISPBytes - baseline.ISPBytes
-		pcDelta := latest.PCBytes - baseline.PCBytes
-		if pcDelta < 0 {
-			pcDelta = 0
-		}
-		if ispDelta > 0 {
-			otherDelta := ispDelta - pcDelta
-			if otherDelta < 0 {
-				otherDelta = 0
+			ispDelta := latest.ISPBytes - baseline.ISPBytes
+			pcDelta := latest.PCBytes - baseline.PCBytes
+			if pcDelta < 0 {
+				pcDelta = 0
 			}
-			r.PCDeltaBytes = pcDelta
-			r.OtherDevicesDeltaBytes = otherDelta
+			if ispDelta > 0 {
+				otherDelta := ispDelta - pcDelta
+				if otherDelta < 0 {
+					otherDelta = 0
+				}
+				r.PCDeltaBytes = pcDelta
+				r.OtherDevicesDeltaBytes = otherDelta
+			}
 		}
 	}
 
@@ -183,7 +188,10 @@ func PickLANIPv4(ifaces []net.Interface, addrsFn func(net.Interface) ([]net.Addr
 	var best string
 	bestRank := 99
 	for _, iface := range ifaces {
-		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
+		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 || iface.Flags&net.FlagPointToPoint != 0 {
+			continue
+		}
+		if isVirtualInterfaceName(iface.Name) {
 			continue
 		}
 		addrs, err := addrsFn(iface)
@@ -216,6 +224,20 @@ func PickLANIPv4(ifaces []net.Interface, addrsFn func(net.Interface) ([]net.Addr
 		}
 	}
 	return best
+}
+
+func isVirtualInterfaceName(name string) bool {
+	low := strings.ToLower(strings.TrimSpace(name))
+	for _, tok := range []string{
+		"vethernet", "wsl", "docker", "vmware", "virtualbox", "vbox",
+		"hyper-v", "tailscale", "zerotier", "wireguard", "wintun",
+		"tap-", "tun", "proton", "cloudflarewarp", "warp", "npcap", "bluetooth",
+	} {
+		if strings.Contains(low, tok) {
+			return true
+		}
+	}
+	return false
 }
 
 // FormatGB formats bytes cleanly for compact banners (e.g. 18.4 GB).

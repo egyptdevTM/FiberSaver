@@ -5,6 +5,7 @@ package winapi
 import (
 	"fmt"
 	"os"
+	"runtime"
 	"strings"
 	"unsafe"
 
@@ -51,6 +52,9 @@ func SelfElevate(args []string) error {
 		0,
 		swShowNormal,
 	)
+	runtime.KeepAlive(verbPtr)
+	runtime.KeepAlive(exePtr)
+	runtime.KeepAlive(argPtr)
 	if r1 <= 32 {
 		return fmt.Errorf("UAC elevation failed (code %d): %w", r1, lastErr)
 	}

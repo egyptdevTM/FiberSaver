@@ -193,7 +193,7 @@
     <section class="card">
       <div class="kicker" data-i18n="quotaTitle">Monthly Quota</div>
       <div class="big" style="font-size:26px" id="quotaText">0.00 / 0 GB</div>
-      <div class="bar-bg" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="quotaProg">
+      <div class="bar-bg" role="progressbar" aria-label="Monthly quota used" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="quotaProg">
         <div class="bar-fill" id="quotaBar" style="width:0%"></div>
       </div>
       <div class="note" id="cycleText">-</div>
@@ -226,9 +226,9 @@
         <button type="button" data-profile="balanced" data-i18n="profBalanced">Balanced</button>
       </div>
       <div class="pills" style="margin-top:8px">
-        <button type="button" id="btnAutoQ" data-i18n="autoQ">Auto Quality</button>
-        <button type="button" id="btnSocial" data-i18n="socialVid">Social Video</button>
-        <button type="button" id="btnStudy" data-i18n="studyToggle">Study Block</button>
+        <button type="button" id="btnAutoQ" aria-pressed="false" data-i18n="autoQ">Auto Quality</button>
+        <button type="button" id="btnSocial" aria-pressed="false" data-i18n="socialVid">Social Video</button>
+        <button type="button" id="btnStudy" aria-pressed="false" data-i18n="studyToggle">Study Block</button>
       </div>
       <div class="note" style="margin-top:10px" id="statusHint">-</div>
     </section>
@@ -236,7 +236,7 @@
 
   <section class="card">
     <div class="kicker" data-i18n="topApps">Top Apps This Cycle</div>
-    <table aria-label="Top Apps">
+    <table aria-label="Top Apps" id="topTable">
       <thead>
         <tr>
           <th data-i18n="app">App</th>
@@ -262,7 +262,7 @@
         <li data-i18n="tipRouter">WE Router: open 192.168.1.1 to check connected devices or set router DNS.</li>
       </ul>
       <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-        <button type="button" id="btnLanDNS" data-i18n="familyDnsOff">Family Router DNS: OFF</button>
+        <button type="button" id="btnLanDNS" aria-pressed="false" aria-describedby="lanDnsNote" data-i18n="familyDnsOff">Family Router DNS: OFF</button>
         <button type="button" id="btnCopyLanIP" style="display:none" data-i18n="copyIp">Copy IP</button>
         <a id="routerLink" href="http://192.168.1.1" target="_blank" rel="noopener noreferrer" style="font-size:12px;color:var(--accent)" data-i18n="openRouter">Open Router</a>
       </div>
@@ -360,6 +360,11 @@ const I18N = {
     lanDnsHint: "Set router Primary DNS to",
     lanDnsFallback: "and Secondary DNS to 8.8.8.8 (LAN-only, safe).",
     lanDnsOffHint: "Optional: share this PC's ad/tracker filter with TVs, consoles, and iPhones on your home Wi-Fi (LAN-only).",
+    lanDnsStarting: "Starting Family Router DNS... (click to turn off)",
+    copyFailed: "Copy failed",
+    gbDayWord: "GB/day",
+    daysLeftWord: "d left",
+    gbHrWord: "GB/hr",
     budgetSafe: "Safe",
     budgetSlow: "Slow Down",
     budgetHard: "Save Hard",
@@ -380,6 +385,9 @@ const I18N = {
     antivirusOff: "Antivirus OFF",
     badCap: "Enter 0.1 to 100000 GB",
     badDay: "Enter day 1 to 31",
+    langAria: "Switch language",
+    quotaAria: "Monthly quota used",
+    topAppsAria: "Top Apps",
     svcStopped: "FiberSaver is off. Open FiberSaver to start saving.",
     toggleLabel: "العربية"
   },
@@ -462,6 +470,11 @@ const I18N = {
     lanDnsHint: "حط في الراوتر Primary DNS:",
     lanDnsFallback: "و Secondary DNS: 8.8.8.8 (للشبكة البيتية فقط).",
     lanDnsOffHint: "اختياري: شارك منع الإعلانات مع التلفزيون والبلايستيشن والآيفون على واي فاي البيت.",
+    lanDnsStarting: "حماية راوتر البيت بتشتغل... (دوس عشان تقفلها)",
+    copyFailed: "النسخ فشل",
+    gbDayWord: "جيجا/يوم",
+    daysLeftWord: " يوم باقي",
+    gbHrWord: "جيجا/ساعة",
     budgetSafe: "أمان",
     budgetSlow: "هدّي شوية",
     budgetHard: "وفّر جامد",
@@ -482,13 +495,19 @@ const I18N = {
     antivirusOff: "الحماية مقفولة",
     badCap: "اكتب رقم من 0.1 لـ 100000 جيجا",
     badDay: "اكتب يوم من 1 لـ 31",
+    langAria: "تغيير اللغة",
+    quotaAria: "استهلاك باقة الشهر",
+    topAppsAria: "أكتر تطبيقات بتسحب نت",
     svcStopped: "البرنامج مقفول. افتح FiberSaver عشان يبدأ يوفّر.",
     toggleLabel: "English"
   }
 };
 
 let lang = "en";
+let copyTimer = null;
+let pollSeq = 0;
 function applyLang() {
+  if (copyTimer) { clearTimeout(copyTimer); copyTimer = null; }
   document.documentElement.lang = lang;
   document.documentElement.dir = lang === "ar" ? "rtl" : "ltr";
   const dict = I18N[lang];
@@ -496,7 +515,12 @@ function applyLang() {
     const k = el.getAttribute("data-i18n");
     if (dict[k]) el.textContent = dict[k];
   });
-  document.getElementById("langBtn").textContent = dict.toggleLabel;
+  const langEl = document.getElementById("langBtn");
+  if (langEl) { langEl.textContent = dict.toggleLabel; langEl.setAttribute("aria-label", dict.langAria); }
+  const qpEl = document.getElementById("quotaProg");
+  if (qpEl) qpEl.setAttribute("aria-label", dict.quotaAria);
+  const ttEl = document.getElementById("topTable");
+  if (ttEl) ttEl.setAttribute("aria-label", dict.topAppsAria);
   const capEl = document.getElementById("capInput");
   if (capEl) { capEl.placeholder = dict.capPlaceholder; capEl.setAttribute("aria-label", dict.capAria); }
   const renEl = document.getElementById("renewalInput");
@@ -547,10 +571,12 @@ async function readErrorJSON(res) {
 }
 
 async function poll() {
+  const mySeq = ++pollSeq;
   const banner = document.getElementById("errorBanner");
   const warnBanner = document.getElementById("warnBanner");
   try {
     const res = await fetch("/api/status", { cache: "no-store" });
+    if (mySeq !== pollSeq) return;
     if (res.status === 401 || res.status === 403) {
       banner.textContent = I18N[lang].sessionExpired;
       banner.classList.add("show");
@@ -558,6 +584,7 @@ async function poll() {
     }
     if (!res.ok) throw new Error("HTTP " + res.status);
     const data = await res.json();
+    if (mySeq !== pollSeq) return;
     if (!data.service_ok || !data.status) {
       banner.textContent = data.error || I18N[lang].svcStopped;
       banner.classList.add("show");
@@ -625,6 +652,7 @@ async function poll() {
     const sugHosts = s.suggested_video_hosts || [];
     const sugKey = lang + "|" + sugHosts.join(",");
     if (sugRow.dataset.key !== sugKey) {
+      const prevHost = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.host : "";
       sugRow.dataset.key = sugKey;
       sugRow.textContent = "";
       if (sugHosts.length) {
@@ -636,9 +664,11 @@ async function poll() {
         for (const h of sugHosts) {
           const b = document.createElement("button");
           b.type = "button";
+          b.dataset.host = h;
           b.textContent = d.approve + " " + h;
           b.addEventListener("click", () => approveHost(h));
           sugRow.appendChild(b);
+          if (prevHost && prevHost === h) b.focus();
         }
       } else {
         sugRow.style.display = "none";
@@ -647,7 +677,12 @@ async function poll() {
 
     const usedGB = (s.used_bytes / 1e9).toFixed(3);
     const capGB = (s.cap_bytes / 1e9).toFixed(1);
-    document.getElementById("quotaText").textContent = usedGB + " / " + capGB + " GB (" + s.percent_used.toFixed(1) + "%)";
+    const qEl = document.getElementById("quotaText");
+    qEl.textContent = "";
+    const qBdi = document.createElement("bdi");
+    qBdi.setAttribute("dir", "ltr");
+    qBdi.textContent = usedGB + " / " + capGB + " GB (" + s.percent_used.toFixed(1) + "%)";
+    qEl.appendChild(qBdi);
     const pct = Math.min(100, Math.max(0, s.percent_used));
     const bar = document.getElementById("quotaBar");
     bar.style.width = pct + "%";
@@ -655,7 +690,12 @@ async function poll() {
     document.getElementById("quotaProg").setAttribute("aria-valuenow", String(Math.round(pct)));
     const dayNote = s.renewal_day ? " · " + d.dayWord + " " + s.renewal_day : "";
     const cycleArrow = lang === "ar" ? " ← " : " → ";
-    document.getElementById("cycleText").textContent = s.cycle_start + cycleArrow + s.cycle_end + dayNote;
+    const cEl = document.getElementById("cycleText");
+    cEl.textContent = "";
+    const cBdi = document.createElement("bdi");
+    cBdi.setAttribute("dir", "ltr");
+    cBdi.textContent = s.cycle_start + cycleArrow + s.cycle_end;
+    cEl.append(cBdi, dayNote);
     if (s.days_left) {
       const bLbl = s.budget_level === "save_hard" ? d.budgetHard : s.budget_level === "slow_down" ? d.budgetSlow : d.budgetSafe;
       const perDay = (s.daily_allowance_bytes / 1e9).toFixed(2);
@@ -664,15 +704,18 @@ async function poll() {
         ? " · ⚠ " + d.runsOutPrefix + " " + s.runs_out_early_days + d.earlySuffix
         : "";
       const schedNote = s.schedule_active ? " · " + d.schedNote : "";
-      const hrNote = s.hourly_burn_gb >= 0.1 ? " · " + s.hourly_burn_gb.toFixed(1) + " GB/hr" : "";
+      const hrNote = s.hourly_burn_gb >= 0.1 ? " · " + s.hourly_burn_gb.toFixed(1) + " " + d.gbHrWord : "";
       const tierNote = s.network_tier === "mobile_hotspot" ? " · " + d.hotspotNote : "";
-      document.getElementById("budgetText").textContent = bLbl + ": " + perDay + " GB/day · " + s.days_left + "d left" + hrNote + tierNote + offNote + emptyNote + schedNote;
+      document.getElementById("budgetText").textContent = bLbl + ": " + perDay + " " + d.gbDayWord + " · " + s.days_left + d.daysLeftWord + hrNote + tierNote + offNote + emptyNote + schedNote;
     }
+    let warnMsg = "";
     if (s.hourly_brake_active && s.hourly_warning) {
-      warnBanner.textContent = s.hourly_warning;
-      warnBanner.classList.add("show");
+      warnMsg = s.hourly_warning;
     } else if (s.burst_alert && s.burst_alert.hint) {
-      warnBanner.textContent = s.burst_alert.hint;
+      warnMsg = s.burst_alert.hint;
+    }
+    if (warnMsg) {
+      if (warnBanner.textContent !== warnMsg) warnBanner.textContent = warnMsg;
       warnBanner.classList.add("show");
     } else {
       warnBanner.classList.remove("show");
@@ -683,6 +726,7 @@ async function poll() {
     const lanBtn = document.getElementById("btnLanDNS");
     const copyBtn = document.getElementById("btnCopyLanIP");
     const lanNote = document.getElementById("lanDnsNote");
+    const lanEnabled = Boolean(s.lan_dns_enabled);
     if (fg) {
       const share = (fg.other_devices_share_pct || 0).toFixed(0);
       let msg = "";
@@ -694,29 +738,76 @@ async function poll() {
       if (fg.strict_budget) {
         msg = msg ? (msg + " · " + d.strictBudgetHint) : d.strictBudgetHint;
       }
-      if (famSummary) famSummary.textContent = msg || d.lanDnsOffHint;
+      if (famSummary && famSummary.textContent !== (msg || d.lanDnsOffHint)) famSummary.textContent = msg || d.lanDnsOffHint;
       if (famBanner) {
         if ((fg.alert_level === "warn" || fg.alert_level === "critical") && msg) {
-          famBanner.textContent = msg;
+          const wantRole = fg.alert_level === "critical" ? "alert" : "status";
+          if (famBanner.getAttribute("role") !== wantRole) famBanner.setAttribute("role", wantRole);
+          if (famBanner.dataset.msg !== msg || famBanner.dataset.lang !== lang) {
+            famBanner.dataset.msg = msg;
+            famBanner.dataset.lang = lang;
+            famBanner.textContent = "";
+            const txt = document.createElement("span");
+            txt.textContent = msg + " ";
+            const openBtn = document.createElement("button");
+            openBtn.type = "button";
+            openBtn.textContent = d.familyTitle;
+            openBtn.style.marginInlineStart = "6px";
+            openBtn.addEventListener("click", () => {
+              const card = document.getElementById("familyCard");
+              if (card) {
+                card.open = true;
+                card.scrollIntoView({ behavior: "smooth", block: "nearest" });
+              }
+              if (lanBtn) lanBtn.focus();
+            });
+            famBanner.append(txt, openBtn);
+          }
           famBanner.className = "banner show " + (fg.alert_level === "critical" ? "" : "warn");
         } else {
           famBanner.classList.remove("show");
         }
       }
-      if (lanBtn) lanBtn.textContent = fg.lan_dns_active ? d.familyDnsOn : d.familyDnsOff;
-      if (copyBtn) {
-        copyBtn.style.display = (fg.lan_dns_active && fg.lan_ip) ? "inline-block" : "none";
-        copyBtn.dataset.ip = fg.lan_ip || "";
-      }
-      if (lanNote) {
-        lanNote.textContent = (fg.lan_dns_active && fg.lan_ip)
-          ? (d.lanDnsHint + " " + fg.lan_ip + " " + d.lanDnsFallback)
-          : d.lanDnsOffHint;
+    }
+    if (lanBtn) {
+      lanBtn.textContent = lanEnabled ? d.familyDnsOn : d.familyDnsOff;
+      lanBtn.setAttribute("aria-pressed", lanEnabled ? "true" : "false");
+    }
+    if (copyBtn) {
+      copyBtn.style.display = (fg && fg.lan_dns_active && fg.lan_ip) ? "inline-block" : "none";
+      copyBtn.dataset.ip = (fg && fg.lan_ip) || "";
+    }
+    if (lanNote) {
+      const lanActive = Boolean(fg && fg.lan_dns_active);
+      const lanIP = (fg && fg.lan_ip) || "";
+      const noteKey = lang + "|" + lanEnabled + "|" + lanActive + "|" + lanIP;
+      if (lanNote.dataset.key !== noteKey) {
+        lanNote.dataset.key = noteKey;
+        lanNote.textContent = "";
+        if (lanActive && lanIP) {
+          const bdi = document.createElement("bdi");
+          bdi.setAttribute("dir", "ltr");
+          bdi.textContent = lanIP;
+          lanNote.append(d.lanDnsHint + " ", bdi, " " + d.lanDnsFallback);
+        } else if (lanEnabled) {
+          lanNote.textContent = d.lanDnsStarting;
+        } else {
+          lanNote.textContent = d.lanDnsOffHint;
+        }
       }
     }
-    document.getElementById("btnAutoQ").textContent = d.autoQ + (s.auto_quality ? " ✓" : "");
-    document.getElementById("btnSocial").textContent = d.socialVid + (s.social_video ? " ✓" : "");
-    document.getElementById("btnStudy").textContent = d.studyToggle + (s.study_mode ? " ✓" : "");
+    document.querySelectorAll("[data-profile]").forEach(btn => {
+      btn.setAttribute("aria-pressed", btn.getAttribute("data-profile") === s.active_profile ? "true" : "false");
+    });
+    const bAutoQ = document.getElementById("btnAutoQ");
+    const bSocial = document.getElementById("btnSocial");
+    const bStudy = document.getElementById("btnStudy");
+    bAutoQ.textContent = d.autoQ + (s.auto_quality ? " ✓" : "");
+    bAutoQ.setAttribute("aria-pressed", s.auto_quality ? "true" : "false");
+    bSocial.textContent = d.socialVid + (s.social_video ? " ✓" : "");
+    bSocial.setAttribute("aria-pressed", s.social_video ? "true" : "false");
+    bStudy.textContent = d.studyToggle + (s.study_mode ? " ✓" : "");
+    bStudy.setAttribute("aria-pressed", s.study_mode ? "true" : "false");
     window._lastStatus = s;
     const rInput = document.getElementById("renewalInput");
     if (s.renewal_day && document.activeElement !== rInput && !rInput.value) {
@@ -808,6 +899,7 @@ async function poll() {
       }
     }
   } catch (e) {
+    if (mySeq !== pollSeq) return;
     banner.textContent = I18N[lang].svcStopped + " (" + e.message + ")";
     banner.classList.add("show");
   }
@@ -922,9 +1014,10 @@ async function approveHost(host) {
     showActionError(I18N[lang].failed + ": " + e.message);
   }
 }
-async function sendToggle(cmd, cur) {
-  if (!window._lastStatus) return;
+async function sendToggle(cmd, cur, btn) {
+  if (!window._lastStatus || (btn && btn.disabled)) return;
   const banner = document.getElementById("errorBanner");
+  if (btn) btn.disabled = true;
   try {
     const res = await fetch("/api/toggle", {
       method: "POST",
@@ -936,22 +1029,32 @@ async function sendToggle(cmd, cur) {
       showActionError(out.error || I18N[lang].failed);
       return;
     }
+    if (out.status) window._lastStatus = out.status;
     actionErrUntil = 0;
     banner.classList.remove("show");
     poll();
   } catch (e) {
     showActionError(I18N[lang].failed + ": " + e.message);
+  } finally {
+    if (btn) btn.disabled = false;
   }
 }
-document.getElementById("btnAutoQ").addEventListener("click", () => sendToggle("set_auto_quality", window._lastStatus && window._lastStatus.auto_quality));
-document.getElementById("btnSocial").addEventListener("click", () => sendToggle("set_social_video", window._lastStatus && window._lastStatus.social_video));
-document.getElementById("btnStudy").addEventListener("click", () => sendToggle("set_study_mode", window._lastStatus && window._lastStatus.study_mode));
-document.getElementById("btnLanDNS").addEventListener("click", () => sendToggle("set_lan_dns", window._lastStatus && window._lastStatus.family_guard && window._lastStatus.family_guard.lan_dns_active));
+document.getElementById("btnAutoQ").addEventListener("click", (e) => sendToggle("set_auto_quality", window._lastStatus && window._lastStatus.auto_quality, e.currentTarget));
+document.getElementById("btnSocial").addEventListener("click", (e) => sendToggle("set_social_video", window._lastStatus && window._lastStatus.social_video, e.currentTarget));
+document.getElementById("btnStudy").addEventListener("click", (e) => sendToggle("set_study_mode", window._lastStatus && window._lastStatus.study_mode, e.currentTarget));
+document.getElementById("btnLanDNS").addEventListener("click", (e) => sendToggle("set_lan_dns", window._lastStatus && window._lastStatus.lan_dns_enabled, e.currentTarget));
 document.getElementById("btnCopyLanIP").addEventListener("click", async () => {
   const b = document.getElementById("btnCopyLanIP");
   const ip = b.dataset.ip || "";
   if (!ip) return;
-  try { await navigator.clipboard.writeText(ip); b.textContent = I18N[lang].copied; setTimeout(() => { b.textContent = I18N[lang].copyIp; }, 1500); } catch (_) {}
+  if (copyTimer) { clearTimeout(copyTimer); copyTimer = null; }
+  try {
+    await navigator.clipboard.writeText(ip);
+    b.textContent = I18N[lang].copied;
+  } catch (_) {
+    b.textContent = I18N[lang].copyFailed;
+  }
+  copyTimer = setTimeout(() => { b.textContent = I18N[lang].copyIp; copyTimer = null; }, 1500);
 });
 let polling = false;
 async function safePoll() {

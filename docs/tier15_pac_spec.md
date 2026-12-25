@@ -1,14 +1,14 @@
 # Tier 1.5 Driverless ABR Video & Bulk Download Pacing Spec
 
-Status: Implemented in `v0.7` through `v0.15.4`.
+Status: Implemented in `v0.7` through `v0.15.6`.
 
 ## 1. Problem Statement
 With Windows 11 Memory Integrity (HVCI) enabled by default on modern systems, kernel-mode `WinDivert64.sys` cannot load (`ERROR_INVALID_IMAGE_HASH`). Video streaming and silent OS/launcher downloads account for the majority of residential fiber consumption (e.g., 150 GB, 250 GB, and 500 GB monthly caps), so a driverless pacing layer is required alongside Tier 1 policies, DNS filtering, and WFP enforcement.
 
-## 2. Tier 1.5 Architecture (v0.15.4)
+## 2. Tier 1.5 Architecture (v0.15.6)
 - **Zero kernel drivers, zero TLS MITM, zero custom root certs.**
 - **Local HTTP/1.1 listener:** Pure Go Winsock TCP bound strictly to `127.0.0.1:18881` (avoids `HTTP.sys` and localhost HTTP/2 issues).
-- **PAC endpoint (`/proxy.pac`):** Returns `FindProxyForURL(url, host)` normalizing trailing dots, sending non-`https:` URLs straight to `"DIRECT"` (so plain HTTP downloads never hit HTTP 405), and routing only verified HTTPS video CDN suffixes, opt-in/auto-learned safe media hosts (capped at `64`, preserving banking/auth/gov/mail/payment/game deny-lists), and verified bulk update/patch download CDNs through `"PROXY 127.0.0.1:<port>; DIRECT"`.
+- **PAC endpoint (`/proxy.pac`):** Returns `FindProxyForURL(url, host)` normalizing trailing dots, sending non-`https://` URLs straight to `"DIRECT"` (so plain HTTP downloads never hit HTTP 405), and routing only verified HTTPS video CDN suffixes, opt-in/auto-learned safe media hosts (capped at `64`, preserving banking/auth/gov/mail/payment/game deny-lists), and verified bulk update/patch download CDNs through `"PROXY 127.0.0.1:<port>; DIRECT"`.
   - Fail-open: trailing `; DIRECT` and `"ProxyPacMandatory": false` ensure stopping or crashing FiberSaver restores direct connections immediately.
   - Top Apps displays FiberSaver's own proxy traffic as `FiberSaver (video proxy)` (`FiberSaver (تنظيم الفيديو)` in Arabic).
 - **Separate pacing clocks (`pacproxy`):**
@@ -18,12 +18,12 @@ With Windows 11 Memory Integrity (HVCI) enabled by default on modern systems, ke
 - **HTTP `CONNECT` tunnel pacing:**
   - Plaintext authority hostname works even with Encrypted Client Hello (ECH) enabled, without terminating TLS.
   - Upstream host resolution runs through `accounting.DialPublicIPv4First` using strict `IsPublicSSRFTarget` (blocks loopback, RFC 1918, ULA, link-local, multicast, CGNAT `100.64.0.0/10`, `0.0.0.0/8`, `240.0.0.0/4`, `255.255.255.255`).
-  - Downstream copy loop paces reads in 8 KB chunks with `context.AfterFunc` teardown so idle tunnels close immediately on shutdown; mismatched `req.Host` vs `req.URL.Host` is rejected and both sockets close cleanly when either direction exits.
+  - Downstream copy loop paces reads in 8 KB chunks with `context.AfterFunc` teardown so idle tunnels close immediately on shutdown; `hostMatchesTarget` validates `req.Host` vs `req.URL.Host` (allowing `Host` without explicit port), setup deadlines clear after writing `200 Connection Established`, and both sockets close cleanly when either direction exits.
 - **Reversible browser & OS proxy configuration:**
-  - Chrome / Edge / Brave: `REG_SZ` `ProxySettings` JSON (`ProxyPacMandatory: false`) plus `DnsOverHttpsMode="off"`.
-  - System WinINet: `HKCU\...\Internet Settings\AutoConfigURL` with `InternetSetOptionW` refresh.
-  - Firefox (when installed): atomic backup/merge/revert of `distribution/policies.json` (`DNSOverHTTPS.Enabled=false`, `DisableTelemetry=true`, `NetworkPrediction=false`).
-  - Android 10+ (API 29+): `VpnService.Builder.setHttpProxy` enabled by default with `https:`-guarded fail-open `; DIRECT` PAC, public-IP SSRF checks, 8s connect timeout, `bulkCapMbps` pause reset, and an in-app toggle.
+  - Chrome / Edge / Brave: `REG_SZ` `ProxySettings` JSON (`ProxyPacMandatory: false`, applied via `EnsureMissingBrowserPAC` on both `setup` and `pac apply-browsers`) plus `DnsOverHttpsMode="off"`.
+  - System WinINet: `HKCU\...\Internet Settings\AutoConfigURL` with `InternetSetOptionW` refresh (strict loopback URL check rejecting query strings and fragments).
+  - Firefox (when installed): atomic backup/merge/revert of `distribution/policies.json` (`DNSOverHTTPS.Enabled=false`, `DisableTelemetry=true`, `NetworkPrediction=false`, applied on `setup` and `pac apply-browsers`, reverted on `pac revert-browsers` and `-recover -revert-policies`).
+  - Android 10+ (API 29+): `VpnService.Builder.setHttpProxy` enabled by default with `https:`-guarded fail-open `; DIRECT` PAC, dedicated accept thread, 48-thread pool, bounded header drain (64 lines / 16 KB), `180s` idle tunnel timeout, `reuseAddress = true`, `shutdownOutput()` half-close on clean client EOF, IPv4+IPv6 public-IP SSRF checks (incl. doc/benchmark/Teredo/6to4/NAT64 ranges), guarded scheduled stats ticks, 8s connect timeout, unthrottled `video_paced_bytes` skip while paused for games, single-intent `ACTION_RESTART`, and an in-app toggle.
 
 ### Known Trade-Offs
 - Writing Chrome/Edge/Brave `ProxySettings` displays a "Managed by your organization" notice in browser settings.

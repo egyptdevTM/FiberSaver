@@ -92,7 +92,7 @@ func dialValidatedIPs(ctx context.Context, dialer *net.Dialer, network, host, po
 			attemptCtx := ctx
 			var cancel context.CancelFunc
 			// Give IPv4 a bounded sub-deadline when IPv6 candidates exist so a blackholed IPv4 cannot starve fallback.
-			if wantV4 && hasV6 {
+			if wantV4 && hasV6 && !strings.HasSuffix(network, "4") {
 				if dl, ok := ctx.Deadline(); ok {
 					if rem := dl.Sub(time.Now()); rem > 2*time.Second {
 						attemptCtx, cancel = context.WithTimeout(ctx, rem/2)
@@ -108,6 +108,9 @@ func dialValidatedIPs(ctx context.Context, dialer *net.Dialer, network, host, po
 			}
 			lastErr = dErr
 		}
+	}
+	if lastErr == nil {
+		return nil, fmt.Errorf("no %s addresses available for %s", network, host)
 	}
 	return nil, lastErr
 }

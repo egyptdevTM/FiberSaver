@@ -64,4 +64,12 @@ func TestAggregatorExcludesSelfAndRollsCycle(t *testing.T) {
 	if bytes != 50 || count != 1 {
 		t.Fatalf("expected stale peer pruned, got %d / %d", bytes, count)
 	}
+
+	// Older unixSec replay must not overwrite a newer reading for the same peer.
+	agg.Update(Packet{DeviceID: "phone-1", CycleKey: "2027-01-01", UsedBytes: 500, UnixSec: 200}, now)
+	agg.Update(Packet{DeviceID: "phone-1", CycleKey: "2027-01-01", UsedBytes: 10, UnixSec: 150}, now)
+	bytes, count = agg.Summary("pc-1")
+	if bytes != 500 || count != 1 {
+		t.Fatalf("expected replay ignored, got %d / %d", bytes, count)
+	}
 }

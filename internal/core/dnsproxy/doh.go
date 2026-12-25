@@ -86,14 +86,27 @@ func dialDoHPublic(ctx context.Context, dialer *net.Dialer, network, addr string
 	var ips []netip.Addr
 	var lastLookupErr error
 	for _, ns := range bootstrapDNSAddrs {
+		if ctx.Err() != nil {
+			lastLookupErr = ctx.Err()
+			break
+		}
+		nsTimeout := 750 * time.Millisecond
+		if dl, ok := ctx.Deadline(); ok {
+			if rem := time.Until(dl) / 2; rem < nsTimeout {
+				if rem <= 50*time.Millisecond {
+					break
+				}
+				nsTimeout = rem
+			}
+		}
 		r := &net.Resolver{
 			PreferGo: true,
 			Dial: func(rCtx context.Context, _, _ string) (net.Conn, error) {
-				d := net.Dialer{Timeout: 1500 * time.Millisecond}
+				d := net.Dialer{Timeout: nsTimeout}
 				return d.DialContext(rCtx, "udp", ns)
 			},
 		}
-		lCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+		lCtx, cancel := context.WithTimeout(ctx, nsTimeout)
 		got, lErr := r.LookupNetIP(lCtx, "ip", cleanHost)
 		cancel()
 		if lErr == nil && len(got) > 0 {

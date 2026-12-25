@@ -3,11 +3,14 @@
 ; Sign bin\FiberSaver.exe BEFORE invoking ISCC so Smart App Control trusts the extracted EXE.
 
 #ifndef MyAppVersion
-  #define MyAppVersion "0.15.5"
+  #define MyAppVersion "0.15.6"
 #endif
 
 [Setup]
 #ifdef SignUninstaller
+  #ifndef SignedUninstallerDir
+    #error "SignedUninstallerDir must be defined when SignUninstaller is set"
+  #endif
   SignedUninstaller=yes
   SignedUninstallerDir={#SignedUninstallerDir}
 #endif

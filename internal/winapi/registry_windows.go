@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"runtime"
 	"syscall"
 	"unsafe"
 
@@ -107,6 +108,7 @@ func (r *WindowsRegistry) WriteDWORD(hive, key, name string, value uint32) error
 		uintptr(unsafe.Pointer(&hKey)),
 		0,
 	)
+	runtime.KeepAlive(subPtr)
 	if r1 != 0 {
 		return wrapRegErr("create/open key", hive, key, syscall.Errno(r1))
 	}
@@ -122,6 +124,8 @@ func (r *WindowsRegistry) WriteDWORD(hive, key, name string, value uint32) error
 		uintptr(unsafe.Pointer(&buf[0])),
 		uintptr(len(buf)),
 	)
+	runtime.KeepAlive(valPtr)
+	runtime.KeepAlive(&buf)
 	if r1 != 0 {
 		return wrapRegErr("set value", hive, key+`\`+name, syscall.Errno(r1))
 	}
@@ -153,6 +157,7 @@ func (r *WindowsRegistry) DeleteValue(hive, key, name string) error {
 	defer func() { _ = syscall.RegCloseKey(hKey) }()
 
 	r1, _, _ := procRegDelValue.Call(uintptr(hKey), uintptr(unsafe.Pointer(valPtr)))
+	runtime.KeepAlive(valPtr)
 	if r1 != 0 && syscall.Errno(r1) != syscall.ERROR_FILE_NOT_FOUND {
 		return wrapRegErr("delete value", hive, key+`\`+name, syscall.Errno(r1))
 	}
@@ -240,6 +245,9 @@ func (r *WindowsRegistry) WriteString(hive, key, name, value string) error {
 func (r *WindowsRegistry) WriteMultiString(hive, key, name string, values []string) error {
 	var u16 []uint16
 	for _, s := range values {
+		if s == "" {
+			return fmt.Errorf("REG_MULTI_SZ element must not be empty")
+		}
 		part, err := syscall.UTF16FromString(s)
 		if err != nil {
 			return err
@@ -280,6 +288,7 @@ func (r *WindowsRegistry) writeRawValue(hive, key, name string, valType uint32, 
 		uintptr(unsafe.Pointer(&hKey)),
 		0,
 	)
+	runtime.KeepAlive(subPtr)
 	if r1 != 0 {
 		return wrapRegErr("create/open key", hive, key, syscall.Errno(r1))
 	}
@@ -297,6 +306,8 @@ func (r *WindowsRegistry) writeRawValue(hive, key, name string, valType uint32, 
 		dataPtr,
 		uintptr(len(raw)),
 	)
+	runtime.KeepAlive(valPtr)
+	runtime.KeepAlive(raw)
 	if r1 != 0 {
 		return wrapRegErr("set value", hive, key+`\`+name, syscall.Errno(r1))
 	}
@@ -314,6 +325,7 @@ func (r *WindowsRegistry) DeleteKey(hive, key string) error {
 		return err
 	}
 	r1, _, _ := procRegDelKey.Call(uintptr(root), uintptr(unsafe.Pointer(subPtr)))
+	runtime.KeepAlive(subPtr)
 	if r1 != 0 && syscall.Errno(r1) != syscall.ERROR_FILE_NOT_FOUND {
 		return wrapRegErr("delete key", hive, key, syscall.Errno(r1))
 	}

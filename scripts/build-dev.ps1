@@ -35,5 +35,6 @@ try {
     Write-Host "  .\bin\FiberSaver-dev.exe devlog summary -data-dir C:\ProgramData\FiberSaver-dev"
     Write-Host "  .\bin\FiberSaver-dev.exe devlog tail -n 30 -data-dir C:\ProgramData\FiberSaver-dev"
 } finally {
+    if (Test-Path $StageExe) { Remove-Item -Path $StageExe -Force -ErrorAction SilentlyContinue }
     Pop-Location
 }

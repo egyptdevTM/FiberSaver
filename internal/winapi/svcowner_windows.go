@@ -4,6 +4,7 @@ package winapi
 
 import (
 	"encoding/binary"
+	"runtime"
 	"strings"
 	"unsafe"
 
@@ -100,6 +101,7 @@ func collectTCPv4Owners(out map[uint32]string) {
 			out[row.OwningPid] = name
 		}
 	}
+	runtime.KeepAlive(buf)
 }
 
 func collectTCPv6Owners(out map[uint32]string) {
@@ -125,6 +127,7 @@ func collectTCPv6Owners(out map[uint32]string) {
 			out[pid] = name
 		}
 	}
+	runtime.KeepAlive(buf)
 }
 
 func fetchExtendedTCPTable(family uint32) []byte {
@@ -162,5 +165,6 @@ func queryModuleName(proc *windows.LazyProc, entryPtr unsafe.Pointer) string {
 		return ""
 	}
 	name := strings.TrimSpace(windows.UTF16PtrToString(info.ModuleName))
+	runtime.KeepAlive(buf)
 	return name
 }

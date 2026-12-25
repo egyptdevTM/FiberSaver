@@ -63,7 +63,7 @@ func (c *respCache) get(req []byte, domain string, qtype uint16, now time.Time) 
 	if !ok || len(ent.wire) < dnsHeaderLen {
 		return nil, false
 	}
-	if !matchesEchoedQuestion(ent.wire, qtype, qclassIN) {
+	if !matchesEchoedQuestion(ent.wire, domain, qtype, qclassIN) {
 		return nil, false
 	}
 	out := make([]byte, len(ent.wire))
@@ -75,9 +75,10 @@ func (c *respCache) get(req []byte, domain string, qtype uint16, now time.Time) 
 	if elapsed > 0 && !decrementRRTTLs(out, elapsed) {
 		return nil, false
 	}
-	// Rewrite transaction ID and preserve caller RD bit.
+	// Rewrite transaction ID and preserve caller RD bit (CD=1 answers are never cached).
 	out[0], out[1] = req[0], req[1]
 	out[2] = (out[2] &^ 0x01) | (req[2] & 0x01)
+	out[3] &^= 0x10
 	return out, true
 }
 
@@ -85,11 +86,11 @@ func (c *respCache) put(domain string, qtype uint16, resp []byte, ttl time.Durat
 	if domain == "" || qtype == 0 || len(resp) < dnsHeaderLen || len(resp) > maxDNSPacket {
 		return
 	}
-	// Cache only complete NOERROR responses with at least one answer (QR=1, TC=0, RCODE=0, ANCOUNT>0).
-	if (resp[2]&0x80) == 0 || (resp[2]&0x02) != 0 || (resp[3]&0x0F) != 0 || binary.BigEndian.Uint16(resp[6:8]) == 0 {
+	// Cache only complete, validated NOERROR responses (QR=1, TC=0, CD=0, RCODE=0, ANCOUNT>0).
+	if (resp[2]&0x80) == 0 || (resp[2]&0x02) != 0 || (resp[3]&0x10) != 0 || (resp[3]&0x0F) != 0 || binary.BigEndian.Uint16(resp[6:8]) == 0 {
 		return
 	}
-	if !matchesEchoedQuestion(resp, qtype, qclassIN) {
+	if !matchesEchoedQuestion(resp, domain, qtype, qclassIN) {
 		return
 	}
 	if ttl <= 0 {
@@ -130,19 +131,22 @@ func (c *respCache) clear() {
 	c.mu.Unlock()
 }
 
-func matchesEchoedQuestion(resp []byte, wantType, wantClass uint16) bool {
+func matchesEchoedQuestion(resp []byte, wantDomain string, wantType, wantClass uint16) bool {
 	if len(resp) < dnsHeaderLen {
 		return false
 	}
 	if binary.BigEndian.Uint16(resp[4:6]) != 1 {
 		return false
 	}
-	next, err := skipName(resp, dnsHeaderLen)
-	if err != nil || next+4 > len(resp) {
+	gotName, next, err := ParseQuestionName(resp)
+	if err != nil || next > len(resp) {
 		return false
 	}
-	return binary.BigEndian.Uint16(resp[next:next+2]) == wantType &&
-		binary.BigEndian.Uint16(resp[next+2:next+4]) == wantClass
+	if !strings.EqualFold(strings.TrimSuffix(gotName, "."), strings.TrimSuffix(wantDomain, ".")) {
+		return false
+	}
+	return binary.BigEndian.Uint16(resp[next-4:next-2]) == wantType &&
+		binary.BigEndian.Uint16(resp[next-2:next]) == wantClass
 }
 
 func decrementRRTTLs(msg []byte, elapsedSec uint32) bool {

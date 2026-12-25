@@ -612,11 +612,15 @@ func runConfig(args []string) int {
 		return 0
 
 	case "lan-dns":
-		if len(args) < 2 || (args[1] != "on" && args[1] != "off") {
+		valStr := ""
+		if len(args) >= 2 {
+			valStr = strings.ToLower(strings.TrimSpace(args[1]))
+		}
+		if valStr != "on" && valStr != "off" {
 			fmt.Fprintln(os.Stderr, "usage: config lan-dns <on|off>")
 			return 2
 		}
-		want := args[1] == "on"
+		want := valStr == "on"
 		ipcCtx, ipcCancel := context.WithTimeout(context.Background(), 4*time.Second)
 		resp, err := ipc.Call(ipcCtx, ipc.DefaultPipeName, ipc.Request{Cmd: "set_lan_dns", Value: &want})
 		ipcCancel()
@@ -741,6 +745,20 @@ func runUsage(args []string) int {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
+	// Fast path: ask the running service over IPC before touching SQLite directly.
+	if args[0] == "snapshot" && strings.TrimSpace(*dbOverride) == "" && isSamePath(*cfgPath, defaultConfigPath()) {
+		ipcCtx, ipcCancel := context.WithTimeout(ctx, 2*time.Second)
+		resp, ipcErr := ipc.Call(ipcCtx, ipc.DefaultPipeName, ipc.Request{Cmd: "snapshot"})
+		ipcCancel()
+		if ipcErr == nil && resp.OK && resp.Status != nil {
+			fmt.Printf("ok (via service): used=%.3f / %.2f GB (%.1f%%)\n",
+				float64(resp.Status.UsedBytes)/1_000_000_000,
+				float64(resp.Status.CapBytes)/1_000_000_000,
+				resp.Status.PercentUsed)
+			return 0
+		}
+	}
+
 	st, err := sqlite.Open(ctx, dbPath)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "error: %v\n", err)
@@ -757,18 +775,6 @@ func runUsage(args []string) int {
 
 	switch args[0] {
 	case "snapshot":
-		if strings.TrimSpace(*dbOverride) == "" {
-			ipcCtx, ipcCancel := context.WithTimeout(ctx, 2*time.Second)
-			resp, ipcErr := ipc.Call(ipcCtx, ipc.DefaultPipeName, ipc.Request{Cmd: "snapshot"})
-			ipcCancel()
-			if ipcErr == nil && resp.OK && resp.Status != nil {
-				fmt.Printf("ok (via service): used=%.3f / %.2f GB (%.1f%%)\n",
-					float64(resp.Status.UsedBytes)/1_000_000_000,
-					float64(resp.Status.CapBytes)/1_000_000_000,
-					resp.Status.PercentUsed)
-				return 0
-			}
-		}
 		_, _, counters, err := openPlatform()
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "error: %v\n", err)
@@ -1405,13 +1411,23 @@ func runPAC(args []string) int {
 		}
 		reg := winapi.NewWindowsRegistry()
 		backupPath := filepath.Join(*dataDir, "backups", "browser-proxy-backup.json")
-		if winapi.IsBrowserPACWired(reg) {
-			fmt.Println("ok: Chrome/Edge ProxySettings already wired to loopback /proxy.pac")
-		} else if _, err := winapi.ApplyBrowserPAC(reg, *pacURL, backupPath); err != nil {
+		if n, err := winapi.EnsureMissingBrowserPAC(reg, *pacURL, backupPath); err != nil {
 			fmt.Fprintf(os.Stderr, "error: %v\n", err)
 			return 1
+		} else if n == 0 {
+			fmt.Println("ok: Chrome/Edge/Brave ProxySettings already wired to loopback /proxy.pac")
 		} else {
-			fmt.Printf("ok: applied fail-open ProxySettings (%s); backup saved at %s\n", *pacURL, backupPath)
+			fmt.Printf("ok: applied fail-open ProxySettings (%s) for %d browser(s); backup saved at %s\n", *pacURL, n, backupPath)
+		}
+		if ffPath := winapi.DefaultFirefoxPoliciesPath(); ffPath != "" {
+			fBackup := filepath.Join(*dataDir, "backups", "firefox-policies-backup.json")
+			if applied, fErr := winapi.ApplyFirefoxPolicies(ffPath, fBackup); fErr != nil {
+				fmt.Fprintf(os.Stderr, "warning: Firefox policy: %v\n", fErr)
+			} else if applied {
+				fmt.Printf("ok: applied reversible Firefox policies.json (backup at %s)\n", fBackup)
+			} else {
+				fmt.Println("ok: Firefox policies.json already configured")
+			}
 		}
 		wBackup := filepath.Join(*dataDir, "backups", "wininet-proxy-backup.json")
 		if winapi.IsSystemWinINetPACWired(reg) {
@@ -1483,6 +1499,15 @@ func runPAC(args []string) int {
 				failed = true
 			} else {
 				fmt.Printf("ok: reverted %d browser DoH entries\n", dn)
+			}
+		}
+		ffBackup := filepath.Join(*dataDir, "backups", "firefox-policies-backup.json")
+		if _, sErr := os.Stat(ffBackup); sErr == nil {
+			if reverted, fErr := winapi.RevertFirefoxPolicies(ffBackup); fErr != nil {
+				fmt.Fprintf(os.Stderr, "warning: revert Firefox policy: %v\n", fErr)
+				failed = true
+			} else if reverted {
+				fmt.Println("ok: reverted Firefox distribution/policies.json")
 			}
 		}
 		if failed {

@@ -5,6 +5,7 @@ package winapi
 import (
 	"context"
 	"fmt"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -24,6 +25,8 @@ const (
 	WinDivertParamQueueLen uintptr = 0
 	WinDivertParamQueueTim uintptr = 1
 	WinDivertParamQueueSiz uintptr = 2
+	WinDivertShutdownRecv  uintptr = 0x1
+	WinDivertShutdownSend  uintptr = 0x2
 	WinDivertShutdownBoth  uintptr = 0x3
 
 	winDivertQueueSizeMin int64 = 65535
@@ -193,6 +196,7 @@ func (s *WinDivertShaper) Start(ctx context.Context) error {
 		0,
 		uintptr(WinDivertFlagSniff|WinDivertFlagRecvOnly),
 	)
+	runtime.KeepAlive(flowFilter)
 	if fh == 0 || windows.Handle(fh) == windows.InvalidHandle {
 		return fmt.Errorf("WinDivertOpen FLOW failed: %w", fErr)
 	}
@@ -203,6 +207,7 @@ func (s *WinDivertShaper) Start(ctx context.Context) error {
 		0,
 		0,
 	)
+	runtime.KeepAlive(netFilter)
 	if nh == 0 || windows.Handle(nh) == windows.InvalidHandle {
 		_, _, _ = s.closeProc.Call(fh)
 		return fmt.Errorf("WinDivertOpen NETWORK failed: %w", nErr)
@@ -215,7 +220,11 @@ func (s *WinDivertShaper) Start(ctx context.Context) error {
 	if qSize > winDivertQueueSizeMax {
 		qSize = winDivertQueueSizeMax
 	}
-	_, _, _ = s.setParam.Call(nh, WinDivertParamQueueSiz, uintptr(qSize))
+	if ok, _, pErr := s.setParam.Call(nh, WinDivertParamQueueSiz, uintptr(qSize)); ok == 0 {
+		_, _, _ = s.closeProc.Call(fh)
+		_, _, _ = s.closeProc.Call(nh)
+		return fmt.Errorf("WinDivertSetParam QUEUE_SIZE failed: %w", pErr)
+	}
 
 	s.mu.Lock()
 	s.flowHandle = windows.Handle(fh)
@@ -224,19 +233,27 @@ func (s *WinDivertShaper) Start(ctx context.Context) error {
 
 	defer s.Close()
 
+	stopDone := make(chan struct{})
 	stop := context.AfterFunc(ctx, func() {
+		defer close(stopDone)
 		s.mu.Lock()
 		f := s.flowHandle
 		n := s.netHandle
 		s.mu.Unlock()
 		if f != 0 && f != windows.InvalidHandle {
-			_, _, _ = s.shutdown.Call(uintptr(f), WinDivertShutdownBoth)
+			_, _, _ = s.shutdown.Call(uintptr(f), WinDivertShutdownRecv)
 		}
 		if n != 0 && n != windows.InvalidHandle {
-			_, _, _ = s.shutdown.Call(uintptr(n), WinDivertShutdownBoth)
+			// Stop receiving first so in-flight packets can still reinject via SendEx before Close.
+			_, _, _ = s.shutdown.Call(uintptr(n), WinDivertShutdownRecv)
 		}
 	})
-	defer stop()
+	defer func() {
+		if !stop() {
+			// Wait for an in-flight AfterFunc callback to finish before defer s.Close() frees handles.
+			<-stopDone
+		}
+	}()
 
 	var wg sync.WaitGroup
 	wg.Add(2)

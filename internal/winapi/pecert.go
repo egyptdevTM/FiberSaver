@@ -48,13 +48,13 @@ func CheckPECertificatePaddingBytes(data []byte) (bool, error) {
 	var numRva uint32
 	switch magic {
 	case peOpt32Magic:
-		if optSize < 128 {
+		if optSize < 136 {
 			return false, fmt.Errorf("truncated PE32 data directories")
 		}
 		numRva = binary.LittleEndian.Uint32(data[optOff+92 : optOff+96])
 		ddOff = optOff + 96
 	case peOpt64Magic:
-		if optSize < 144 {
+		if optSize < 152 {
 			return false, fmt.Errorf("truncated PE32+ data directories")
 		}
 		numRva = binary.LittleEndian.Uint32(data[optOff+108 : optOff+112])
@@ -64,6 +64,9 @@ func CheckPECertificatePaddingBytes(data []byte) (bool, error) {
 	}
 	if numRva <= peSecDirIndex {
 		return false, nil
+	}
+	if ddOff+(peSecDirIndex+1)*8 > optOff+optSize || ddOff+(peSecDirIndex+1)*8 > len(data) {
+		return false, fmt.Errorf("truncated PE security directory entry")
 	}
 	secOff := int(binary.LittleEndian.Uint32(data[ddOff+peSecDirIndex*8 : ddOff+peSecDirIndex*8+4]))
 	secSize := int(binary.LittleEndian.Uint32(data[ddOff+peSecDirIndex*8+4 : ddOff+peSecDirIndex*8+8]))

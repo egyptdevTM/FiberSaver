@@ -73,3 +73,34 @@ func TestLoggerRedactsRotateTailSummaryAndClear(t *testing.T) {
 		t.Fatal("active log should be removed by Clear")
 	}
 }
+
+func TestRedactScrubsNestedMultiAndURLUserinfo(t *testing.T) {
+	in := map[string]any{
+		"nested": map[string]any{
+			"url":      "https://alice:secretpass@example.com/path",
+			"multi":    "Bearer aaa111 and bearer bbb222 and gho_xyz999",
+			"my-jwt":   "raw-jwt-value",
+		},
+	}
+	out := redactValue(in).(map[string]any)["nested"].(map[string]any)
+	for _, leak := range []string{"secretpass", "aaa111", "bbb222", "gho_xyz999", "raw-jwt-value"} {
+		for k, v := range out {
+			if strings.Contains(v.(string), leak) {
+				t.Fatalf("field %s leaked %q: %v", k, leak, v)
+			}
+		}
+	}
+
+	// Expanding Unicode runes before ASCII secret prefixes must never panic or shift offsets.
+	expanding := "İİİİİİ ghp_secret123456 Bearer  tok999 https://user:p@ssword@example.com/a?token=qtok777"
+	scrubbed := scrubSecretValue(expanding)
+	for _, leak := range []string{"ghp_secret123456", "tok999", "p@ssword", "ssword", "qtok777"} {
+		if strings.Contains(scrubbed, leak) {
+			t.Fatalf("scrubbed leaked %q: %q", leak, scrubbed)
+		}
+	}
+	ms := redactValue(map[string]string{"Authorization": "Basic  abc", "note": "Bearer\ttabtok"}).(map[string]string)
+	if ms["Authorization"] != "[REDACTED]" || strings.Contains(ms["note"], "tabtok") {
+		t.Fatalf("map[string]string leak: %+v", ms)
+	}
+}

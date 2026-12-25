@@ -37,6 +37,7 @@ const (
 
 	wmAppTray        = 0x8000 + 1
 	wmAppIPCResult   = 0x8000 + 2
+	wmAppQuit        = 0x8000 + 3
 	wmDestroy        = 0x0002
 	wmClose          = 0x0010
 	wmQueryEndSess   = 0x0011
@@ -714,8 +715,8 @@ func (a *trayApp) applyDWMTheme() {
 }
 
 func (a *trayApp) rebuildFontsAndBrushes() {
-	a.fonts.free()
-	a.fonts = uiFonts{
+	oldFonts := a.fonts
+	nextFonts := uiFonts{
 		hero:    makeFont(a.scale(29), fwBold, "Segoe UI"),
 		title:   makeFont(a.scale(18), fwBold, "Segoe UI"),
 		value:   makeFont(a.scale(21), fwNormal, "Segoe UI Semibold"),
@@ -725,16 +726,19 @@ func (a *trayApp) rebuildFontsAndBrushes() {
 		kicker:  makeFont(a.scale(10), fwNormal, "Segoe UI Semibold"),
 		caption: makeFont(a.scale(11), fwNormal, "Segoe UI Semibold"),
 	}
-	if a.editBrush != 0 {
-		_, _, _ = procDeleteObject.Call(a.editBrush)
-	}
-	a.editBrush, _, _ = procCreateSolidBrush.Call(uintptr(a.palette.inputBg.colorRef()))
+	a.fonts = nextFonts
 	if a.editCap != 0 {
 		_, _, _ = procSendMessageW.Call(a.editCap, wmSetFont, a.fonts.body, 1)
 	}
 	if a.editRenewal != 0 {
 		_, _, _ = procSendMessageW.Call(a.editRenewal, wmSetFont, a.fonts.body, 1)
 	}
+	// Free old HFONTs only after live EDIT controls switch to the new font handle.
+	oldFonts.free()
+	if a.editBrush != 0 {
+		_, _, _ = procDeleteObject.Call(a.editBrush)
+	}
+	a.editBrush, _, _ = procCreateSolidBrush.Call(uintptr(a.palette.inputBg.colorRef()))
 }
 
 func (a *trayApp) createInputs(hInst uintptr) {
@@ -1006,8 +1010,8 @@ func (a *trayApp) drawText(x, y, w, h int, text string, font uintptr, col rgba, 
 	_, _, _ = procSetBkMode.Call(a.surface.hdc, transparent)
 	_, _, _ = procSetTextColor.Call(a.surface.hdc, uintptr(col.colorRef()))
 	rc := rect{int32(x), int32(y), int32(x + w), int32(y + h)}
-	u := windows.StringToUTF16(text)
-	if len(u) > 0 {
+	u, err := windows.UTF16FromString(text)
+	if err == nil && len(u) > 0 {
 		_, _, _ = procDrawTextW.Call(a.surface.hdc, uintptr(unsafe.Pointer(&u[0])), uintptr(len(u)-1), uintptr(unsafe.Pointer(&rc)), uintptr(flags|dtNoPrefix))
 	}
 }
@@ -1016,10 +1020,13 @@ func (a *trayApp) measureTextWidth(text string, font uintptr) int {
 	if text == "" {
 		return 0
 	}
-	_, _, _ = procSelectObject.Call(a.surface.hdc, font)
+	oldFont, _, _ := procSelectObject.Call(a.surface.hdc, font)
+	if oldFont != 0 {
+		defer procSelectObject.Call(a.surface.hdc, oldFont)
+	}
 	var sz sizeStruct
-	u := windows.StringToUTF16(text)
-	if len(u) > 1 {
+	u, err := windows.UTF16FromString(text)
+	if err == nil && len(u) > 1 {
 		_, _, _ = procGetTextExtentPt32.Call(a.surface.hdc, uintptr(unsafe.Pointer(&u[0])), uintptr(len(u)-1), uintptr(unsafe.Pointer(&sz)))
 	}
 	return int(sz.CX)
@@ -1967,15 +1974,21 @@ func (a *trayApp) handleCommand(id int) {
 					a.postBgToast(fmt.Sprintf("Uninstall needs admin: %v", err), true)
 					return
 				}
-				_, _, _ = procPostMessageW.Call(hWnd, wmDestroy, 0, 0)
+				_, _, _ = procPostMessageW.Call(hWnd, wmAppQuit, 0, 0)
 				return
 			}
-			_ = runRecover(dataDir, false, true)
+			// Stop service before recovering policies/DNS so the running engine cannot re-apply state.
+			stopWindowsService()
+			recCode := runRecover(dataDir, false, true)
 			if err := uninstallWindowsService(); err != nil {
 				a.postBgToast(fmt.Sprintf("Uninstall failed: %v", err), true)
 				return
 			}
-			_, _, _ = procPostMessageW.Call(hWnd, wmDestroy, 0, 0)
+			if recCode != 0 {
+				a.postBgToast("Service removed, but policy/DNS recovery reported errors (run -recover -revert-policies)", true)
+				return
+			}
+			_, _, _ = procPostMessageW.Call(hWnd, wmAppQuit, 0, 0)
 		}()
 	case idMenuExit:
 		_, _, _ = procDestroyWindow.Call(a.hWnd)
@@ -2088,9 +2101,10 @@ func trayWndProc(hWnd uintptr, message uint32, wParam, lParam uintptr) uintptr {
 		newDPI := int(wParam & 0xFFFF)
 		if newDPI >= 96 && newDPI <= 480 && newDPI != a.dpi {
 			a.dpi = newDPI
+			// Release GDI DC holding old fonts before rebuildFontsAndBrushes calls DeleteObject.
+			a.surface.free()
 			a.rebuildFontsAndBrushes()
 			a.layoutInputs()
-			a.surface.free()
 			sw, sh := a.outerSizeForClient()
 			if lParam != 0 {
 				var suggested rect
@@ -2114,6 +2128,9 @@ func trayWndProc(hWnd uintptr, message uint32, wParam, lParam uintptr) uintptr {
 			a.deleteTrayIcon()
 			_, _, _ = procDestroyWindow.Call(hWnd)
 		}
+		return 0
+	case wmAppQuit:
+		_, _, _ = procDestroyWindow.Call(hWnd)
 		return 0
 	case wmClose:
 		a.hideToTray()
@@ -2265,6 +2282,8 @@ func shellOpenPath(path string) bool {
 	verbPtr := utf16Ptr("open")
 	pathPtr := utf16Ptr(path)
 	ret, _, _ := procShellExecuteW.Call(0, uintptr(unsafe.Pointer(verbPtr)), uintptr(unsafe.Pointer(pathPtr)), 0, 0, swShow)
+	runtime.KeepAlive(verbPtr)
+	runtime.KeepAlive(pathPtr)
 	return ret > 32
 }
 

@@ -54,6 +54,9 @@ func ComputeOffset(ispReportedBytes, deviceUsedBytes int64) (int64, error) {
 // EffectiveUsed combines local device usage with an optional household offset,
 // clamped to [0, math.MaxInt64] so extreme offsets never wrap negative to 0.
 func EffectiveUsed(deviceUsedBytes, offsetBytes int64) int64 {
+	if deviceUsedBytes < 0 {
+		deviceUsedBytes = 0
+	}
 	if offsetBytes > 0 && deviceUsedBytes > math.MaxInt64-offsetBytes {
 		return math.MaxInt64
 	}
@@ -126,7 +129,12 @@ func Evaluate(effectiveUsedBytes, capBytes int64, now time.Time, renewalDay int)
 		daysUntilEmpty = 0
 		runsOutEarly = daysLeft
 	} else if avgDaily > 0 {
-		daysUntilEmpty = int(remaining / avgDaily)
+		d := remaining / avgDaily
+		if d > math.MaxInt {
+			daysUntilEmpty = math.MaxInt
+		} else {
+			daysUntilEmpty = int(d)
+		}
 		if daysUntilEmpty == 0 {
 			daysUntilEmpty = 1
 		}

@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/netip"
 	"strings"
 	"sync"
@@ -67,7 +68,9 @@ func DecodeAndVerify(raw []byte, src netip.Addr, token string, now time.Time) (P
 	if err := json.Unmarshal(raw, &p); err != nil {
 		return Packet{}, fmt.Errorf("invalid sync packet: %w", err)
 	}
-	if strings.TrimSpace(p.DeviceID) == "" || strings.TrimSpace(p.CycleKey) == "" || p.UsedBytes < 0 {
+	p.DeviceID = strings.TrimSpace(p.DeviceID)
+	p.CycleKey = strings.TrimSpace(p.CycleKey)
+	if p.DeviceID == "" || p.CycleKey == "" || p.UsedBytes < 0 {
 		return Packet{}, fmt.Errorf("invalid sync packet fields")
 	}
 	if len(p.CycleKey) != 10 {
@@ -89,10 +92,7 @@ func DecodeAndVerify(raw []byte, src netip.Addr, token string, now time.Time) (P
 		return Packet{}, fmt.Errorf("sync authentication failed")
 	}
 	diff := now.UTC().Sub(time.Unix(p.UnixSec, 0).UTC())
-	if diff < 0 {
-		diff = -diff
-	}
-	if diff > MaxSkew {
+	if diff < -MaxSkew || diff > MaxSkew {
 		return Packet{}, fmt.Errorf("sync packet outside freshness window")
 	}
 	return p, nil
@@ -107,6 +107,7 @@ type Aggregator struct {
 
 type peerEntry struct {
 	usedBytes int64
+	unixSec   int64
 	updatedAt time.Time
 }
 
@@ -133,7 +134,13 @@ func (a *Aggregator) Update(p Packet, now time.Time) {
 			return
 		}
 	}
-	if _, exists := a.devices[p.DeviceID]; !exists && len(a.devices) >= MaxPeers {
+	p.DeviceID = strings.TrimSpace(p.DeviceID)
+	if prev, exists := a.devices[p.DeviceID]; exists {
+		// Reject replayed/out-of-order packets inside the freshness window.
+		if p.UnixSec < prev.unixSec || (p.UnixSec == prev.unixSec && p.UsedBytes < prev.usedBytes) {
+			return
+		}
+	} else if len(a.devices) >= MaxPeers {
 		// Evict expired peers before refusing a new paired device.
 		cutoff := now.UTC().Add(-MaxPeerAge)
 		for id, ent := range a.devices {
@@ -145,12 +152,13 @@ func (a *Aggregator) Update(p Packet, now time.Time) {
 			return
 		}
 	}
-	a.devices[p.DeviceID] = peerEntry{usedBytes: p.UsedBytes, updatedAt: now.UTC()}
+	a.devices[p.DeviceID] = peerEntry{usedBytes: p.UsedBytes, unixSec: p.UnixSec, updatedAt: now.UTC()}
 }
 
 // Summary returns the total synced peer bytes (excluding selfID) and active peer count,
 // pruning peers silent longer than MaxPeerAge.
 func (a *Aggregator) Summary(selfID string) (peerBytes int64, peerCount int) {
+	selfID = strings.TrimSpace(selfID)
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	cutoff := time.Now().UTC().Add(-MaxPeerAge)
@@ -162,7 +170,11 @@ func (a *Aggregator) Summary(selfID string) (peerBytes int64, peerCount int) {
 		if id == selfID {
 			continue
 		}
-		peerBytes += ent.usedBytes
+		if ent.usedBytes > 0 && peerBytes > math.MaxInt64-ent.usedBytes {
+			peerBytes = math.MaxInt64
+		} else if ent.usedBytes > 0 {
+			peerBytes += ent.usedBytes
+		}
 		peerCount++
 	}
 	return peerBytes, peerCount

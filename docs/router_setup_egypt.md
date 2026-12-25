@@ -23,6 +23,7 @@ Starting in `v0.15.5`, toggle **Family Router DNS** straight from the dashboard 
 ```
 (Or set `"lan_dns_enabled": true` and `"dns_listen_addr": "0.0.0.0:53"` in `C:\ProgramData\FiberSaver\config.json`.)
 - FiberSaver strictly rejects any query from outside your private home Wi-Fi / LAN (`RFC 1918`, link-local, or loopback only). It **never** acts as an open internet resolver.
+- In `v0.15.6+`, LAN IP detection skips point-to-point and virtual/VPN adapters (`vEthernet`, `WSL`, `Docker`, `VMware`, `VirtualBox`, `Tailscale`, `WireGuard`, etc.), and local IPv6 loopback (`[::1]:53`) stays active alongside `0.0.0.0:53`.
 - Point your router's **Primary DNS** to your PC's static LAN IP (shown in the dashboard with a **Copy IP** button, for example `192.168.1.10`) and set **Secondary DNS** to `8.8.8.8` so the house keeps working cleanly whenever the PC sleeps or turns off.
 - Turn it off anytime with `.\bin\FiberSaver.exe config lan-dns off` (after restoring automatic DNS on the router).
 

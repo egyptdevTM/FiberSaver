@@ -3,6 +3,7 @@
 package winapi
 
 import (
+	"runtime"
 	"syscall"
 	"unsafe"
 
@@ -80,6 +81,7 @@ func listRunningAntiCheatDrivers() []string {
 			continue
 		}
 		hSvc, _, _ := procOpenServiceW.Call(scm, uintptr(unsafe.Pointer(namePtr)), serviceQueryStatus)
+		runtime.KeepAlive(namePtr)
 		if hSvc == 0 {
 			continue
 		}

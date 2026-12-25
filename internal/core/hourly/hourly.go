@@ -60,6 +60,10 @@ func (g *Guard) Record(now time.Time, cumulativeBytes int64, capGB float64, topA
 	if drop > 0 {
 		g.samples = append([]sample(nil), g.samples[drop:]...)
 	}
+	// After a long sleep with zero usage, anchor at wake-up so post-wake runaway bursts trip immediately.
+	for len(g.samples) >= 3 && g.samples[0].at.Before(cutoff) && g.samples[1].at.Sub(g.samples[0].at) > Window && g.samples[1].totalBytes == g.samples[0].totalBytes {
+		g.samples = append([]sample(nil), g.samples[1:]...)
+	}
 
 	var hourBytes int64
 	if len(g.samples) >= 2 {
@@ -68,7 +72,12 @@ func (g *Guard) Record(now time.Time, cumulativeBytes int64, capGB float64, topA
 			span := g.samples[len(g.samples)-1].at.Sub(g.samples[0].at)
 			// Prorate across sleep/idle gaps > 60m so waking up never trips a false hourly brake.
 			if span > Window {
-				hourBytes = int64(float64(rawDelta) * (float64(Window) / float64(span)))
+				scaled := float64(rawDelta) * (float64(Window) / float64(span))
+				if scaled >= float64(math.MaxInt64) {
+					hourBytes = math.MaxInt64
+				} else {
+					hourBytes = int64(scaled)
+				}
 			} else {
 				hourBytes = rawDelta
 			}

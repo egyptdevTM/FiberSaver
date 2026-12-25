@@ -59,3 +59,15 @@ func TestGuardTripsHysteresisAndResetsOnCycleRoll(t *testing.T) {
 		t.Fatalf("expected reset on cycle roll: %+v", st)
 	}
 }
+
+func TestGuardDropsIdleSleepBaselineOnPostWakeBurst(t *testing.T) {
+	g := NewGuard()
+	t0 := time.Date(2026, 12, 25, 0, 0, 0, 0, time.UTC)
+	_ = g.Record(t0, 1_000_000_000, 3.0, "")
+	// Wake 10h later with zero usage during sleep, then burn 4 GB in 5 minutes.
+	_ = g.Record(t0.Add(10*time.Hour), 1_000_000_000, 3.0, "")
+	st := g.Record(t0.Add(10*time.Hour+5*time.Minute), 5_000_000_000, 3.0, "steam.exe")
+	if !st.BrakeActive {
+		t.Fatalf("expected post-wake 4 GB/5m burst to trip hourly brake immediately, got %+v", st)
+	}
+}

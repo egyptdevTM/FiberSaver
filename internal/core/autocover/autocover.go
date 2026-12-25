@@ -47,7 +47,10 @@ func SafeVideoHost(raw string) bool {
 			return true
 		}
 	}
-	// Match dedicated video CDN identifiers.
+	// Match dedicated video CDN identifiers and exact Twitter video host.
+	if d == "video.twimg.com" || strings.HasSuffix(d, ".video.twimg.com") {
+		return true
+	}
 	for _, allow := range videoSubstringTokens {
 		if strings.Contains(d, allow) {
 			return true
@@ -57,19 +60,20 @@ func SafeVideoHost(raw string) bool {
 }
 
 var neverPaceTokens = []string{
-	"bank", "fawry", "instapay", "vodafonecash", "stripe", "paypal", "visa", "mastercard",
+	"bank", "banque", "fawry", "instapay", "vodafonecash", "stripe", "paypal", "visa", "mastercard",
 	"auth", "login", "oauth", "accounts.", "signin",
 	"smtp", "imap", "whatsapp", "signal", "telegram",
+	"zoom", "teams", "meet.google", "webex", "discord", "slack",
 	"riot", "valorant", "steam", "epicgames", "battle.net", "ubisoft", "xbox", "playstation",
 	"windowsupdate", "microsoftonline", "appleid", "icloud",
 }
 
 var videoLabelTokens = []string{
-	"video.", "vod.", "hls.", "dash.", "stream.", "streams.", "reels.", "shorts.", "vcdn.", "v-cdn.",
+	"video.", "vod.", "hls.", "stream.", "streams.", "reels.", "shorts.", "vcdn.", "v-cdn.",
 }
 
 var videoSubstringTokens = []string{
-	"videodelivery", "googlevideo", "nflxvideo", "tiktokcdn", "video.twimg.com",
+	"videodelivery", "googlevideo", "nflxvideo", "tiktokcdn",
 }
 
 // NetworkTier classifies an active adapter name/media kind for automatic quota tightening.

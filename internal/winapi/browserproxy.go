@@ -172,7 +172,7 @@ func ValidateLoopbackPACURL(raw string) error {
 		return fmt.Errorf("invalid PAC URL: %w", err)
 	}
 	portNum, pErr := strconv.Atoi(u.Port())
-	if u.Scheme != "http" || u.Hostname() != "127.0.0.1" || pErr != nil || portNum < 1 || portNum > 65535 || u.Path != "/proxy.pac" || u.User != nil {
+	if u.Scheme != "http" || u.Hostname() != "127.0.0.1" || pErr != nil || portNum < 1 || portNum > 65535 || u.Path != "/proxy.pac" || u.RawQuery != "" || u.Fragment != "" || u.User != nil {
 		return fmt.Errorf("PAC URL must match http://127.0.0.1:<port>/proxy.pac, got %q", raw)
 	}
 	return nil

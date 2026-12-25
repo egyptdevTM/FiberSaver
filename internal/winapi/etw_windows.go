@@ -188,14 +188,16 @@ func (e *KernelNetworkETW) QueryStats() (ETWStats, error) {
 		eventTraceControlQuery,
 	)
 	runtime.KeepAlive(namePtr)
-	runtime.KeepAlive(buf)
 	if r1 != 0 {
+		runtime.KeepAlive(buf)
 		return ETWStats{}, fmt.Errorf("ControlTraceW(QUERY) failed: %w", syscall.Errno(r1))
 	}
-	return ETWStats{
+	stats := ETWStats{
 		EventsLost:          props.EventsLost,
 		RealTimeBuffersLost: props.RealTimeBuffersLost,
-	}, nil
+	}
+	runtime.KeepAlive(buf)
+	return stats, nil
 }
 
 func (e *KernelNetworkETW) Start(ctx context.Context, onEvent func(accounting.PacketEvent)) error {

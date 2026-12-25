@@ -4,11 +4,14 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"math"
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"time"
 )
 
 const (
@@ -140,6 +143,18 @@ func (c Config) CapBytes() int64 {
 	return int64(c.CapGB * 1_000_000_000)
 }
 
+func validateHostPort(addr string) (string, error) {
+	host, portStr, err := net.SplitHostPort(strings.TrimSpace(addr))
+	if err != nil {
+		return "", err
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil || port < 1 || port > 65535 {
+		return "", fmt.Errorf("port %q must be between 1 and 65535", portStr)
+	}
+	return host, nil
+}
+
 func (c Config) Validate() error {
 	if c.Version != SchemaVersion {
 		return fmt.Errorf("unsupported config version %d (expected %d)", c.Version, SchemaVersion)
@@ -159,27 +174,37 @@ func (c Config) Validate() error {
 		}
 	}
 	if c.DNSEnabled {
-		if _, _, err := net.SplitHostPort(strings.TrimSpace(c.DNSListenAddr)); err != nil {
+		if _, err := validateHostPort(c.DNSListenAddr); err != nil {
 			return fmt.Errorf("dns_listen_addr must be a valid host:port when dns_enabled is true: %w", err)
 		}
 	}
+	if c.LANDNSEnabled {
+		if !c.DNSEnabled {
+			return fmt.Errorf("lan_dns_enabled requires dns_enabled to be true")
+		}
+		host, err := validateHostPort(c.DNSListenAddr)
+		if err != nil {
+			return fmt.Errorf("dns_listen_addr must be a valid host:port when lan_dns_enabled is true: %w", err)
+		}
+		hLow := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
+		if hLow == "localhost" || strings.HasSuffix(hLow, ".localhost") {
+			return fmt.Errorf("lan_dns_enabled requires non-loopback dns_listen_addr, got %q", c.DNSListenAddr)
+		}
+		if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+			return fmt.Errorf("lan_dns_enabled requires non-loopback dns_listen_addr, got %q", c.DNSListenAddr)
+		}
+	}
+	if cyc := strings.TrimSpace(c.HouseholdOffsetCycle); cyc != "" {
+		if _, err := time.Parse(time.DateOnly, cyc); err != nil {
+			return fmt.Errorf("household_offset_cycle must be YYYY-MM-DD, got %q", c.HouseholdOffsetCycle)
+		}
+	}
 	if c.PACEnabled {
-		if _, _, err := net.SplitHostPort(strings.TrimSpace(c.PACListenAddr)); err != nil {
+		if _, err := validateHostPort(c.PACListenAddr); err != nil {
 			return fmt.Errorf("pac_listen_addr must be a valid host:port when pac_enabled is true: %w", err)
 		}
 		if math.IsNaN(c.PACCapMbps) || math.IsInf(c.PACCapMbps, 0) || c.PACCapMbps <= 0 || c.PACCapMbps > 10000 {
 			return fmt.Errorf("pac_cap_mbps must be between 0 and 10000 when pac_enabled is true, got %v", c.PACCapMbps)
-		}
-	}
-	if c.SaverScheduleEnabled && (math.IsNaN(c.SaverCapMbps) || math.IsInf(c.SaverCapMbps, 0) || c.SaverCapMbps <= 0 || c.SaverCapMbps > 10000) {
-		return fmt.Errorf("saver_cap_mbps must be between 0 and 10000, got %v", c.SaverCapMbps)
-	}
-	if c.PACEnabled {
-		if strings.TrimSpace(c.PACListenAddr) == "" {
-			return fmt.Errorf("pac_listen_addr must not be empty when pac_enabled is true")
-		}
-		if math.IsNaN(c.PACCapMbps) || math.IsInf(c.PACCapMbps, 0) || c.PACCapMbps <= 0 {
-			return fmt.Errorf("pac_cap_mbps must be a finite positive number, got %v", c.PACCapMbps)
 		}
 	}
 	if math.IsNaN(c.HourlyCapGB) || math.IsInf(c.HourlyCapGB, 0) || c.HourlyCapGB < 0 || c.HourlyCapGB > 500 {
@@ -189,8 +214,8 @@ func (c Config) Validate() error {
 		if c.SaverStartHour < 0 || c.SaverStartHour > 23 || c.SaverEndHour < 0 || c.SaverEndHour > 23 || c.SaverStartHour == c.SaverEndHour {
 			return fmt.Errorf("saver schedule hours must differ and be 0..23")
 		}
-		if math.IsNaN(c.SaverCapMbps) || math.IsInf(c.SaverCapMbps, 0) || c.SaverCapMbps <= 0 {
-			return fmt.Errorf("saver_cap_mbps must be positive when saver_schedule_enabled is true")
+		if math.IsNaN(c.SaverCapMbps) || math.IsInf(c.SaverCapMbps, 0) || c.SaverCapMbps <= 0 || c.SaverCapMbps > 10000 {
+			return fmt.Errorf("saver_cap_mbps must be between 0 and 10000 when saver_schedule_enabled is true, got %v", c.SaverCapMbps)
 		}
 	}
 	return nil
@@ -201,9 +226,29 @@ func Load(path string) (Config, error) {
 	if strings.TrimSpace(path) == "" {
 		return Config{}, fmt.Errorf("config path must not be empty")
 	}
-	raw, err := os.ReadFile(path)
+	const maxConfigBytes = 256 << 10
+	fi, err := os.Lstat(path)
 	if err != nil {
 		return Config{}, fmt.Errorf("read config: %w", err)
+	}
+	if !fi.Mode().IsRegular() || fi.Size() > maxConfigBytes {
+		return Config{}, fmt.Errorf("config must be a regular file under 256 KiB")
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return Config{}, fmt.Errorf("read config: %w", err)
+	}
+	defer func() { _ = f.Close() }()
+	hfi, err := f.Stat()
+	if err != nil || !hfi.Mode().IsRegular() || hfi.Size() > maxConfigBytes {
+		return Config{}, fmt.Errorf("config must be a regular file under 256 KiB")
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, maxConfigBytes+1))
+	if err != nil {
+		return Config{}, fmt.Errorf("read config: %w", err)
+	}
+	if len(raw) > maxConfigBytes {
+		return Config{}, fmt.Errorf("config exceeds 256 KiB limit")
 	}
 	// Strip UTF-8 BOM written by Windows PowerShell 5.1 / Notepad so service startup never breaks.
 	raw = bytes.TrimPrefix(raw, []byte{0xEF, 0xBB, 0xBF})

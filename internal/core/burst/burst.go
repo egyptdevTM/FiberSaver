@@ -2,6 +2,7 @@ package burst
 
 import (
 	"fmt"
+	"math"
 	"strings"
 	"time"
 )
@@ -70,6 +71,13 @@ func NewDetector(window time.Duration, thresholdBytes int64) *Detector {
 // Record ingests cumulative totals and returns the largest active download or upload burst alert.
 func (d *Detector) Record(now time.Time, samples []Sample) *Alert {
 	if !d.lastTime.IsZero() && now.Before(d.lastTime) {
+		clear(d.history)
+		clear(d.lastSeen)
+		clear(d.txHistory)
+		clear(d.txLastSeen)
+		clear(d.lastSeenAt)
+		clear(d.txSeenAt)
+		d.lastTime = now
 		return nil
 	}
 	d.lastTime = now
@@ -102,6 +110,10 @@ func (d *Detector) Record(now time.Time, samples []Sample) *Alert {
 						d.history[key] = hist
 						var sum int64
 						for _, p := range hist {
+							if p.bytes > math.MaxInt64-sum {
+								sum = math.MaxInt64
+								break
+							}
 							sum += p.bytes
 						}
 						if sum >= d.threshold && (top == nil || sum > top.BytesInWindow) {
@@ -138,6 +150,10 @@ func (d *Detector) Record(now time.Time, samples []Sample) *Alert {
 						d.txHistory[key] = txHist
 						var txSum int64
 						for _, p := range txHist {
+							if p.bytes > math.MaxInt64-txSum {
+								txSum = math.MaxInt64
+								break
+							}
 							txSum += p.bytes
 						}
 						if txSum >= d.txThreshold && (top == nil || txSum > top.BytesInWindow) {
@@ -185,7 +201,18 @@ func evictOldest(last map[string]int64, seenAt map[string]time.Time, active map[
 			}
 		}
 		if !found {
-			return
+			// Hard cap: evict oldest overall so churn across >256 active apps cannot grow unboundedly.
+			for k, ts := range seenAt {
+				if !found || ts.Before(oldestTime) {
+					oldestKey = k
+					oldestTime = ts
+					found = true
+				}
+			}
+			if !found {
+				return
+			}
+			delete(active, oldestKey)
 		}
 		delete(last, oldestKey)
 		delete(seenAt, oldestKey)

@@ -127,6 +127,16 @@ func TestSkipNameRejectsReservedLabelsAndRFC2181TTL(t *testing.T) {
 	if _, ok := parseMinAnswerTTL(trunc); ok {
 		t.Fatal("expected truncated RR to fail parseMinAnswerTTL")
 	}
+
+	// CD=1 (Checking Disabled) replies must NEVER be cached to avoid poisoning CD=0 callers.
+	cdReply := buildTestAResponse(0x5678, "dnssec.example", 60)
+	cdReply[3] |= 0x10 // CD=1
+	c := newRespCache()
+	now := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
+	c.put("dnssec.example", qtypeA, cdReply, 60*time.Second, now)
+	if _, ok := c.get(buildQuery(0x5679, "dnssec.example", qtypeA), "dnssec.example", qtypeA, now.Add(time.Second)); ok {
+		t.Fatal("CD=1 response must not be cached")
+	}
 }
 
 func TestReadNameAllowsLongIPv6PTRAndErrorSetsQDCount1(t *testing.T) {

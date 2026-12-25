@@ -98,7 +98,7 @@ func runFixQUICProbe(args []string) int {
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	defer cancel()
 	detected, err := winapi.ProbePathMTU(ctx, *host)
 	if err != nil {
@@ -131,6 +131,42 @@ func runFixQUICApply(args []string) int {
 	if !*dryRun && !winapi.IsElevated() {
 		fmt.Fprintln(os.Stderr, "error: administrator privileges required for fix quic apply (or pass -dry-run)")
 		return 1
+	}
+
+	// Validate -mtu and -adapter BEFORE mutating registry policies so bad flags leave zero partial state.
+	var targetMTU int
+	if *applyMTU && !strings.EqualFold(strings.TrimSpace(*mtuVal), "auto") {
+		parsed, pErr := strconv.Atoi(strings.TrimSpace(*mtuVal))
+		if pErr != nil {
+			fmt.Fprintf(os.Stderr, "error: invalid -mtu %q (use auto or 1280..1500)\n", *mtuVal)
+			return 2
+		}
+		if vErr := winapi.ValidateMTU(parsed); vErr != nil {
+			fmt.Fprintf(os.Stderr, "error: %v\n", vErr)
+			return 2
+		}
+		targetMTU = parsed
+	}
+
+	if *applyMTU {
+		if explicitAlias := strings.TrimSpace(*adapter); explicitAlias != "" {
+			checkCtx, checkCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			subs, sErr := winapi.ListSubinterfaceMTUs(checkCtx)
+			checkCancel()
+			if sErr == nil {
+				found := false
+				for _, s := range subs {
+					if strings.EqualFold(s.Name, explicitAlias) {
+						found = true
+						break
+					}
+				}
+				if !found {
+					fmt.Fprintf(os.Stderr, "error: adapter %q not found\n", explicitAlias)
+					return 2
+				}
+			}
+		}
 	}
 
 	reg, _, counters, err := openPlatform()
@@ -167,7 +203,6 @@ func runFixQUICApply(args []string) int {
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	defer cancel()
 
-	targetMTU := 0
 	if strings.EqualFold(strings.TrimSpace(*mtuVal), "auto") {
 		detected, pErr := winapi.ProbePathMTU(ctx, *host)
 		if pErr != nil {
@@ -176,17 +211,6 @@ func runFixQUICApply(args []string) int {
 		}
 		targetMTU = detected
 		fmt.Printf("mtu: probed path MTU = %d\n", targetMTU)
-	} else {
-		parsed, pErr := strconv.Atoi(strings.TrimSpace(*mtuVal))
-		if pErr != nil {
-			fmt.Fprintf(os.Stderr, "error: invalid -mtu %q (use auto or 1280..1500)\n", *mtuVal)
-			return 2
-		}
-		if vErr := winapi.ValidateMTU(parsed); vErr != nil {
-			fmt.Fprintf(os.Stderr, "error: %v\n", vErr)
-			return 2
-		}
-		targetMTU = parsed
 	}
 
 	alias := strings.TrimSpace(*adapter)

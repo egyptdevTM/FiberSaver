@@ -23,9 +23,10 @@ try {
     $trayProcs = Get-CimInstance Win32_Process -Filter "Name='FiberSaver.exe'" -ErrorAction SilentlyContinue |
         Where-Object {
             $_.ExecutablePath -and ($_.ExecutablePath -ieq $TargetExe) -and
-            $_.CommandLine -notmatch '-(service|console|recover|uninstall)\b'
+            $_.CommandLine -notmatch '--?(service|console|recover|uninstall)\b'
         }
     $hadTray = [bool]($trayProcs)
+    $stoppedSvc = $false
     foreach ($p in $trayProcs) {
         Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue
     }
@@ -34,6 +35,7 @@ try {
         if ($svc -and $svc.Status -ne "Stopped") {
             Stop-Service -Name FiberSaver -Force -ErrorAction Stop
             $svc.WaitForStatus("Stopped", [TimeSpan]::FromSeconds(15))
+            $stoppedSvc = $true
         }
     }
     Start-Sleep -Milliseconds 500
@@ -73,6 +75,15 @@ try {
 
     Write-Host "=== REBUILD OK ==="
     Get-ChildItem -Path $BinDir | Select-Object Name, Length, LastWriteTime
+} catch {
+    if ($stoppedSvc -and -not $SkipService -and (Test-Path $TargetExe)) {
+        Write-Warning "Rebuild failed; attempting to restart previous FiberSaver service..."
+        Start-Service -Name FiberSaver -ErrorAction SilentlyContinue
+    }
+    if ($hadTray -and -not $NoTray -and (Test-Path $TargetExe)) {
+        Start-Process -FilePath $TargetExe -WorkingDirectory $RepoRoot -ErrorAction SilentlyContinue
+    }
+    throw
 } finally {
     if (Test-Path $StageExe) { Remove-Item -Path $StageExe -Force -ErrorAction SilentlyContinue }
     Pop-Location

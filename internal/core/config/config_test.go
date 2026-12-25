@@ -87,4 +87,19 @@ func TestValidateRejectsBadValues(t *testing.T) {
 	if custom.UpgradeLegacyUpstreams() {
 		t.Fatal("custom upstreams must never be overwritten")
 	}
+
+	locLAN := Default(dir)
+	locLAN.DNSEnabled = true
+	locLAN.LANDNSEnabled = true
+	locLAN.DNSListenAddr = "localhost:53"
+	if err := locLAN.Validate(); err == nil {
+		t.Fatal("expected error for lan_dns_enabled with localhost:53")
+	}
+
+	badPort := Default(dir)
+	badPort.DNSEnabled = true
+	badPort.DNSListenAddr = "127.0.0.1:99999"
+	if err := badPort.Validate(); err == nil {
+		t.Fatal("expected error for out-of-range port 99999")
+	}
 }

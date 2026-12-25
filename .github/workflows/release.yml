@@ -27,10 +27,13 @@ jobs:
       - name: Vet and race test
         run: |
           go vet ./...
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $env:CGO_ENABLED = "0"
-          go test -count=1 ./internal/...
+          go test -count=1 ./...
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $env:CGO_ENABLED = "1"
-          go test -race -count=1 ./internal/core/... ./internal/service
+          go test -race -count=1 ./internal/...
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Build single unified FiberSaver.exe (x64 + arm64)
         env:
@@ -39,8 +42,10 @@ jobs:
           New-Item -ItemType Directory -Force -Path bin, dist | Out-Null
           $env:GOARCH = "amd64"
           go build -trimpath -ldflags="-H=windowsgui -s -w" -o bin/FiberSaver.exe ./cmd/fibersaver
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $env:GOARCH = "arm64"
           go build -trimpath -ldflags="-H=windowsgui -s -w" -o bin/FiberSaver-arm64.exe ./cmd/fibersaver
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Verify embedded requireAdministrator manifest
         run: |
@@ -68,7 +73,9 @@ jobs:
           }
           "@
           $m = [MR]::Read((Resolve-Path 'bin\FiberSaver.exe').Path)
-          if (-not $m.Contains('requireAdministrator')) { throw "Missing requireAdministrator manifest" }
+          if (-not $m.Contains('requireAdministrator')) { throw "Missing requireAdministrator manifest (amd64)" }
+          $mArm = [MR]::Read((Resolve-Path 'bin\FiberSaver-arm64.exe').Path)
+          if (-not $mArm.Contains('requireAdministrator')) { throw "Missing requireAdministrator manifest (arm64)" }
 
       # SignPath Foundation nested signing step goes here BEFORE Inno Setup packaging:
       # 1. Sign bin\FiberSaver.exe with RFC 3161 SHA-256 timestamp.
@@ -100,7 +107,8 @@ jobs:
           }
           $lines | Set-Content -Encoding ASCII dist\SHA256SUMS.txt
           $primary = $assets | Where-Object { $_.Name -like "*installer.exe" } | Select-Object -First 1
-          if (-not $primary) { $primary = $assets | Select-Object -First 1 }
+          if (-not $primary) { $primary = $assets | Where-Object { $_.Name -like "*-win-x64-portable.zip" } | Select-Object -First 1 }
+          if (-not $primary) { throw "No x64 installer or portable ZIP found in dist" }
           $sha = (Get-FileHash $primary.FullName -Algorithm SHA256).Hash.ToLower()
           $manifest = @{
             version = $ver

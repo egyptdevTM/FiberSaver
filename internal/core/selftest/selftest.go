@@ -162,6 +162,9 @@ func RunLoopbackSocketCheck(targetMbps float64, payloadBytes int) (LoopbackResul
 	if sErr := <-errCh; sErr != nil {
 		return LoopbackResult{}, sErr
 	}
+	if elapsed <= 0 {
+		return LoopbackResult{}, fmt.Errorf("elapsed duration must be positive")
+	}
 	achieved := (float64(got) * 8.0) / elapsed.Seconds() / 1_000_000.0
 	delta := ((achieved - targetMbps) / targetMbps) * 100.0
 	return LoopbackResult{

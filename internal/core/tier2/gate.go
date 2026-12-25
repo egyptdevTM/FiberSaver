@@ -65,6 +65,10 @@ func Evaluate(in GateInput) Decision {
 	if err != nil {
 		return Decision{Allowed: false, Reason: fmt.Sprintf("Cannot open WinDivert DLL: %v", err)}
 	}
+	if hfi, sErr := f.Stat(); sErr != nil || !hfi.Mode().IsRegular() || hfi.Size() <= 0 || hfi.Size() > maxWinDivertDLLBytes {
+		_ = f.Close()
+		return Decision{Allowed: false, Reason: "WinDivert DLL must be a regular file under 16 MB."}
+	}
 	raw, err := io.ReadAll(io.LimitReader(f, maxWinDivertDLLBytes+1))
 	_ = f.Close()
 	if err != nil {

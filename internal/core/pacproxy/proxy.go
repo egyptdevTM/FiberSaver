@@ -310,7 +310,7 @@ func (s *Server) PACScript(proxyHostPort string) string {
 	b.WriteString("function FindProxyForURL(url, host) {\n")
 	b.WriteString("  var h = host.toLowerCase().replace(/\\.+$/, \"\");\n")
 	// Only proxy HTTPS URLs (CONNECT tunnel); plain HTTP downloads must go DIRECT to avoid 405.
-	b.WriteString("  if (url.substring(0, 6).toLowerCase() !== \"https:\") { return \"DIRECT\"; }\n")
+	b.WriteString("  if (url.substring(0, 8).toLowerCase() !== \"https://\") { return \"DIRECT\"; }\n")
 	b.WriteString("  if (")
 	first := true
 	for _, suf := range s.suffixes {
@@ -417,6 +417,21 @@ func (s *Server) sampleLoop(ctx context.Context) {
 	}
 }
 
+func hostMatchesTarget(hostHdr, target string) bool {
+	if strings.EqualFold(hostHdr, target) {
+		return true
+	}
+	th, _, tErr := net.SplitHostPort(target)
+	if tErr != nil {
+		return false
+	}
+	// Allow Host header that omits the explicit port already present on CONNECT target.
+	if _, _, hErr := net.SplitHostPort(hostHdr); hErr != nil {
+		return strings.EqualFold(strings.Trim(hostHdr, "[]"), th)
+	}
+	return false
+}
+
 func (s *Server) handleConn(ctx context.Context, client net.Conn) {
 	_ = client.SetDeadline(time.Now().Add(15 * time.Second))
 	br := bufio.NewReader(client)
@@ -446,7 +461,7 @@ func (s *Server) handleConn(ctx context.Context, client net.Conn) {
 	target := req.URL.Host
 	if target == "" {
 		target = req.Host
-	} else if req.Host != "" && !strings.EqualFold(req.Host, target) {
+	} else if req.Host != "" && !hostMatchesTarget(req.Host, target) {
 		s.rejected.Add(1)
 		_, _ = io.WriteString(client, "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
 		return
@@ -478,9 +493,6 @@ func (s *Server) handleConn(ctx context.Context, client net.Conn) {
 	}
 	defer func() { _ = upstream.Close() }()
 
-	// Clear setup deadline for long-running video streams, but close both sides on shutdown.
-	_ = client.SetDeadline(time.Time{})
-	_ = upstream.SetDeadline(time.Time{})
 	stopCancel := context.AfterFunc(ctx, func() {
 		_ = client.Close()
 		_ = upstream.Close()
@@ -489,6 +501,9 @@ func (s *Server) handleConn(ctx context.Context, client net.Conn) {
 	if _, err := io.WriteString(client, "HTTP/1.1 200 Connection Established\r\n\r\n"); err != nil {
 		return
 	}
+	// Clear setup deadline only after sending 200 Connection Established.
+	_ = client.SetDeadline(time.Time{})
+	_ = upstream.SetDeadline(time.Time{})
 
 	s.active.Add(1)
 	defer s.active.Add(-1)
@@ -596,7 +611,14 @@ func (s *Server) reserveWait(n int, isBulk bool) time.Duration {
 	if bytesPerSec <= 0 {
 		return 0
 	}
-	dur := time.Duration(float64(time.Second) * float64(n) / bytesPerSec)
+	const maxDebt = 2 * time.Second
+	durF := float64(time.Second) * float64(n) / bytesPerSec
+	var dur time.Duration
+	if durF >= float64(maxDebt) {
+		dur = maxDebt
+	} else {
+		dur = time.Duration(durF)
+	}
 	now := time.Now()
 	mu.Lock()
 	if next.Before(now) {
@@ -604,7 +626,6 @@ func (s *Server) reserveWait(n int, isBulk bool) time.Duration {
 	}
 	wait := next.Sub(now)
 	// Clamp runaway scheduling debt after bursts/cancellations so new tunnels never stall.
-	const maxDebt = 2 * time.Second
 	if wait > maxDebt {
 		*next = now.Add(maxDebt)
 		wait = maxDebt

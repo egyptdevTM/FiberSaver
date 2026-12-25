@@ -80,7 +80,10 @@ func runSetup(args []string) int {
 			"edge_network_prediction",
 		}
 		preset = "hagezi-tif"
+		cfg.Profile = prof
 		cfg.PACEnabled = false
+		cfg.SocialVideo = false
+		cfg.StudyMode = false
 		cfg.CutoffEnabled = false
 	case "balanced":
 		policyIDs = []string{
@@ -135,12 +138,15 @@ func runSetup(args []string) int {
 			"windows_telemetry",
 		}
 		preset = "hagezi-pro-plus"
+		cfg.Profile = prof
 		cfg.IncludeOptionalPolicies = true
 		cfg.PACEnabled = true
 		cfg.PACListenAddr = pacproxy.DefaultListenAddr
 		cfg.PACCapMbps = pacproxy.CapMbps480p
 		cfg.HourlyCapGB = 2.0
 		cfg.AutoQuality = true
+		cfg.SocialVideo = false
+		cfg.StudyMode = false
 		cfg.AutoMeterEthernet = true
 		cfg.CutoffEnabled = false
 	case "max-saver":
@@ -453,6 +459,17 @@ func isOwnServiceHoldingDNS() bool {
 }
 
 func isDNSAddrFree(addr string) bool {
+	if !checkSingleDNSAddrFree(addr, false) {
+		return false
+	}
+	if addr == "127.0.0.1:53" || addr == "0.0.0.0:53" {
+		// On IPv4-only hosts, ignore IPv6 family-unavailable errors on [::1]:53.
+		return checkSingleDNSAddrFree("[::1]:53", true)
+	}
+	return true
+}
+
+func checkSingleDNSAddrFree(addr string, allowNoIPv6 bool) bool {
 	network := "udp4"
 	tcpNet := "tcp4"
 	if strings.Contains(addr, "[") {
@@ -461,13 +478,26 @@ func isDNSAddrFree(addr string) bool {
 	}
 	pc, err := net.ListenPacket(network, addr)
 	if err != nil {
+		if allowNoIPv6 && isIPv6UnavailableErr(err) {
+			return true
+		}
 		return false
 	}
 	_ = pc.Close()
 	ln, err := net.Listen(tcpNet, addr)
 	if err != nil {
+		if allowNoIPv6 && isIPv6UnavailableErr(err) {
+			return true
+		}
 		return false
 	}
 	_ = ln.Close()
 	return true
+}
+
+func isIPv6UnavailableErr(err error) bool {
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "address family not supported") ||
+		strings.Contains(msg, "requested address is not valid") ||
+		strings.Contains(msg, "cannot assign requested address")
 }

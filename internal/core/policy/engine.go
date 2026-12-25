@@ -144,6 +144,9 @@ func (e *Engine) Apply(specs []Spec, overrides map[string]uint32, backupPath str
 	}
 	pending := 0
 	for _, c := range changes {
+		if c.Action != "set" {
+			continue
+		}
 		backup.Entries = append(backup.Entries, BackupEntry{
 			PolicyID:      c.PolicyID,
 			Hive:          c.Hive,
@@ -152,9 +155,7 @@ func (e *Engine) Apply(specs []Spec, overrides map[string]uint32, backupPath str
 			Existed:       c.Existed,
 			PreviousValue: c.Before,
 		})
-		if c.Action == "set" {
-			pending++
-		}
+		pending++
 	}
 	if dryRun || pending == 0 {
 		return backup, changes, nil

@@ -26,9 +26,12 @@ const (
 	pipeMaxInstances          = 8
 	pipeBufferSize            = 16 * 1024
 
-	// SYSTEM + Administrators full access; Interactive desktop user read/write for telemetry.
+	// SYSTEM + Administrators full access; Interactive desktop user gets read/write data
+	// WITHOUT FILE_CREATE_PIPE_INSTANCE (0x0004) so unprivileged users cannot squat pipe slots.
 	// Mutating verbs additionally verify caller token membership via ImpersonateNamedPipeClient.
-	pipeSDDL = "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;IU)"
+	pipeSDDL = "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;0x12019b;;;IU)"
+	// Matching client access mask without FILE_CREATE_PIPE_INSTANCE / WRITE_DAC / WRITE_OWNER.
+	pipeClientAccess = 0x0012019b
 )
 
 var (
@@ -243,6 +246,8 @@ func createPipeInstance(namePtr *uint16, sa *windows.SecurityAttributes, first b
 		0,
 		uintptr(unsafe.Pointer(sa)),
 	)
+	runtime.KeepAlive(namePtr)
+	runtime.KeepAlive(sa)
 	h := windows.Handle(r1)
 	if h == windows.InvalidHandle {
 		return 0, fmt.Errorf("CreateNamedPipeW failed: %w", lastErr)
@@ -305,7 +310,7 @@ func Call(ctx context.Context, pipeName string, req Request) (Response, error) {
 func openPipeWithRetry(namePtr *uint16, timeoutMS uint32) (windows.Handle, error) {
 	deadline := time.Now().Add(time.Duration(timeoutMS) * time.Millisecond)
 	for {
-		h, err := windows.CreateFile(namePtr, windows.GENERIC_READ|windows.GENERIC_WRITE, 0, nil, windows.OPEN_EXISTING, 0, 0)
+		h, err := windows.CreateFile(namePtr, pipeClientAccess, 0, nil, windows.OPEN_EXISTING, 0, 0)
 		if err == nil {
 			mode := uint32(pipeReadModeMessage)
 			_ = windows.SetNamedPipeHandleState(h, &mode, nil, nil)
@@ -317,6 +322,7 @@ func openPipeWithRetry(namePtr *uint16, timeoutMS uint32) (windows.Handle, error
 				rem = 1
 			}
 			_, _, _ = procWaitNamedPipeW.Call(uintptr(unsafe.Pointer(namePtr)), uintptr(rem))
+			runtime.KeepAlive(namePtr)
 			continue
 		}
 		return 0, fmt.Errorf("connect pipe: %w", err)

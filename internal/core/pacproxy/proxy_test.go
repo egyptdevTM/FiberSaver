@@ -21,8 +21,8 @@ func TestPACScriptAndAllowlist(t *testing.T) {
 	if !strings.Contains(pac, "googlevideo.com") || !strings.Contains(pac, "PROXY 127.0.0.1:18881; DIRECT") {
 		t.Fatalf("unexpected PAC script:\n%s", pac)
 	}
-	if !strings.Contains(pac, `"https:"`) {
-		t.Fatalf("PAC script must guard plain HTTP downloads with https: check:\n%s", pac)
+	if !strings.Contains(pac, `"https://"`) {
+		t.Fatalf("PAC script must guard plain HTTP downloads with https:// check:\n%s", pac)
 	}
 	if !srv.isAllowedHost("rr1---sn-abcd.googlevideo.com") {
 		t.Fatal("expected googlevideo subdomain to be allowed")
