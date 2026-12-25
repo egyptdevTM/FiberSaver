@@ -2,7 +2,7 @@ import Foundation
 import SwiftUI
 import FiberSaverCore
 #if canImport(NetworkExtension)
-import NetworkExtension
+@preconcurrency import NetworkExtension
 #endif
 
 @MainActor

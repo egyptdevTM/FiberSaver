@@ -98,6 +98,24 @@ public final class SQLiteStore: @unchecked Sendable {
         public let videoPaced: Int64
         public let videoSaved: Int64
         public let bulkPaced: Int64
+
+        public init(
+            rxBytes: Int64 = 0,
+            txBytes: Int64 = 0,
+            dnsQueries: Int64 = 0,
+            dnsBlocked: Int64 = 0,
+            videoPaced: Int64 = 0,
+            videoSaved: Int64 = 0,
+            bulkPaced: Int64 = 0
+        ) {
+            self.rxBytes = rxBytes
+            self.txBytes = txBytes
+            self.dnsQueries = dnsQueries
+            self.dnsBlocked = dnsBlocked
+            self.videoPaced = videoPaced
+            self.videoSaved = videoSaved
+            self.bulkPaced = bulkPaced
+        }
     }
 
     public func sumSince(dayInclusive: String) throws -> Totals {
