@@ -1,6 +1,6 @@
 # FiberSaver Apple Edition (Preview, Needs Testing, Swift)
 
-> **Preview status:** Early ground-up Swift implementation (`v0.1.0`) targeting **iOS 16+** and **macOS 13+** with zero third-party dependencies (`Foundation`, `SQLite3`, `Network`, `NetworkExtension`, and `SwiftUI`). **Needs live macOS/iOS compilation and real-device testing** before daily use.
+> **Preview / Currently unbuilt:** Early ground-up Swift implementation (`v0.1.0`) targeting **iOS 16+** and **macOS 13+** with zero third-party dependencies (`Foundation`, `SQLite3`, `Network`, `NetworkExtension`, and `SwiftUI`). **Cannot currently be built in this repo's environment:** there is no local Mac/Xcode machine (development runs on Windows), and GitHub Actions hosted macOS runners cancelled both `macos-15` (run `51816812419`) and `macos-15-intel` (run `51819593811`) before starting due to capacity shortages. No prebuilt macOS/iOS binaries are published yet. If you have a Mac with Xcode, you can build locally using the commands below.
 
 ## What's Included
 - **`Sources/FiberSaverCore/`:** OS-agnostic pure Swift logic:

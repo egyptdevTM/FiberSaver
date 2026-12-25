@@ -36,7 +36,7 @@ Grab `fibersaver_0.1.0_amd64.deb`, `fibersaver-0.1.0-linux-x86_64.tar.gz`, and `
 - Hardened `systemd` unit (`MemoryMax=48M`, `CAP_NET_BIND_SERVICE`) plus reversible `/etc/resolv.conf` backup/restore (`sudo fibersaver recover`)
 
 ## Apple Edition (Preview, Needs Testing, Pure Swift, iOS 16+ / iPadOS / macOS 13+)
-> **Preview status:** Early source implementation (`v0.1.0`, zero third-party dependencies) that **needs live macOS/iOS build and device testing**. Expect rough edges and report issues.
+> **Preview / Cannot build yet:** Early source implementation (`v0.1.0`, zero third-party dependencies) that **has not been compiled or tested yet**. No macOS/Xcode build machine is available locally (Windows dev environment), and GitHub Actions hosted macOS runners cancelled both `macos-15` (`51816812419`) and `macos-15-intel` (`51819593811`) before starting due to runner capacity shortages. Contributors with a Mac + Xcode can build directly from `apple/` and report results.
 
 Native Swift package in [apple/](apple/) with XcodeGen (`apple/project.yml`) and free GitHub Actions `macos-15-intel` CI ([.github/workflows/apple.yml](.github/workflows/apple.yml)). See [apple/README.md](apple/README.md) for Xcode/sideloading steps and iOS sandbox limits.
 - **Core + CLI (`SwiftPM`):** `FiberSaverCore` (SSRF IPv4+IPv6 guard, HaGeZi/OISD ETag blocklist + `CD=1`/EDNS0/RFC 2308 SOA DNS handling, RFC 8484 DoH, strict `"https://"` `CONNECT` PAC pacer via `NWListener`, Feb 31 budget cycle, hourly sleep-gap drop, Family Mode, honest savings math, system `libsqlite3` WAL store, Darwin `getifaddrs` WAN counter reader) plus `fibersaver` CLI and 10 XCTest unit tests
