@@ -1,6 +1,6 @@
 # <img src="assets/fibersaver.svg" width="32" height="32" align="absmiddle" alt="FiberSaver"> FiberSaver
 
-Stretch your home or mobile internet quota on Windows and Android (`v0.15.6`). No extra drivers in default mode, no spying, no ads, and one click to pause for games or undo everything.
+Stretch your home or mobile internet quota on Windows, Android (`v0.15.6`), and Linux (`v0.1.0`, Rust). No extra drivers in default mode, no spying, no ads, and one click to pause for games or undo everything.
 
 > بالعربي (مصر): برنامج مجاني وخفيف يساعدك تحافظ على باقة النت في البيت أو الموبايل: بيمنع الإعلانات والتتبع، بينظم جودة الفيديو (`480p` للبيت و `360p` للهوت سبوت) وتحديثات البرامج والألعاب عشان الباقة تكمل معاك، وفيه زرار **وقّف للعب** وترجيع كل حاجة زي ما كانت في ثانية.
 
@@ -22,6 +22,16 @@ Build the native Kotlin Android APK (`dev.egyptdev.fibersaver` `0.15.6`, `versio
 - Android 10+ (API 29+) `VpnService.Builder.setHttpProxy` enabled by default with fail-open `https:`-guarded `; DIRECT` PAC, dedicated accept thread, 48-thread pool, bounded header drain, `180s` idle tunnel timeout, `reuseAddress`, `shutdownOutput` half-close, IPv4+IPv6 doc/benchmark/Teredo/6to4/NAT64 SSRF checks, guarded stats ticks, single-intent `ACTION_RESTART`, and an in-app toggle
 - Separate video pacing (`240p` to `1080p`, uniform 5-button row, effective cap shown in Details, **Boost Savings** never raises `240p` to `360p`) and bulk update download lane (`8.0 Mbps`, unthrottled bytes skipped from `video_paced_bytes` on **Pause for Games**)
 - Singleton SQLite WAL stats store (transactional `addDns`/`addVideo`), API 26 to 28 Usage Access compatibility, **Saved vs Used** card, live idle/saving/using rate, off-main-thread `usageExec` reads (for both polling and **Sync ISP**, guarded with `finally` and `pendingRefresh`), reused top-5 data-burner buttons (no tap loss on refresh), **Pause for Games**, and a Quick Settings tile that falls back to opening the app on Android 12+ background FGS limits
+
+## Linux Edition (Pure Rust, Ground-Up)
+Grab `fibersaver_0.1.0_amd64.deb`, `fibersaver-0.1.0-linux-x86_64.tar.gz`, and `SHA256SUMS-linux.txt` from [GitHub Releases](https://github.com/egyptdevTM/FiberSaver/releases/tag/v0.15.6), or rebuild from source on Google Colab using [FiberSaver_Linux_Rust_Build.ipynb](FiberSaver_Linux_Rust_Build.ipynb). Verified: `9/9` Rust unit tests (`0.02s`), `2.6M` release binary, `selftest OK`.
+- Quick install (Debian/Ubuntu): `sudo dpkg -i fibersaver_0.1.0_amd64.deb && sudo systemctl enable --now fibersaver` (undo anytime with `sudo fibersaver recover`)
+- Pure Rust TLS (`rustls` 0.23 + `webpki-roots` 0.26, zero OpenSSL) with IP-literal SAN verification on `https://8.8.8.8/dns-query` DoH upstreams
+- Bundled SQLite WAL quota ledger (`rusqlite` `0.32`) tracking `/proc/net/dev` hardware WAN counters (skipping loopback, Docker, WSL, VM, and VPN interfaces) with 90-day auto-prune and `TRUNCATE` checkpoints
+- Fail-open local DNS proxy (`127.0.0.1:53` + `[::1]:53`) with HaGeZi Multi Pro+ / Pro / TIF / OISD Big ETag cache, `CD=1` cache protection, echoed question validation, `QR=1` drop, RFC 2308 SOA, LAN bypass, and strict `allow_lan_only` enforcement
+- Tier 1.5 HTTP/1.1 `/proxy.pac` + `CONNECT` video (`240p`..`1080p`) & bulk update (`8.0`/`3.0 Mbps`) pacer with `"https://"` `DIRECT` guard, IPv4+IPv6 SSRF blocking, 64-line/16 KB header cap, `180s` idle timeout, and `shutdown(Write)` half-close
+- Embedded localhost HTTP/1.1 dashboard (English + light Egyptian Arabic RTL, `<bdi dir="ltr">`, `HttpOnly; SameSite=Strict` cookie, CSP `frame-ancestors 'none'`, Family Mode, profiles, **Pause for Games**, collapsed `Details`)
+- Hardened `systemd` unit (`MemoryMax=48M`, `CAP_NET_BIND_SERVICE`) plus reversible `/etc/resolv.conf` backup/restore (`sudo fibersaver recover`)
 
 ---
 
