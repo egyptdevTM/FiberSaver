@@ -1,6 +1,6 @@
-# FiberSaver Apple Edition (Swift, iOS / iPadOS / macOS)
+# FiberSaver Apple Edition (Preview, Needs Testing, Swift)
 
-Ground-up native Swift implementation (`v0.1.0`) targeting **iOS 16+** and **macOS 13+** with zero third-party dependencies (`Foundation`, `SQLite3`, `Network`, `NetworkExtension`, and `SwiftUI`).
+> **Preview status:** Early ground-up Swift implementation (`v0.1.0`) targeting **iOS 16+** and **macOS 13+** with zero third-party dependencies (`Foundation`, `SQLite3`, `Network`, `NetworkExtension`, and `SwiftUI`). **Needs live macOS/iOS compilation and real-device testing** before daily use.
 
 ## What's Included
 - **`Sources/FiberSaverCore/`:** OS-agnostic pure Swift logic:
