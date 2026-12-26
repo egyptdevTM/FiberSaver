@@ -1,6 +1,6 @@
 # FiberSaver Apple Preview (Needs Testing, Swift)
 
-> **Apple Preview:** Early ground-up Swift implementation (`v0.1.0`) targeting **iOS 16+** and **macOS 13+** with zero third-party dependencies (`Foundation`, `SQLite3`, `Network`, `NetworkExtension`, and `SwiftUI`). Compiled cleanly on **Codemagic (`mac_mini_m2`, Xcode `27.2`, Swift `6.4.2`)** via [codemagic.yaml](../codemagic.yaml): `12` XCTest unit tests, `fibersaver` CLI `selftest OK`, and unsigned `FiberSaver-iOS-Preview-0.1.0-unsigned.ipa`, `FiberSaver-macOS-Preview-0.1.0-unsigned.app.zip` (both containing embedded `FiberSaverTunnel.appex`), and `FiberSaver-macOS-CLI-Preview-0.1.0-arm64.tar.gz` are published on [GitHub Releases](https://github.com/egyptdevTM/FiberSaver/releases/tag/v0.15.7). Artifacts are unsigned and **need live device testing** before daily use.
+> **Apple Preview:** Early ground-up Swift implementation (`v0.1.1`) targeting **iOS 16+** and **macOS 13+** with zero third-party dependencies (`Foundation`, `SQLite3`, `Network`, `NetworkExtension`, and `SwiftUI`). Compiled cleanly on **Codemagic (`mac_mini_m2`, Xcode `27.2`, Swift `6.4.2`)** via [codemagic.yaml](../codemagic.yaml): `12` XCTest unit tests, `fibersaver` CLI `selftest OK`, and unsigned `FiberSaver-iOS-Preview-0.1.1-unsigned.ipa`, `FiberSaver-macOS-Preview-0.1.1-unsigned.app.zip` (both containing embedded `FiberSaverTunnel.appex`), and `FiberSaver-macOS-CLI-Preview-0.1.1-arm64.tar.gz` are published on [GitHub Releases](https://github.com/egyptdevTM/FiberSaver/releases). Artifacts are unsigned and **need live device testing** before daily use.
 
 ## What's Included
 - **`Sources/FiberSaverCore/`:** OS-agnostic pure Swift logic (EN + 5 Arabic dialects: `ar-eg`, `ar-msa`, `ar-gulf`, `ar-lev`, `ar-mag`):
@@ -24,7 +24,7 @@
 
 ## Build & Test
 ### Codemagic (Recommended, Free `mac_mini_m2` Minutes)
-Connect this repository in Codemagic and run workflow `apple-preview-build` from [codemagic.yaml](../codemagic.yaml) (or trigger it locally with `.\scripts\trigger-codemagic.ps1` once `CODEMAGIC_WEBHOOK_URL` is saved in `.env.local`). It runs `scripts/check_repo.py`, `plutil -lint`, `swift test --parallel` + `--sanitize=thread`, builds the `arm64` macOS CLI (`FiberSaver-macOS-CLI-Preview-0.1.0-arm64.tar.gz`), generates `FiberSaver.xcodeproj` with `xcodegen`, builds and verifies unsigned `FiberSaver-macOS-Preview-0.1.0-unsigned.app.zip` + `FiberSaver-iOS-Preview-0.1.0-unsigned.ipa` (both checked for embedded `FiberSaverTunnel.appex`) + iOS Simulator debug app, and writes/verifies `SHA256SUMS-apple.txt`.
+Connect this repository in Codemagic and run workflow `apple-preview-build` from [codemagic.yaml](../codemagic.yaml) (or trigger it locally with `.\scripts\trigger-codemagic.ps1` once `CODEMAGIC_WEBHOOK_URL` is saved in `.env.local`). It runs `scripts/check_repo.py`, `plutil -lint`, `swift test --parallel` + `--sanitize=thread`, builds the `arm64` macOS CLI (`FiberSaver-macOS-CLI-Preview-0.1.1-arm64.tar.gz`), generates `FiberSaver.xcodeproj` with `xcodegen`, builds and verifies unsigned `FiberSaver-macOS-Preview-0.1.1-unsigned.app.zip` + `FiberSaver-iOS-Preview-0.1.1-unsigned.ipa` (both checked for embedded `FiberSaverTunnel.appex`) + iOS Simulator debug app, and writes/verifies `SHA256SUMS-apple.txt`.
 
 ### SwiftPM (Local Mac)
 ```bash

@@ -12,11 +12,11 @@ FiberSaver is licensed under the Apache-2.0 License.
 - **Distribution:** WinDivert binaries (`WinDivert.dll` and `WinDivert64.sys`) are **excluded** from the FiberSaver base installer and are **never** statically linked into FiberSaver.
 - **Usage:** Tier 2 packet shaping loads unmodified, user-supplied `WinDivert.dll` dynamically at runtime via `windows.NewLazyDLL` only when explicitly opted in, Windows Memory Integrity (HVCI) is off, the file matches the user-pinned SHA-256 checksum, and no kernel anti-cheat is detected. Users can replace or remove the WinDivert files at any time.
 
-## Linux Rust Edition (`fibersaver` `v0.1.0`) Dependencies
+## Linux Rust Edition (`fibersaver` `v0.1.1`) Dependencies
 - `rusqlite` `0.32` (MIT) with bundled SQLite (`libsqlite3-sys` `0.30`, SQLite public domain)
 - `rustls` `0.23` (Apache-2.0 / ISC / MIT) with `ring` `0.17` (ISC / BoringSSL / OpenSSL-legacy license notices, zero runtime OpenSSL dependency)
 - `webpki-roots` `0.26` (MPL-2.0 / CDLA-Permissive-2.0)
 - `serde` / `serde_json` `1.0` (MIT / Apache-2.0)
 
-## Apple Edition (`FiberSaverApple` `v0.1.0`, Swift)
+## Apple Edition (`FiberSaverApple` `v0.1.1`, Swift)
 - **Zero third-party dependencies.** Built exclusively with Apple system frameworks and libraries (`Foundation`, `SQLite3`, `Network`, `NetworkExtension`, `SwiftUI`).

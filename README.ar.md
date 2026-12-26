@@ -4,29 +4,29 @@
 
 > **العربية (مصر)** | [English README](README.md) | [فهرس التوثيق العربي](docs/ar/README.md) | [إزاي البرنامج بيوفّر ويحسب الباقة](docs/ar/how_savings_work.md)
 
-حافظ على باقة النت في البيت أو الموبايل على ويندوز وأندرويد (`v0.15.7`)، مع **نسخة لينكس التجريبية** (`v0.1.0`، Rust) و**نسخة آبل التجريبية** (`v0.1.0`، Swift، iOS/iPadOS/macOS). بدون تعريفات إضافية في الوضع الافتراضي، بدون تجسس، بدون إعلانات، وبضغطة واحدة توقّف للعب أو ترجّع كل حاجة زي ما كانت.
+حافظ على باقة النت في البيت أو الموبايل على ويندوز وأندرويد (`v0.15.8`)، مع **نسخة لينكس التجريبية** (`v0.1.1`، Rust) و**نسخة آبل التجريبية** (`v0.1.1`، Swift، iOS/iPadOS/macOS). بدون تعريفات إضافية في الوضع الافتراضي، بدون تجسس، بدون إعلانات، وبضغطة واحدة توقّف للعب أو ترجّع كل حاجة زي ما كانت.
 
 ## بداية سريعة (ويندوز)
-1. حمّل `FiberSaver-0.15.7-win-x64-installer.exe` (أو النسخة المحمولة `win-x64` / `win-arm64`) من [إصدارات GitHub](https://github.com/egyptdevTM/FiberSaver/releases/tag/v0.15.7).
+1. حمّل `FiberSaver-0.15.8-win-x64-installer.exe` (أو النسخة المحمولة `win-x64` / `win-arm64`) من [إصدارات GitHub](https://github.com/egyptdevTM/FiberSaver/releases).
 2. شغّل `FiberSaver.exe` (بيطلب صلاحية المسؤول مرة واحدة لحماية الاتصال).
 3. اختار حجم باقتك الشهرية (**حجم الباقة**) و**يوم التجديد**. الوضع الافتراضي **Max Saver** بيظبط الفيديو على `480p` في البيت و `360p` على الهوت سبوت وبيمنع الإعلانات والتتبع (`hagezi-pro-plus`) وبيهدّي التحديثات في مسار منفصل.
 4. بتلعب لعبة؟ اضغط **وقّف للعب**. عايز تفاصيل تقنية؟ افتح **تفاصيل فنية**.
 5. عايز تحمي التلفزيون الذكي والبلايستيشن والآيفون؟ شوف [دليل إعداد الراوتر (WE وفودافون)](docs/ar/router_setup_egypt.md).
 6. عايز تلغي كل التغييرات في أي وقت؟ كليك يمين على الأيقونة جنب الساعة واختار **Revert Policies** أو **Uninstall Service**.
 
-## تطبيق أندرويد (`0.15.7`، بدون روت)
-حمّل `FiberSaver-Android-0.15.7-debug.apk` من [إصدارات GitHub](https://github.com/egyptdevTM/FiberSaver/releases/tag/v0.15.7)، أو ابنيه من Google Colab باستخدام [FiberSaver_Android_Build.ipynb](FiberSaver_Android_Build.ipynb).
+## تطبيق أندرويد (`0.15.8`، بدون روت)
+حمّل `FiberSaver-Android-0.15.8-debug.apk` من [إصدارات GitHub](https://github.com/egyptdevTM/FiberSaver/releases)، أو ابنيه من Google Colab باستخدام [FiberSaver_Android_Build.ipynb](FiberSaver_Android_Build.ipynb).
 - تصميم **Fiber Prism** الجديد بأرقام ثابتة ونقطة حالة حية وتوافق كامل مع الوضع الفاتح والداكن و RTL المصري.
 - **وضع البيت (`FamilyGuard`):** زامن رقم My WE أو Ana Vodafone عشان تعرف باقي أجهزة البيت سحبت كام، وتخفيض تلقائي لـ `360p` لو الباقي أقل من `5 GB/day`.
 - منع إعلانات محلي (`hagezi-pro-plus`) + DoH مشفّر (`https://8.8.8.8/dns-query`) + تنظيم فيديو محلي لأندرويد 10+ وزر Quick Settings.
 
-## نسخة لينكس التجريبية (`v0.1.0`، Rust)
-حمّل `FiberSaver-Linux-Preview-0.1.0-x64.deb` و `FiberSaver-Linux-Preview-0.1.0-x64.tar.gz` و `SHA256SUMS-linux.txt` من [إصدارات GitHub](https://github.com/egyptdevTM/FiberSaver/releases/tag/v0.15.7)، أو ابنيها على Colab من [FiberSaver_Linux_Rust_Build.ipynb](FiberSaver_Linux_Rust_Build.ipynb).
-- التثبيت على Debian/Ubuntu: <bdi dir="ltr">`sudo dpkg -i FiberSaver-Linux-Preview-0.1.0-x64.deb && sudo systemctl enable --now fibersaver`</bdi>
+## نسخة لينكس التجريبية (`v0.1.1`، Rust)
+حمّل `FiberSaver-Linux-Preview-0.1.1-x64.deb` و `FiberSaver-Linux-Preview-0.1.1-x64.tar.gz` و `SHA256SUMS-linux.txt` من [إصدارات GitHub](https://github.com/egyptdevTM/FiberSaver/releases)، أو ابنيها على Colab من [FiberSaver_Linux_Rust_Build.ipynb](FiberSaver_Linux_Rust_Build.ipynb).
+- التثبيت على Debian/Ubuntu: <bdi dir="ltr">`sudo dpkg -i FiberSaver-Linux-Preview-0.1.1-x64.deb && sudo systemctl enable --now fibersaver`</bdi>
 - التراجع الكامل في أي وقت: <bdi dir="ltr">`sudo fibersaver recover`</bdi>
 
-## نسخة آبل التجريبية (`v0.1.0`، Swift، iOS 16+ / macOS 13+)
-حمّل `FiberSaver-iOS-Preview-0.1.0-unsigned.ipa` و `FiberSaver-macOS-Preview-0.1.0-unsigned.app.zip` و `FiberSaver-macOS-CLI-Preview-0.1.0-arm64.tar.gz` و `SHA256SUMS-apple.txt` من [إصدارات GitHub](https://github.com/egyptdevTM/FiberSaver/releases/tag/v0.15.7). الملفات **غير موقّعة** وتحتاج اختبار عملي على الأجهزة قبل الاعتماد اليومي.
+## نسخة آبل التجريبية (`v0.1.1`، Swift، iOS 16+ / macOS 13+)
+حمّل `FiberSaver-iOS-Preview-0.1.1-unsigned.ipa` و `FiberSaver-macOS-Preview-0.1.1-unsigned.app.zip` و `FiberSaver-macOS-CLI-Preview-0.1.1-arm64.tar.gz` و `SHA256SUMS-apple.txt` من [إصدارات GitHub](https://github.com/egyptdevTM/FiberSaver/releases). الملفات **غير موقّعة** وتحتاج اختبار عملي على الأجهزة قبل الاعتماد اليومي.
 
 ## إزاي البرنامج بيوفّر ويحسب الباقة؟
 اقرأ الدليل الكامل (مبسّط + المعادلات الحقيقية + مثال بالأرقام): [docs/ar/how_savings_work.md](docs/ar/how_savings_work.md) (والإنجليزي: [docs/how_savings_work.md](docs/how_savings_work.md)).

@@ -7,7 +7,8 @@ and from GitHub Actions (.github/workflows/ci.yml and release.yml).
 Usage:
   python scripts/check_repo.py
   python scripts/check_repo.py --staged
-  python scripts/check_repo.py --expected-version 0.15.7
+  python scripts/check_repo.py --expected-version 0.15.8
+  python scripts/check_repo.py --expected-preview-version 0.1.1
   python scripts/check_repo.py --release-notes notes.md
   python scripts/check_repo.py --check-live-releases
 """
@@ -310,6 +311,48 @@ def check_version_parity(root: Path, expected: str | None, errors: list[str]) ->
         errors.append(f"version mismatch across files: {found}")
     if expected and any(v != expected for v in unique):
         errors.append(f"expected version {expected}, found {found}")
+    return unique[0] if len(unique) == 1 else None
+
+
+def check_preview_version_parity(root: Path, expected_preview: str | None, errors: list[str]) -> str | None:
+    found: dict[str, str] = {}
+    cfg_p = root / "apple/Sources/FiberSaverCore/Config.swift"
+    if cfg_p.is_file():
+        m = re.search(r'public\s+static\s+let\s+version\s*=\s*"(\d+\.\d+\.\d+)"', cfg_p.read_text(encoding="utf-8"))
+        if m:
+            found["apple/Sources/FiberSaverCore/Config.swift"] = m.group(1)
+        else:
+            errors.append("version pattern not found in apple/Sources/FiberSaverCore/Config.swift")
+
+    proj_p = root / "apple/project.yml"
+    if proj_p.is_file():
+        m = re.search(r'MARKETING_VERSION:\s*"(\d+\.\d+\.\d+)"', proj_p.read_text(encoding="utf-8"))
+        if m:
+            found["apple/project.yml"] = m.group(1)
+        else:
+            errors.append("MARKETING_VERSION pattern not found in apple/project.yml")
+
+    linux_nb = root / "FiberSaver_Linux_Rust_Build.ipynb"
+    if linux_nb.is_file():
+        nb = json.loads(linux_nb.read_text(encoding="utf-8"))
+        src = "\n".join("".join(c.get("source", [])) for c in nb.get("cells", []))
+        cargo_m = re.search(r'^version\s*=\s*"(\d+\.\d+\.\d+)"', src, re.MULTILINE)
+        ua_m = re.search(r'User-Agent:\s*FiberSaver-Linux/(\d+\.\d+\.\d+)', src)
+        deb_m = re.search(r'^Version:\s*(\d+\.\d+\.\d+)', src, re.MULTILINE)
+        if cargo_m:
+            found["FiberSaver_Linux_Rust_Build.ipynb:cargo"] = cargo_m.group(1)
+        if ua_m:
+            found["FiberSaver_Linux_Rust_Build.ipynb:ua"] = ua_m.group(1)
+        if deb_m:
+            found["FiberSaver_Linux_Rust_Build.ipynb:deb"] = deb_m.group(1)
+        if not (cargo_m and ua_m and deb_m):
+            errors.append("missing version pin in FiberSaver_Linux_Rust_Build.ipynb (cargo/ua/deb)")
+
+    unique = sorted(set(found.values()))
+    if len(unique) > 1:
+        errors.append(f"preview version mismatch across files: {found}")
+    if expected_preview and any(v != expected_preview for v in unique):
+        errors.append(f"expected preview version {expected_preview}, found {found}")
     return unique[0] if len(unique) == 1 else None
 
 
@@ -619,6 +662,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="FiberSaver repository integrity guard")
     parser.add_argument("--staged", action="store_true", help="Fast pre-commit check on staged files only")
     parser.add_argument("--expected-version", default=None, help="Assert exact version X.Y.Z across all targets")
+    parser.add_argument("--expected-preview-version", default=None, help="Assert exact Preview version X.Y.Z across Apple and Linux targets")
     parser.add_argument("--release-notes", default=None, help="Validate a release-notes Markdown file for escape mangling and hygiene")
     parser.add_argument("--check-live-releases", action="store_true", help="Fetch and validate all live GitHub releases (ground-truth check against stale screenshots)")
     parser.add_argument("--repo", default=DEFAULT_REPO_SLUG, help="GitHub owner/repo for --check-live-releases")
@@ -673,18 +717,26 @@ def main() -> int:
         }
         if any(p.relative_to(root).as_posix() in version_files for p in staged_files):
             check_version_parity(root, args.expected_version, errors)
+        preview_files = {
+            "apple/Sources/FiberSaverCore/Config.swift",
+            "apple/project.yml",
+            "FiberSaver_Linux_Rust_Build.ipynb",
+        }
+        if any(p.relative_to(root).as_posix() in preview_files for p in staged_files):
+            check_preview_version_parity(root, args.expected_preview_version, errors)
         mode = f"staged ({len(staged_files)} files)"
     else:
         all_files = tracked_files(root)
         check_text_hygiene(root, all_files, errors)
         check_notebooks(root, errors)
         ver = check_version_parity(root, args.expected_version, errors)
+        pver = check_preview_version_parity(root, args.expected_preview_version, errors)
         check_xml_files(root, errors)
         check_swift_core(root, errors)
         check_apple_project(root, errors)
         check_ui_craft(root, errors)
         check_docs_localization(root, errors)
-        mode = f"full ({len(all_files)} tracked files, version={ver or 'DRIFT'})"
+        mode = f"full ({len(all_files)} tracked files, version={ver or 'DRIFT'}, preview={pver or 'DRIFT'})"
 
     if errors:
         print(f"CHECK FAIL [{mode}]: {len(errors)} issue(s)")

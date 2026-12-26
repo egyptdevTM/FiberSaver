@@ -2,7 +2,7 @@
 
 > [العربية (مصر)](ar/tier15_pac_spec.md) | **English**
 
-Status: Implemented in `v0.7` through `v0.15.7`.
+Status: Implemented in `v0.7` through `v0.15.8`.
 
 ## 1. Problem Statement
 With Windows 11 Memory Integrity (HVCI) enabled by default on modern systems, kernel-mode `WinDivert64.sys` cannot load (`ERROR_INVALID_IMAGE_HASH`). Video streaming and silent OS/launcher downloads account for the majority of residential fiber consumption (e.g., 150 GB, 250 GB, and 500 GB monthly caps), so a driverless pacing layer is required alongside Tier 1 policies, DNS filtering, and WFP enforcement.
@@ -26,8 +26,8 @@ With Windows 11 Memory Integrity (HVCI) enabled by default on modern systems, ke
   - System WinINet: `HKCU\...\Internet Settings\AutoConfigURL` with `InternetSetOptionW` refresh (strict loopback URL check rejecting query strings and fragments).
   - Firefox (when installed): atomic backup/merge/revert of `distribution/policies.json` (`DNSOverHTTPS.Enabled=false`, `DisableTelemetry=true`, `NetworkPrediction=false`, applied on `setup` and `pac apply-browsers`, reverted on `pac revert-browsers` and `-recover -revert-policies`).
   - Android 10+ (API 29+): `VpnService.Builder.setHttpProxy` enabled by default with `https:`-guarded fail-open `; DIRECT` PAC, dedicated accept thread, 48-thread pool, bounded header drain (64 lines / 16 KB), `180s` idle tunnel timeout, `reuseAddress = true`, `shutdownOutput()` half-close on clean client EOF, IPv4+IPv6 public-IP SSRF checks (incl. doc/benchmark/Teredo/6to4/NAT64 ranges), guarded scheduled stats ticks, 8s connect timeout, unthrottled `video_paced_bytes` skip while paused for games, single-intent `ACTION_RESTART`, and an in-app toggle.
-  - Linux Preview (`fibersaver` `v0.1.0`, needs testing, pure Rust): HTTP/1.1 `/proxy.pac` + `CONNECT` video (`240p` to `1080p`) and bulk update (`8.0`/`3.0 Mbps`) pacer with `"https://"` `DIRECT` guard, IPv4+IPv6 public-IP SSRF checks, 64-line/16 KB header cap, `180s` idle tunnel timeout, and `shutdown(Write)` half-close.
-  - Apple Preview (`FiberSaverApple` `v0.1.0`, needs testing, pure Swift, iOS 16+ / macOS 13+): `NWListener` HTTP/1.1 `/proxy.pac` + `CONNECT` pacer integrated into `NEPacketTunnelProvider` via `NEProxySettings` (zero remote VPN routing, `"https://"` `DIRECT` guard, IPv4+IPv6 SSRF checks, 64-line/16 KB header cap, `180s` idle timeout, 48-tunnel semaphore, `BulkPacedBytes` excluded from saved estimates).
+  - Linux Preview (`fibersaver` `v0.1.1`, needs testing, pure Rust): HTTP/1.1 `/proxy.pac` + `CONNECT` video (`240p` to `1080p`) and bulk update (`8.0`/`3.0 Mbps`) pacer with `"https://"` `DIRECT` guard, IPv4+IPv6 public-IP SSRF checks, 64-line/16 KB header cap, `180s` idle tunnel timeout, and `shutdown(Write)` half-close.
+  - Apple Preview (`FiberSaverApple` `v0.1.1`, needs testing, pure Swift, iOS 16+ / macOS 13+): `NWListener` HTTP/1.1 `/proxy.pac` + `CONNECT` pacer integrated into `NEPacketTunnelProvider` via `NEProxySettings` (zero remote VPN routing, `"https://"` `DIRECT` guard, IPv4+IPv6 SSRF checks, 64-line/16 KB header cap, `180s` idle timeout, 48-tunnel semaphore, `BulkPacedBytes` excluded from saved estimates).
 
 ### Known Trade-Offs
 - Writing Chrome/Edge/Brave `ProxySettings` displays a "Managed by your organization" notice in browser settings.
