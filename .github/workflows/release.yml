@@ -103,6 +103,7 @@ jobs:
           $iscc = Get-Command iscc -ErrorAction SilentlyContinue
           if ($iscc) {
             iscc "/DMyAppVersion=$ver" packaging\FiberSaver.iss
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           } else {
             Write-Host "ISCC not installed on runner; skipping installer step."
           }

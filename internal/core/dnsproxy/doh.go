@@ -135,6 +135,14 @@ func dialDoHPublic(ctx context.Context, dialer *net.Dialer, network, addr string
 		}
 	}
 	for _, wantV4 := range []bool{true, false} {
+		var v4Deadline time.Time
+		if wantV4 && hasV6 {
+			if dl, ok := ctx.Deadline(); ok {
+				if rem := time.Until(dl); rem > 400*time.Millisecond {
+					v4Deadline = time.Now().Add(rem / 2)
+				}
+			}
+		}
 		for _, ip := range ips {
 			u := ip.Unmap()
 			if u.Is4() != wantV4 {
@@ -142,13 +150,8 @@ func dialDoHPublic(ctx context.Context, dialer *net.Dialer, network, addr string
 			}
 			attemptCtx := ctx
 			var cancel context.CancelFunc
-			if wantV4 && hasV6 {
-				if dl, ok := ctx.Deadline(); ok {
-					rem := time.Until(dl)
-					if rem > 400*time.Millisecond {
-						attemptCtx, cancel = context.WithTimeout(ctx, rem/2)
-					}
-				}
+			if !v4Deadline.IsZero() {
+				attemptCtx, cancel = context.WithDeadline(ctx, v4Deadline)
 			}
 			conn, dErr := dialer.DialContext(attemptCtx, network, net.JoinHostPort(u.String(), port))
 			if cancel != nil {

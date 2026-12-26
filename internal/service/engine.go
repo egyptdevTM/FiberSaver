@@ -933,10 +933,7 @@ func (e *Engine) handleIPCWithAuth(req ipc.Request, callerAdmin bool) ipc.Respon
 		e.hourlyGuard = hourly.NewGuard()
 		e.hourlyMu.Unlock()
 		if e.store != nil {
-			if e.store == nil {
-			return ipc.Response{OK: false, Error: "usage store unavailable"}
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			total, tErr := e.store.TotalBetween(ctx, win.Start, win.End)
 			if tErr == nil {
 				usedNow = total
@@ -1357,22 +1354,11 @@ func (e *Engine) handleIPCWithAuth(req ipc.Request, callerAdmin bool) ipc.Respon
 				dnsSrv.SetExtraBlocked(nil)
 			}
 		}
-		e.hourlyMu.Lock()
-		prevHourly := e.hourlyStatus
-		if e.hourlyGuard != nil {
-			_, effHourly := autocover.AutoTightenTargets(tierNow, cfgCopy.PACCapMbps, cfgCopy.HourlyCapGB)
-			hSt := e.hourlyGuard.Record(time.Now().UTC(), usedNow, effHourly, "")
-			e.mu.Lock()
-			e.hourlyStatus = hSt
-			e.mu.Unlock()
-		}
-		e.hourlyMu.Unlock()
 		if prevSocial != cfgCopy.SocialVideo {
 			if err := e.reloadPAC(cfgCopy); err != nil {
 				_ = config.Save(filepath.Join(prevCfg.DataDir, "config.json"), prevCfg)
 				e.mu.Lock()
 				e.cfg = prevCfg
-				e.hourlyStatus = prevHourly
 				e.mu.Unlock()
 				if dnsSrv != nil {
 					if prevCfg.StudyMode && !paused {
@@ -1391,6 +1377,16 @@ func (e *Engine) handleIPCWithAuth(req ipc.Request, callerAdmin bool) ipc.Respon
 		} else if pacSrv != nil && !paused {
 			_ = pacSrv.SetCapMbps(e.computeEffectiveVideoCap(time.Now().UTC(), usedNow))
 		}
+		// Record hourly guard only after reloadPAC succeeds so failed profile switches never mutate brake state.
+		e.hourlyMu.Lock()
+		if e.hourlyGuard != nil {
+			_, effHourly := autocover.AutoTightenTargets(tierNow, cfgCopy.PACCapMbps, cfgCopy.HourlyCapGB)
+			hSt := e.hourlyGuard.Record(time.Now().UTC(), usedNow, effHourly, "")
+			e.mu.Lock()
+			e.hourlyStatus = hSt
+			e.mu.Unlock()
+		}
+		e.hourlyMu.Unlock()
 		e.mu.Lock()
 		e.cachedSugHostsAt = time.Time{}
 		e.mu.Unlock()

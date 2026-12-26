@@ -206,13 +206,37 @@ final class ShieldViewModel: ObservableObject {
         persistAndPushConfig()
     }
 
+    private static func normalizeDigits(_ raw: String) -> String {
+        var out = ""
+        out.reserveCapacity(raw.count)
+        for ch in raw.trimmingCharacters(in: .whitespacesAndNewlines) {
+            guard let scalar = ch.unicodeScalars.first, ch.unicodeScalars.count == 1 else {
+                out.append(ch)
+                continue
+            }
+            let v = scalar.value
+            if v >= 0x0660 && v <= 0x0669 {
+                out.append(Character(UnicodeScalar(0x30 + (v - 0x0660))!))
+            } else if v >= 0x06F0 && v <= 0x06F9 {
+                out.append(Character(UnicodeScalar(0x30 + (v - 0x06F0))!))
+            } else if ch == "," || ch == "\u{066B}" {
+                out.append(".")
+            } else if ch == "\u{066C}" || ch == " " {
+                continue
+            } else {
+                out.append(ch)
+            }
+        }
+        return out
+    }
+
     func applyQuotaInputs() {
-        guard let cap = Double(capInput.trimmingCharacters(in: .whitespaces)),
+        guard let cap = Double(Self.normalizeDigits(capInput)),
               cap.isFinite, cap >= 0.1, cap <= 100_000 else {
             inputError = l10n.badCapMsg
             return
         }
-        guard let day = Int(renewInput.trimmingCharacters(in: .whitespaces)),
+        guard let day = Int(Self.normalizeDigits(renewInput)),
               day >= 1, day <= 31 else {
             inputError = l10n.badDayMsg
             return
@@ -224,7 +248,7 @@ final class ShieldViewModel: ObservableObject {
     }
 
     func syncIspUsage() {
-        guard let gb = Double(ispInput.trimmingCharacters(in: .whitespaces)),
+        guard let gb = Double(Self.normalizeDigits(ispInput)),
               gb.isFinite, gb >= 0, gb <= 100_000 else {
             inputError = l10n.badIspMsg
             return

@@ -33,48 +33,82 @@ func TestDashboardAuthAndHostGuard(t *testing.T) {
 		t.Fatalf("Start: %v", err)
 	}
 
-	// Missing token must fail closed with 401.
+	// Missing token must fail closed with 401 on API endpoints.
 	base := "http://" + srv.addr
-	res, err := http.Get(base + "/")
+	res, err := http.Get(base + "/api/status")
 	if err != nil {
-		t.Fatalf("GET unauth /: %v", err)
+		t.Fatalf("GET unauth /api/status: %v", err)
 	}
 	_ = res.Body.Close()
 	if res.StatusCode != http.StatusUnauthorized {
-		t.Fatalf("unauth / status = %d, want 401", res.StatusCode)
+		t.Fatalf("unauth /api/status status = %d, want 401", res.StatusCode)
 	}
 
-	// Valid tokenized launch URL redirects 303 to / after setting HttpOnly Strict cookie.
-	jar, err := cookiejar.New(nil)
+	// Cookie-only bearer token must be rejected on /api/* (cross-port localhost cookie defense).
+	ckReq, _ := http.NewRequest(http.MethodGet, base+"/api/status", nil)
+	ckReq.AddCookie(&http.Cookie{Name: tokenCookieName, Value: srv.token})
+	res, err = http.DefaultClient.Do(ckReq)
 	if err != nil {
-		t.Fatalf("cookiejar.New: %v", err)
+		t.Fatalf("GET cookie /api/status: %v", err)
 	}
-	client := &http.Client{Jar: jar}
+	_ = res.Body.Close()
+	if res.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("cookie-only /api/status status = %d, want 401", res.StatusCode)
+	}
+
+	// Static HTML shell serves 200 with CSP and does not expose bearer token in body or cookies.
+	res, err = http.Get(base + "/")
+	if err != nil {
+		t.Fatalf("GET /: %v", err)
+	}
+	_ = res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("GET / status = %d, want 200", res.StatusCode)
+	}
+	if len(res.Cookies()) != 0 {
+		t.Fatalf("GET / unexpectedly set cookies: %+v", res.Cookies())
+	}
+	csp := res.Header.Get("Content-Security-Policy")
+	if !strings.Contains(csp, "default-src 'self'") || !strings.Contains(csp, "frame-ancestors 'none'") {
+		t.Fatalf("missing CSP directives: %q", csp)
+	}
+
+	// Legacy ?t= launch URL migrates via 303 to fragment /#t= without setting a bearer cookie.
 	noRedirectClient := &http.Client{
 		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
 			return http.ErrUseLastResponse
 		},
 	}
-	redirRes, err := noRedirectClient.Get(launchURL)
+	redirRes, err := noRedirectClient.Get(base + "/?t=" + srv.token)
 	if err != nil {
-		t.Fatalf("GET auth / (no redirect): %v", err)
+		t.Fatalf("GET legacy /?t= (no redirect): %v", err)
 	}
 	_ = redirRes.Body.Close()
-	if redirRes.StatusCode != http.StatusSeeOther || redirRes.Header.Get("Location") != "/" {
-		t.Fatalf("auth /?t= = (%d, %q), want (303, /)", redirRes.StatusCode, redirRes.Header.Get("Location"))
+	if redirRes.StatusCode != http.StatusSeeOther || redirRes.Header.Get("Location") != "/#t="+srv.token {
+		t.Fatalf("legacy /?t= = (%d, %q), want (303, /#t=<token>)", redirRes.StatusCode, redirRes.Header.Get("Location"))
+	}
+	if len(redirRes.Cookies()) != 0 {
+		t.Fatalf("legacy /?t= unexpectedly set cookies: %+v", redirRes.Cookies())
 	}
 
-	res, err = client.Get(launchURL)
+	// Launch URL uses fragment (#t=) and header auth works on /api/status.
+	if !strings.Contains(launchURL, "/#t="+srv.token) {
+		t.Fatalf("launchURL = %q, want fragment /#t=<token>", launchURL)
+	}
+	jar, err := cookiejar.New(nil)
 	if err != nil {
-		t.Fatalf("GET auth /: %v", err)
+		t.Fatalf("cookiejar.New: %v", err)
+	}
+	client := &http.Client{Jar: jar}
+	hdrReq, _ := http.NewRequest(http.MethodGet, base+"/api/status", nil)
+	hdrReq.Header.Set("X-FiberSaver-Token", srv.token)
+	res, err = client.Do(hdrReq)
+	if err != nil {
+		t.Fatalf("GET header /api/status: %v", err)
 	}
 	_ = res.Body.Close()
 	if res.StatusCode != http.StatusOK {
-		t.Fatalf("auth / status = %d, want 200", res.StatusCode)
-	}
-	csp := res.Header.Get("Content-Security-Policy")
-	if !strings.Contains(csp, "default-src 'self'") || !strings.Contains(csp, "frame-ancestors 'none'") {
-		t.Fatalf("missing CSP directives: %q", csp)
+		t.Fatalf("header /api/status = %d, want 200", res.StatusCode)
 	}
 
 	// Non-GET/HEAD on / is rejected with 405.

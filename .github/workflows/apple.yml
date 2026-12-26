@@ -64,8 +64,10 @@ jobs:
           cat SHA256SUMS-apple-cli.txt
 
       - name: Generate Xcode project and compile unsigned macOS + iOS Simulator builds
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
         run: |
-          brew install xcodegen
+          command -v xcodegen >/dev/null 2>&1 || brew install xcodegen
           xcodegen generate
           xcodebuild \
             -project FiberSaver.xcodeproj \

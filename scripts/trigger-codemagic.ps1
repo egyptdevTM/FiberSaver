@@ -31,12 +31,13 @@ if ($uri.Scheme -ne "https" -or $uri.Host -ne "api.codemagic.io") {
 # Codemagic /hooks/<appId> expects a GitHub push webhook payload (not the /builds REST body).
 $head = (git -C $RepoRoot rev-parse HEAD).Trim()
 if ($LASTEXITCODE -ne 0 -or -not $head) { throw "git rev-parse HEAD failed" }
-$prev = (git -C $RepoRoot rev-parse HEAD~1 2>$null)
-if ($LASTEXITCODE -ne 0 -or -not $prev) {
+$revLine = (git -C $RepoRoot rev-list --parents -n 1 HEAD).Trim()
+$revParts = @($revLine -split '\s+' | Where-Object { $_ -ne "" })
+if ($revParts.Count -lt 2) {
     $prev = "0000000000000000000000000000000000000000"
     $changed = @("apple/Sources/FiberSaverApp/DashboardView.swift")
 } else {
-    $prev = $prev.Trim()
+    $prev = $revParts[1]
     $changed = @(git -C $RepoRoot diff --name-only "$prev..$head" | Where-Object { $_.Trim() -ne "" })
     if ($changed.Count -eq 0) {
         $changed = @("apple/Sources/FiberSaverApp/DashboardView.swift")

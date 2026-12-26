@@ -887,6 +887,25 @@ I18N["ar-mag"] = Object.assign({}, I18N["ar-eg"], {
 });
 
 const isAr = () => lang.startsWith("ar");
+let dashToken = "";
+try {
+  const hashParams = new URLSearchParams((location.hash || "").replace(/^#/, ""));
+  const queryParams = new URLSearchParams(location.search || "");
+  const incoming = hashParams.get("t") || queryParams.get("t") || "";
+  if (incoming) {
+    dashToken = incoming;
+    try { sessionStorage.setItem("fs_dash_tok", incoming); } catch (_) {}
+    if (history.replaceState) history.replaceState(null, "", "/");
+  } else {
+    try { dashToken = sessionStorage.getItem("fs_dash_tok") || ""; } catch (_) {}
+  }
+} catch (_) {}
+function apiHeaders(isJson) {
+  const h = {};
+  if (isJson) h["Content-Type"] = "application/json";
+  if (dashToken) h["X-FiberSaver-Token"] = dashToken;
+  return h;
+}
 let lang = "en";
 try {
   let savedLang = localStorage.getItem("fs_lang");
@@ -967,7 +986,7 @@ async function poll() {
   const banner = document.getElementById("errorBanner");
   const warnBanner = document.getElementById("warnBanner");
   try {
-    const res = await fetch("/api/status", { cache: "no-store" });
+    const res = await fetch("/api/status", { cache: "no-store", headers: apiHeaders(false) });
     if (mySeq !== pollSeq) return;
     if (res.status === 401 || res.status === 403) {
       banner.textContent = I18N[lang].sessionExpired;
@@ -1081,12 +1100,11 @@ async function poll() {
     bar.className = "bar-fill" + (pct >= 90 ? " bad" : pct >= 75 ? " warn" : "");
     document.getElementById("quotaProg").setAttribute("aria-valuenow", String(Math.round(pct)));
     const dayNote = s.renewal_day ? " · " + d.dayWord + " " + s.renewal_day : "";
-    const cycleArrow = isAr() ? " ← " : " → ";
     const cEl = document.getElementById("cycleText");
     cEl.textContent = "";
     const cBdi = document.createElement("bdi");
     cBdi.setAttribute("dir", "ltr");
-    cBdi.textContent = s.cycle_start + cycleArrow + s.cycle_end;
+    cBdi.textContent = s.cycle_start + " → " + s.cycle_end;
     cEl.append(cBdi, dayNote);
     if (s.days_left) {
       const bLbl = s.budget_level === "save_hard" ? d.budgetHard : s.budget_level === "slow_down" ? d.budgetSlow : d.budgetSafe;
@@ -1130,7 +1148,8 @@ async function poll() {
       if (fg.strict_budget) {
         msg = msg ? (msg + " · " + d.strictBudgetHint) : d.strictBudgetHint;
       }
-      if (famSummary && famSummary.textContent !== (msg || d.lanDnsOffHint)) famSummary.textContent = msg || d.lanDnsOffHint;
+      const fallbackSummary = lanEnabled ? (fg.lan_ip ? (d.lanDnsOn + ": " + fg.lan_ip) : d.lanDnsOn) : d.lanDnsOffHint;
+      if (famSummary && famSummary.textContent !== (msg || fallbackSummary)) famSummary.textContent = msg || fallbackSummary;
       if (famBanner) {
         if ((fg.alert_level === "warn" || fg.alert_level === "critical") && msg) {
           const wantRole = fg.alert_level === "critical" ? "alert" : "status";
@@ -1321,7 +1340,7 @@ document.getElementById("saveCapBtn").addEventListener("click", async () => {
   try {
     const res = await fetch("/api/cap", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: apiHeaders(true),
       body: JSON.stringify({ cap_gb: val })
     });
     const out = await readErrorJSON(res);
@@ -1342,7 +1361,7 @@ document.getElementById("saveRenewalBtn").addEventListener("click", async () => 
   try {
     const res = await fetch("/api/renewal", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: apiHeaders(true),
       body: JSON.stringify({ renewal_day: val })
     });
     const out = await readErrorJSON(res);
@@ -1365,7 +1384,7 @@ document.getElementById("saveIspBtn").addEventListener("click", async () => {
   try {
     const res = await fetch("/api/isp-used", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: apiHeaders(true),
       body: JSON.stringify({ isp_used_gb: val })
     });
     const out = await readErrorJSON(res);
@@ -1380,7 +1399,7 @@ async function selectProfile(prof) {
   try {
     const res = await fetch("/api/profile", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: apiHeaders(true),
       body: JSON.stringify({ profile: prof })
     });
     const out = await readErrorJSON(res);
@@ -1404,7 +1423,7 @@ async function approveHost(host) {
   try {
     const res = await fetch("/api/approve-host", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: apiHeaders(true),
       body: JSON.stringify({ host })
     });
     const out = await readErrorJSON(res);
@@ -1426,7 +1445,7 @@ async function sendToggle(cmd, cur, btn) {
   try {
     const res = await fetch("/api/toggle", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: apiHeaders(true),
       body: JSON.stringify({ cmd, value: !cur })
     });
     const out = await readErrorJSON(res);

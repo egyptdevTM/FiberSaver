@@ -518,21 +518,24 @@ func (s *Server) handleConn(ctx context.Context, client net.Conn) {
 
 	tunnelCtx, cancelTunnel := context.WithCancel(ctx)
 	defer cancelTunnel()
+	var upHalfClosed atomic.Bool
 	upDone := make(chan error, 1)
 	downDone := make(chan error, 1)
 	// Upstream requests (client -> CDN) flow unthrottled so ABR switches remain snappy.
 	go func() {
 		_, err := io.Copy(upstream, br)
 		if err == nil {
+			upHalfClosed.Store(true)
 			if tc, ok := upstream.(*net.TCPConn); ok {
 				_ = tc.CloseWrite()
 			}
+			_ = upstream.SetReadDeadline(time.Now().Add(15 * time.Second))
 		}
 		upDone <- err
 	}()
 	// Downstream media or bulk downloads are paced on separate clocks so updates never starve video.
 	go func() {
-		s.copyPaced(tunnelCtx, client, upstream, lane == laneBulk)
+		s.copyPaced(tunnelCtx, client, upstream, lane == laneBulk, &upHalfClosed)
 		downDone <- nil
 	}()
 	select {
@@ -546,6 +549,9 @@ func (s *Server) handleConn(ctx context.Context, client net.Conn) {
 			cancelTunnel()
 			_ = client.Close()
 			_ = upstream.Close()
+		} else {
+			// Allow legitimate trailing downstream bytes to drain without leaking stalled sockets forever.
+			_ = upstream.SetReadDeadline(time.Now().Add(15 * time.Second))
 		}
 		<-downDone
 		cancelTunnel()
@@ -561,7 +567,7 @@ var copyBufPool = sync.Pool{
 	},
 }
 
-func (s *Server) copyPaced(ctx context.Context, dst io.Writer, src io.Reader, isBulk bool) {
+func (s *Server) copyPaced(ctx context.Context, dst io.Writer, src io.Reader, isBulk bool, upHalfClosed *atomic.Bool) {
 	bp := copyBufPool.Get().(*[]byte)
 	buf := *bp
 	defer copyBufPool.Put(bp)
@@ -572,9 +578,13 @@ func (s *Server) copyPaced(ctx context.Context, dst io.Writer, src io.Reader, is
 			timer.Stop()
 		}
 	}()
+	srcConn, isConn := src.(net.Conn)
 	for {
 		if ctx.Err() != nil {
 			return
+		}
+		if isConn && (upHalfClosed == nil || !upHalfClosed.Load()) {
+			_ = srcConn.SetReadDeadline(time.Now().Add(180 * time.Second))
 		}
 		n, err := src.Read(buf)
 		if n > 0 {

@@ -118,12 +118,12 @@ func (s *Server) Start(ctx context.Context) (string, error) {
 	go func() {
 		_ = s.httpSrv.Serve(ln)
 	}()
-	return fmt.Sprintf("http://%s/?t=%s", s.addr, s.token), nil
+	return fmt.Sprintf("http://%s/#t=%s", s.addr, s.token), nil
 }
 
 // URL returns the authenticated dashboard URL once Start has returned.
 func (s *Server) URL() string {
-	return fmt.Sprintf("http://%s/?t=%s", s.addr, s.token)
+	return fmt.Sprintf("http://%s/#t=%s", s.addr, s.token)
 }
 
 func (s *Server) guardHost(next http.Handler) http.Handler {
@@ -155,11 +155,8 @@ func (s *Server) authorized(r *http.Request) bool {
 			return true
 		}
 	}
-	if c, err := r.Cookie(tokenCookieName); err == nil && len(c.Value) == len(s.token) {
-		if subtle.ConstantTimeCompare([]byte(c.Value), []byte(s.token)) == 1 {
-			return true
-		}
-	}
+	// Never authenticate /api/* via cookies on 127.0.0.1: cookies are host-scoped,
+	// not port-scoped, so another local port could steal a bearer token cookie.
 	return false
 }
 
@@ -172,19 +169,23 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	if !s.authorized(r) {
-		http.Error(w, "unauthorized: open dashboard from the FiberSaver tray menu", http.StatusUnauthorized)
-		return
+	// Clear any legacy host-scoped bearer cookie from older versions.
+	if _, err := r.Cookie(tokenCookieName); err == nil {
+		http.SetCookie(w, &http.Cookie{
+			Name:     tokenCookieName,
+			Value:    "",
+			Path:     "/",
+			MaxAge:   -1,
+			HttpOnly: true,
+			SameSite: http.SameSiteStrictMode,
+		})
 	}
-	http.SetCookie(w, &http.Cookie{
-		Name:     tokenCookieName,
-		Value:    s.token,
-		Path:     "/",
-		HttpOnly: true,
-		SameSite: http.SameSiteStrictMode,
-	})
-	if r.URL.Query().Get("t") != "" {
-		http.Redirect(w, r, "/", http.StatusSeeOther)
+	if q := r.URL.Query().Get("t"); q != "" {
+		if !s.authorized(r) {
+			http.Error(w, "unauthorized: open dashboard from the FiberSaver tray menu", http.StatusUnauthorized)
+			return
+		}
+		http.Redirect(w, r, "/#t="+s.token, http.StatusSeeOther)
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")

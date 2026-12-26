@@ -644,10 +644,11 @@ struct DashboardView: View {
     }
 
     private func formatBytes(_ bytes: Int64) -> String {
-        let b = Double(max(0, bytes))
+        let clamped = max(0, bytes)
+        let b = Double(clamped)
         if b >= 1_000_000_000 { return String(format: "%.2f GB", b / 1_000_000_000) }
         if b >= 1_000_000 { return String(format: "%.1f MB", b / 1_000_000) }
         if b >= 1_000 { return String(format: "%.0f KB", b / 1_000) }
-        return "\(bytes) B"
+        return "\(clamped) B"
     }
 }

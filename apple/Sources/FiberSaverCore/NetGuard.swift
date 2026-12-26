@@ -111,6 +111,7 @@ public enum NetGuard {
             || host.hasSuffix(".local")
             || host.hasSuffix(".home.arpa")
             || host.hasSuffix(".internal")
+            || host.hasSuffix(".lan")
         {
             return false
         }
@@ -121,6 +122,12 @@ public enum NetGuard {
             return isPublicIPv6(v6)
         }
         if host.contains(":") { return false }
+        // Reject legacy BSD numeric/octal/hex IPv4 literals (e.g. 127.1, 0177.0.0.1, 0x7f000001).
+        let labels = host.split(separator: ".", omittingEmptySubsequences: false)
+        if labels.contains(where: { $0.isEmpty }) { return false }
+        if let last = labels.last, last.allSatisfy({ $0.isASCII && $0.isNumber }) || last.hasPrefix("0x") {
+            return false
+        }
         return true
     }
 

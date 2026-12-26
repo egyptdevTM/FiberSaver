@@ -1687,21 +1687,23 @@ func (a *trayApp) showContextMenu() {
 		var f240, f360, f480, f720, f1080, f1440, f2160 uintptr = mfString, mfString, mfString, mfString, mfString, mfString, mfString
 		if !a.lastStatus.PauseForGames && a.lastStatus.Savings != nil {
 			c := a.lastStatus.Savings.VideoCapMbps
-			switch {
-			case c > 0 && c <= 0.7:
-				f240 |= mfChecked
-			case c > 0.7 && c <= 1.2:
-				f360 |= mfChecked
-			case c > 1.2 && c <= 2.1:
-				f480 |= mfChecked
-			case c <= 3.6:
-				f720 |= mfChecked
-			case c <= 8.0:
-				f1080 |= mfChecked
-			case c <= 16.0:
-				f1440 |= mfChecked
-			default:
-				f2160 |= mfChecked
+			if c > 0 {
+				switch {
+				case c <= 0.7:
+					f240 |= mfChecked
+				case c <= 1.2:
+					f360 |= mfChecked
+				case c <= 2.1:
+					f480 |= mfChecked
+				case c <= 3.6:
+					f720 |= mfChecked
+				case c <= 8.0:
+					f1080 |= mfChecked
+				case c <= 16.0:
+					f1440 |= mfChecked
+				default:
+					f2160 |= mfChecked
+				}
 			}
 		}
 		_, _, _ = procAppendMenuW.Call(menu, f240, idMenuPAC240, uintptr(unsafe.Pointer(utf16Ptr("  Video: 240p (0.5 Mbps)"))))

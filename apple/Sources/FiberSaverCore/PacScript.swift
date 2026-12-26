@@ -87,7 +87,7 @@ public enum PacScript {
           if (!url || url.toLowerCase().indexOf("https://") !== 0) {
             return "DIRECT";
           }
-          if (!host || isPlainHostName(host) || shExpMatch(host, "*.local") || shExpMatch(host, "*.home.arpa")) {
+          if (!host || isPlainHostName(host) || shExpMatch(host, "*.local") || shExpMatch(host, "*.home.arpa") || shExpMatch(host, "*.lan") || shExpMatch(host, "*.localhost")) {
             return "DIRECT";
           }
           var targets = [\(allDomains)];

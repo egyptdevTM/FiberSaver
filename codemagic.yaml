@@ -127,8 +127,8 @@ workflows:
           cd apple/dist
           test -f "FiberSaver-iOS-Preview-${APPLE_VER}-unsigned.ipa"
           test -f "FiberSaver-macOS-Preview-${APPLE_VER}-unsigned.app.zip"
-          unzip -l "FiberSaver-iOS-Preview-${APPLE_VER}-unsigned.ipa" | grep -q "FiberSaverTunnel.appex/FiberSaverTunnel"
-          unzip -l "FiberSaver-macOS-Preview-${APPLE_VER}-unsigned.app.zip" | grep -q "FiberSaverTunnel.appex/Contents/MacOS/FiberSaverTunnel"
+          unzip -l "FiberSaver-iOS-Preview-${APPLE_VER}-unsigned.ipa" | grep "FiberSaverTunnel.appex/FiberSaverTunnel" >/dev/null
+          unzip -l "FiberSaver-macOS-Preview-${APPLE_VER}-unsigned.app.zip" | grep "FiberSaverTunnel.appex/Contents/MacOS/FiberSaverTunnel" >/dev/null
           find . -maxdepth 1 -type f ! -name 'SHA256SUMS-apple.txt' -exec basename {} \; | sort | xargs shasum -a 256 > /tmp/SHA256SUMS-apple.txt
           mv /tmp/SHA256SUMS-apple.txt SHA256SUMS-apple.txt
           shasum -a 256 -c SHA256SUMS-apple.txt

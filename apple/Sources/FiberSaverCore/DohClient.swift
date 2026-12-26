@@ -20,6 +20,10 @@ public final class DohClient: @unchecked Sendable {
         self.session = URLSession(configuration: cfg)
     }
 
+    deinit {
+        session.finishTasksAndInvalidate()
+    }
+
     public func resolve(queryBytes: [UInt8]) async -> [UInt8]? {
         let now = Date()
         let deadline = now.addingTimeInterval(5.5)
@@ -62,11 +66,12 @@ public final class DohClient: @unchecked Sendable {
                     markCooldown(key, seconds: 10)
                     continue
                 }
-                if let q = DnsPacket.parseQuery(queryBytes),
-                   !DnsPacket.responseMatchesQuestion(bytes, name: q.name, qtype: q.qtype)
-                {
-                    markCooldown(key, seconds: 10)
-                    continue
+                if let q = DnsPacket.parseQuery(queryBytes) {
+                    guard DnsPacket.responseMatchesQuestion(bytes, name: q.name, qtype: q.qtype) else {
+                        markCooldown(key, seconds: 10)
+                        continue
+                    }
+                    return DnsPacket.rewriteTransactionID(bytes, id: q.id)
                 }
                 return bytes
             } catch {

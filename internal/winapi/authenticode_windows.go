@@ -57,6 +57,9 @@ func VerifyAuthenticode(path, requiredSubject string) (string, error) {
 	r1, _, _ := procWinVerifyTrust.Call(0, uintptr(unsafe.Pointer(&action)), uintptr(unsafe.Pointer(&trustData)))
 	trustData.StateAction = windows.WTD_STATEACTION_CLOSE
 	_, _, _ = procWinVerifyTrust.Call(0, uintptr(unsafe.Pointer(&action)), uintptr(unsafe.Pointer(&trustData)))
+	runtime.KeepAlive(pathPtr)
+	runtime.KeepAlive(&fileInfo)
+	runtime.KeepAlive(&trustData)
 	if r1 != 0 {
 		return "", fmt.Errorf("Authenticode verification failed (status 0x%x)", uint32(r1))
 	}

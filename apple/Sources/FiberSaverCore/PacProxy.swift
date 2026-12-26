@@ -5,9 +5,24 @@ import Network
 public final class PacProxyServer: @unchecked Sendable {
     private let queue = DispatchQueue(label: "dev.egyptdev.fibersaver.pac", qos: .utility, attributes: .concurrent)
     private let stateLock = NSLock()
-    private let tunnelSlots = DispatchSemaphore(value: 48)
+    private var activeTunnels: Int = 0
+    private static let maxTunnels: Int = 48
     private let port: UInt16
     private var listener: NWListener?
+
+    private func tryAcquireTunnelSlot() -> Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        if activeTunnels >= Self.maxTunnels { return false }
+        activeTunnels += 1
+        return true
+    }
+
+    private func releaseTunnelSlot() {
+        stateLock.lock()
+        if activeTunnels > 0 { activeTunnels -= 1 }
+        stateLock.unlock()
+    }
 
     private var videoCapMbps: Double
     private var bulkCapMbps: Double
@@ -145,13 +160,13 @@ public final class PacProxyServer: @unchecked Sendable {
             sendSimple(client, status: "403 Forbidden", body: "Blocked target\n")
             return
         }
-        guard tunnelSlots.wait(timeout: .now()) == .success else {
+        guard tryAcquireTunnelSlot() else {
             sendSimple(client, status: "503 Service Unavailable", body: "Busy\n")
             return
         }
 
         guard let endpointPort = NWEndpoint.Port(rawValue: targetPort) else {
-            tunnelSlots.signal()
+            releaseTunnelSlot()
             sendSimple(client, status: "400 Bad Request", body: "")
             return
         }
@@ -162,9 +177,13 @@ public final class PacProxyServer: @unchecked Sendable {
         let connectTimeout = DispatchSource.makeTimerSource(queue: queue)
         connectTimeout.schedule(deadline: .now() + 10)
         connectTimeout.setEventHandler { [weak self] in
-            guard let self, started.flipIfFalse() else { return }
-            self.tunnelSlots.signal()
+            guard started.flipIfFalse() else { return }
             upstream.cancel()
+            guard let self else {
+                client.cancel()
+                return
+            }
+            self.releaseTunnelSlot()
             self.sendSimple(client, status: "504 Gateway Timeout", body: "")
         }
         connectTimeout.resume()
@@ -183,7 +202,7 @@ public final class PacProxyServer: @unchecked Sendable {
                 let ok = Data("HTTP/1.1 200 Connection Established\r\n\r\n".utf8)
                 client.send(content: ok, completion: .contentProcessed { err in
                     if err != nil {
-                        self.tunnelSlots.signal()
+                        self.releaseTunnelSlot()
                         upstream.cancel()
                         client.cancel()
                         return
@@ -193,7 +212,7 @@ public final class PacProxyServer: @unchecked Sendable {
             case .failed, .cancelled:
                 connectTimeout.cancel()
                 guard started.flipIfFalse() else { return }
-                self.tunnelSlots.signal()
+                self.releaseTunnelSlot()
                 self.sendSimple(client, status: "502 Bad Gateway", body: "")
             default:
                 break
@@ -232,7 +251,7 @@ public final class PacProxyServer: @unchecked Sendable {
             watchdog.cancel()
             client.cancel()
             upstream.cancel()
-            self?.tunnelSlots.signal()
+            self?.releaseTunnelSlot()
         }
     }
 

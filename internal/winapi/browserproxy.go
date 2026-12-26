@@ -78,11 +78,15 @@ func ApplyBrowserDoHOff(reg StringRegistry, backupPath string) (BrowserProxyBack
 	if err := saveBrowserBackupAtomic(backupPath, b); err != nil {
 		return BrowserProxyBackup{}, err
 	}
+	written := 0
 	for _, t := range browserProxyTargets {
 		if err := reg.WriteString("HKLM", t.key, "DnsOverHttpsMode", "off"); err != nil {
-			_ = os.Remove(backupPath)
+			if written == 0 {
+				_ = os.Remove(backupPath)
+			}
 			return BrowserProxyBackup{}, fmt.Errorf("write %s DnsOverHttpsMode: %w", t.name, err)
 		}
+		written++
 	}
 	return b, nil
 }
@@ -240,11 +244,15 @@ func ApplyBrowserPAC(reg StringRegistry, pacURL, backupPath string) (BrowserProx
 	if err := saveBrowserBackupAtomic(backupPath, b); err != nil {
 		return BrowserProxyBackup{}, err
 	}
+	written := 0
 	for _, t := range browserProxyTargets {
 		if err := reg.WriteString("HKLM", t.key, "ProxySettings", valJSON); err != nil {
-			_ = os.Remove(backupPath)
+			if written == 0 {
+				_ = os.Remove(backupPath)
+			}
 			return BrowserProxyBackup{}, fmt.Errorf("write %s ProxySettings: %w", t.name, err)
 		}
+		written++
 	}
 	return b, nil
 }

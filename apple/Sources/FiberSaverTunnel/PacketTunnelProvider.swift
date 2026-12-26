@@ -24,11 +24,13 @@ public final class PacketTunnelProvider: NEPacketTunnelProvider {
     private static let dnsVirtualIP = "198.18.0.2"
 
     public override func startTunnel(options: [String: NSObject]?, completionHandler: @escaping (Error?) -> Void) {
+        stateLock.lock()
         isStopping = false
         let cfgURL = FiberSaverConfig.defaultConfigURL()
         if let loaded = try? FiberSaverConfig.load(from: cfgURL) {
             config = loaded
         }
+        stateLock.unlock()
         store = try? SQLiteStore(url: FiberSaverConfig.defaultDatabaseURL())
         if let cutoff = Calendar(identifier: .gregorian).date(byAdding: .day, value: -90, to: Date()) {
             _ = try? store?.pruneOlderThan(dayExclusive: SQLiteStore.dayKey(cutoff))
@@ -89,6 +91,7 @@ public final class PacketTunnelProvider: NEPacketTunnelProvider {
         if config.dnsEnabled {
             let dns = NEDNSSettings(servers: [Self.dnsVirtualIP])
             dns.matchDomains = [""]
+            dns.matchDomainsNoSearch = true
             settings.dnsSettings = dns
         }
 
@@ -288,9 +291,11 @@ public final class PacketTunnelProvider: NEPacketTunnelProvider {
         Task { [weak self] in
             guard let self else { return }
             if let reply = await self.dohClient.resolve(queryBytes: dnsPayload) {
+                guard !self.checkStopping() else { return }
                 self.dnsCache.store(query: query, response: reply)
                 self.writeIPv4UdpReply(srcIP: dstIP, dstIP: srcIP, srcPort: dstPort, dstPort: srcPort, payload: reply)
             } else if let sf = DnsPacket.buildServFail(for: dnsPayload) {
+                guard !self.checkStopping() else { return }
                 self.writeIPv4UdpReply(srcIP: dstIP, dstIP: srcIP, srcPort: dstPort, dstPort: srcPort, payload: sf)
             }
         }
