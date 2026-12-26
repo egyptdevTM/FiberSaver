@@ -24,7 +24,7 @@
 
 ## Build & Test
 ### Codemagic (Recommended, Free `mac_mini_m2` Minutes)
-Connect this repository in Codemagic and run workflow `apple-preview-build` from [codemagic.yaml](../codemagic.yaml). It runs `swift test`, builds the `arm64` macOS CLI (`fibersaver-0.1.0-macos-arm64.tar.gz`), generates `FiberSaver.xcodeproj` with `xcodegen`, builds unsigned `FiberSaver-0.1.0-macos-unsigned.app.zip` + `FiberSaver-0.1.0-ios-unsigned.ipa` + iOS Simulator debug app, and writes `SHA256SUMS-apple.txt`.
+Connect this repository in Codemagic and run workflow `apple-preview-build` from [codemagic.yaml](../codemagic.yaml) (or trigger it locally with `.\scripts\trigger-codemagic.ps1` once `CODEMAGIC_WEBHOOK_URL` is saved in `.env.local`). It runs `scripts/check_repo.py`, `plutil -lint`, `swift test --parallel` + `--sanitize=thread`, builds the `arm64` macOS CLI (`FiberSaver-macOS-CLI-Preview-0.1.0-arm64.tar.gz`), generates `FiberSaver.xcodeproj` with `xcodegen`, builds and verifies unsigned `FiberSaver-macOS-Preview-0.1.0-unsigned.app.zip` + `FiberSaver-iOS-Preview-0.1.0-unsigned.ipa` (both checked for embedded `FiberSaverTunnel.appex`) + iOS Simulator debug app, and writes/verifies `SHA256SUMS-apple.txt`.
 
 ### SwiftPM (Local Mac)
 ```bash

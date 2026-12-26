@@ -291,19 +291,29 @@ def check_swift_core(root: Path, errors: list[str]) -> None:
 
 def check_apple_project(root: Path, errors: list[str]) -> None:
     proj = root / "apple/project.yml"
-    if not proj.is_file():
-        return
-    txt = proj.read_text(encoding="utf-8")
-    # Prevent XcodeGen global PRODUCT_NAME collision between app and app-extension targets.
-    in_root_base = False
-    for line in txt.splitlines():
-        if line.startswith("settings:"):
-            in_root_base = True
-            continue
-        if in_root_base and line and not line.startswith(" "):
-            in_root_base = False
-        if in_root_base and re.match(r"^\s{4}PRODUCT_NAME\s*:", line):
-            errors.append("apple/project.yml sets PRODUCT_NAME under root settings.base (collides across targets)")
+    if proj.is_file():
+        txt = proj.read_text(encoding="utf-8")
+        # Prevent XcodeGen global PRODUCT_NAME collision between app and app-extension targets.
+        in_root_base = False
+        for line in txt.splitlines():
+            if line.startswith("settings:"):
+                in_root_base = True
+                continue
+            if in_root_base and line and not line.startswith(" "):
+                in_root_base = False
+            if in_root_base and re.match(r"^\s{4}PRODUCT_NAME\s*:", line):
+                errors.append("apple/project.yml sets PRODUCT_NAME under root settings.base (collides across targets)")
+
+    cm = root / "codemagic.yaml"
+    if cm.is_file():
+        ctxt = cm.read_text(encoding="utf-8")
+        for legacy in ("FiberSaver-0.1.0-ios-unsigned.ipa", "FiberSaver-0.1.0-macos-unsigned.app.zip"):
+            if legacy in ctxt:
+                errors.append(f"codemagic.yaml uses legacy artifact name: {legacy}")
+        if "FiberSaverTunnel.appex" not in ctxt:
+            errors.append("codemagic.yaml missing embedded FiberSaverTunnel.appex verification")
+        if "scripts/check_repo.py" not in ctxt:
+            errors.append("codemagic.yaml missing scripts/check_repo.py gate")
 
 
 def main() -> int:
@@ -320,7 +330,7 @@ def main() -> int:
         check_text_hygiene(root, staged_files, errors)
         if any(p.suffix == ".ipynb" for p in staged_files):
             check_notebooks(root, errors)
-        if any("apple/" in p.relative_to(root).as_posix() for p in staged_files):
+        if any(p.relative_to(root).as_posix().startswith("apple/") or p.name == "codemagic.yaml" for p in staged_files):
             check_xml_files(root, errors)
             check_swift_core(root, errors)
             check_apple_project(root, errors)
