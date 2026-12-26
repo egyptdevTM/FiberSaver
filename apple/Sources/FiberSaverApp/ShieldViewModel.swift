@@ -27,6 +27,7 @@ final class ShieldViewModel: ObservableObject {
     private let store: SQLiteStore?
     private let estimator = SavingsEstimator()
     nonisolated(unsafe) private var timer: Timer?
+    nonisolated(unsafe) private var vpnStatusObserver: NSObjectProtocol?
 
     var l10n: L10n { L10n(config.language) }
     var isArabic: Bool { config.language.isArabic }
@@ -51,6 +52,19 @@ final class ShieldViewModel: ObservableObject {
         self.savings = estimator.snapshot(dnsBlockedCount: 0, videoPacedBytes: 0, videoSavedEstBytes: 0, bulkPacedBytes: 0)
         refreshStats()
         syncTunnelStatus()
+        #if canImport(NetworkExtension)
+        vpnStatusObserver = NotificationCenter.default.addObserver(
+            forName: .NEVPNStatusDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            guard let conn = note.object as? NEVPNConnection else { return }
+            let st = conn.status
+            Task { @MainActor in
+                self?.isActive = (st == .connected || st == .connecting)
+            }
+        }
+        #endif
         timer = Timer.scheduledTimer(withTimeInterval: 5.0, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 self?.refreshStats()
@@ -60,6 +74,9 @@ final class ShieldViewModel: ObservableObject {
 
     deinit {
         timer?.invalidate()
+        if let obs = vpnStatusObserver {
+            NotificationCenter.default.removeObserver(obs)
+        }
     }
 
     private func currentLocalUsedBytes(totals t: SQLiteStore.Totals) -> Int64 {

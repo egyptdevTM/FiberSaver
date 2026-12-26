@@ -90,26 +90,42 @@ public final class PacProxyServer: @unchecked Sendable {
 
     private func handleIncoming(_ client: NWConnection) {
         client.start(queue: queue)
-        readRequestHead(from: client, buffer: Data())
+        let headDone = LockedBool()
+        let headTimer = DispatchSource.makeTimerSource(queue: queue)
+        headTimer.schedule(deadline: .now() + 10)
+        headTimer.setEventHandler {
+            if headDone.flipIfFalse() {
+                client.cancel()
+            }
+        }
+        headTimer.resume()
+        readRequestHead(from: client, buffer: Data(), headDone: headDone, headTimer: headTimer)
     }
 
-    private func readRequestHead(from client: NWConnection, buffer: Data) {
+    private func readRequestHead(from client: NWConnection, buffer: Data, headDone: LockedBool, headTimer: DispatchSourceTimer) {
         client.receive(minimumIncompleteLength: 1, maximumLength: 4096) { [weak self] data, _, isComplete, error in
             guard let self else {
+                headTimer.cancel()
                 client.cancel()
                 return
             }
             if error != nil || (isComplete && (data == nil || data?.isEmpty == true)) {
+                headTimer.cancel()
+                _ = headDone.flipIfFalse()
                 client.cancel()
                 return
             }
             var acc = buffer
             if let data { acc.append(data) }
             if acc.count > Self.maxHeaderBytes {
+                headTimer.cancel()
+                guard headDone.flipIfFalse() else { return }
                 self.sendSimple(client, status: "431 Request Header Fields Too Large", body: "")
                 return
             }
             if let range = acc.range(of: Data("\r\n\r\n".utf8)) {
+                headTimer.cancel()
+                guard headDone.flipIfFalse() else { return }
                 let headerData = acc[..<range.lowerBound]
                 guard let headerStr = String(data: headerData, encoding: .utf8) else {
                     self.sendSimple(client, status: "400 Bad Request", body: "")
@@ -124,10 +140,12 @@ public final class PacProxyServer: @unchecked Sendable {
                 return
             }
             if isComplete {
+                headTimer.cancel()
+                _ = headDone.flipIfFalse()
                 client.cancel()
                 return
             }
-            self.readRequestHead(from: client, buffer: acc)
+            self.readRequestHead(from: client, buffer: acc, headDone: headDone, headTimer: headTimer)
         }
     }
 

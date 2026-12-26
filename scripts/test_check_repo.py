@@ -66,6 +66,19 @@ class ValidateProseHygieneTests(unittest.TestCase):
         check_repo.validate_prose_hygiene("release:test", "```sh\necho hi\n", e2)
         self.assertTrue(any("unbalanced fenced code block" in e for e in e2))
 
+    def test_strip_swift_raw_strings(self) -> None:
+        src = 'let s = #"hello { ( [ "world""#\nlet x = 1\n'
+        stripped = check_repo.strip_swift_strings_and_comments(src)
+        self.assertNotIn("{", stripped)
+        self.assertIn("let x = 1", stripped)
+
+    def test_keyframes_regex_ignores_hyphenated_border_top(self) -> None:
+        import re
+        pat = re.compile(r"(?<![-\w])(width|height|top|left|right|bottom|margin|padding)\s*:")
+        self.assertIsNone(pat.search("border-top: 1px solid red;"))
+        self.assertIsNotNone(pat.search("top: 10px;"))
+        self.assertIsNotNone(pat.search("width: 50%;"))
+
 
 if __name__ == "__main__":
     unittest.main()

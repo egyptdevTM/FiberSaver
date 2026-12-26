@@ -68,6 +68,25 @@ def strip_swift_strings_and_comments(src: str) -> str:
                 i += 1
             i += 2
             continue
+        if c == "#" and i + 1 < n:
+            j = i
+            while j < n and src[j] == "#":
+                j += 1
+            hashes = j - i
+            if j < n and src[j] == '"':
+                if src[j : j + 3] == '"""':
+                    end_delim = '"""' + ("#" * hashes)
+                    i = j + 3
+                    while i < n and not src.startswith(end_delim, i):
+                        i += 1
+                    i += len(end_delim)
+                    continue
+                end_delim = '"' + ("#" * hashes)
+                i = j + 1
+                while i < n and not src.startswith(end_delim, i):
+                    i += 1
+                i += len(end_delim)
+                continue
         if src[i : i + 3] == '"""':
             i += 3
             while i + 2 < n and src[i : i + 3] != '"""':

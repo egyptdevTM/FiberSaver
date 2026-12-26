@@ -132,6 +132,27 @@ func TestProxyBlockCanaryLANAndCache(t *testing.T) {
 	}
 }
 
+func TestLANBypassNeverLeaksToPublicDoH(t *testing.T) {
+	p, err := New(Config{
+		ListenAddr:   "127.0.0.1:0",
+		Upstreams:    []string{"https://8.8.8.8/dns-query"},
+		allowTestDoH: true,
+		Timeout:      500 * time.Millisecond,
+	}, dnsfilter.New(true), dnsfilter.NewDomainCache())
+	if err != nil {
+		t.Fatalf("New proxy: %v", err)
+	}
+	for _, dom := range []string{"printer.local", "router.home.arpa"} {
+		resp := p.ProcessQuery(context.Background(), buildQuery(0x4321, dom, qtypeA))
+		if len(resp) < dnsHeaderLen || resp[3]&0x0F != rcodeNXDomain {
+			t.Fatalf("ProcessQuery(%q) expected local NXDOMAIN without leaking to DoH, got %v", dom, resp)
+		}
+	}
+	if got := p.Stats().LANBypass; got != 2 {
+		t.Fatalf("LANBypass = %d, want 2", got)
+	}
+}
+
 func TestProxyTCPFallback(t *testing.T) {
 	flt := dnsfilter.New(true)
 	if _, _, err := flt.LoadAdblock(strings.NewReader("||blocked.test^\n")); err != nil {

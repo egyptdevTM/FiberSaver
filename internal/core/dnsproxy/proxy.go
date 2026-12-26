@@ -136,7 +136,7 @@ func New(cfg Config, filter *dnsfilter.Filter, cache *dnsfilter.DomainCache) (*P
 	if isNonLoopbackListenAddr(cfg.ListenAddr) || isNonLoopbackListenAddr(cfg.ExtraListenAddr) {
 		cfg.AllowLANOnly = true
 	}
-	if len(cfg.LANUpstreams) == 0 {
+	if len(cfg.LANUpstreams) == 0 && !isAllDoH(cfg.Upstreams) {
 		cfg.LANUpstreams = cfg.Upstreams
 	}
 	p := &Proxy{
@@ -431,6 +431,10 @@ func (p *Proxy) ProcessQuery(ctx context.Context, req []byte) []byte {
 		return buildBlockedResponse(req, qEnd)
 	case dnsfilter.ActionBypassLAN:
 		p.lanBypass.Add(1)
+		// Never leak .local / .home.arpa queries to public DoH resolvers.
+		if len(p.cfg.LANUpstreams) == 0 || isAllDoH(p.cfg.LANUpstreams) {
+			return buildBlockedResponse(req, qEnd)
+		}
 		return p.forwardFailOpen(ctx, req, qEnd, domain, p.cfg.LANUpstreams)
 	default:
 		qdCount := binary.BigEndian.Uint16(req[4:6])

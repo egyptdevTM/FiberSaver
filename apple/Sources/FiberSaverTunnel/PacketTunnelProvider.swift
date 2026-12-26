@@ -169,6 +169,7 @@ public final class PacketTunnelProvider: NEPacketTunnelProvider {
 
     public override func handleAppMessage(_ messageData: Data, completionHandler: ((Data?) -> Void)?) {
         if let updated = try? JSONDecoder().decode(FiberSaverConfig.self, from: messageData) {
+            let prev = currentConfig()
             var next = updated
             next.sanitize()
             setConfig(next)
@@ -186,6 +187,21 @@ public final class PacketTunnelProvider: NEPacketTunnelProvider {
             let p = pacServer
             stateLock.unlock()
             p?.updateCaps(videoMbps: effectiveVideo, bulkMbps: effectiveBulk, customHosts: next.customVideoDomains)
+            if next.dnsEnabled && prev.blocklistPreset != next.blocklistPreset {
+                let cfgURL = FiberSaverConfig.defaultConfigURL()
+                let listURL = cfgURL.deletingLastPathComponent().appendingPathComponent("blocklist.txt")
+                let metaURL = cfgURL.deletingLastPathComponent().appendingPathComponent("blocklist-meta.json")
+                let preset = next.blocklistPreset
+                Task { [weak self] in
+                    guard let self, !self.checkStopping() else { return }
+                    if let res = try? await DnsFilter.fetchAndCache(preset: preset, destURL: listURL, metaURL: metaURL),
+                       res.updated, !self.checkStopping()
+                    {
+                        let count = self.dnsFilter.loadFile(at: listURL)
+                        if count > 0 { self.dnsCache.clear() }
+                    }
+                }
+            }
         }
         let ack = Data("{\"ok\":true}".utf8)
         completionHandler?(ack)
