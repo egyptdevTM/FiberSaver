@@ -409,6 +409,22 @@ def check_swift_core(root: Path, errors: list[str]) -> None:
                         break
             if depth != 0:
                 errors.append(f"imbalanced '{op}{cl}' ({depth}) in {p.relative_to(root).as_posix()}")
+        # Guard against duplicate func signatures in the same Swift file (e.g. accidental redeclaration).
+        seen_sigs: set[str] = set()
+        for fm in re.finditer(r"\b(static\s+)?func\s+(\w+)\s*\(([^)]*)\)", stripped):
+            is_static = "static " if fm.group(1) else ""
+            fname = fm.group(2)
+            raw_params = fm.group(3).strip()
+            labels: list[str] = []
+            if raw_params:
+                for param in raw_params.split(","):
+                    part = param.split(":", 1)[0].strip()
+                    if part:
+                        labels.append(part.split()[0])
+            sig = f"{is_static}{fname}({':'.join(labels)}{':' if labels else ''})"
+            if sig in seen_sigs:
+                errors.append(f"duplicate Swift function declaration '{sig}' in {p.relative_to(root).as_posix()}")
+            seen_sigs.add(sig)
         for m in re.finditer(r"public\s+struct\s+(\w+)[^{]*\{", stripped):
             name = m.group(1)
             brace_start = m.end() - 1

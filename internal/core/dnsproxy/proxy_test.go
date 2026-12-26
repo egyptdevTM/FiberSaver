@@ -205,15 +205,31 @@ func TestProxyTCPFallback(t *testing.T) {
 }
 
 func TestProxyRetriesTCPOnTruncatedUDP(t *testing.T) {
-	udpPC, err := net.ListenPacket("udp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen mock udp: %v", err)
+	// Bind TCP first in a retry loop so Hyper-V/WinNAT excluded TCP ephemeral
+	// port ranges on Windows CI runners cannot cause bind permission errors.
+	var tcpLn net.Listener
+	var udpPC net.PacketConn
+	var lastErr error
+	for attempt := 0; attempt < 16; attempt++ {
+		tl, err := net.Listen("tcp4", "127.0.0.1:0")
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		pc, err := net.ListenPacket("udp4", tl.Addr().String())
+		if err != nil {
+			_ = tl.Close()
+			lastErr = err
+			continue
+		}
+		tcpLn = tl
+		udpPC = pc
+		break
+	}
+	if tcpLn == nil || udpPC == nil {
+		t.Fatalf("failed to reserve matching loopback tcp+udp port: %v", lastErr)
 	}
 	defer func() { _ = udpPC.Close() }()
-	tcpLn, err := net.Listen("tcp4", udpPC.LocalAddr().String())
-	if err != nil {
-		t.Fatalf("listen mock tcp: %v", err)
-	}
 	defer func() { _ = tcpLn.Close() }()
 
 	go func() {

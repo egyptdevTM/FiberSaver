@@ -79,6 +79,11 @@ class ValidateProseHygieneTests(unittest.TestCase):
         self.assertIsNotNone(pat.search("top: 10px;"))
         self.assertIsNotNone(pat.search("width: 50%;"))
 
+    def test_check_swift_core_runs_clean(self) -> None:
+        errors: list[str] = []
+        check_repo.check_swift_core(Path(__file__).resolve().parents[1], errors)
+        self.assertEqual(errors, [])
+
 
 if __name__ == "__main__":
     unittest.main()

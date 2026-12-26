@@ -78,11 +78,6 @@ public enum PacScript {
         return hostMatchesSuffix(rawHost, suffixes: all)
     }
 
-    public static func isVideoHost(_ rawHost: String, customHosts: [String]) -> Bool {
-        if hostMatchesSuffix(rawHost, suffixes: videoSuffixes) { return true }
-        return hostMatchesSuffix(rawHost, suffixes: customHosts)
-    }
-
     public static func normalizeSafeVideoHost(_ raw: String) -> String? {
         let host = DnsFilter.normalizeDomain(raw)
         guard DnsFilter.isValidDomain(host), !NetGuard.isLocalOrLANHost(host) else { return nil }
