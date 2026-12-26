@@ -26,7 +26,11 @@ jobs:
           cache: true
 
       - name: Repo integrity, version parity, and hygiene guard
-        run: python scripts/check_repo.py
+        run: |
+          python scripts/check_repo.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m unittest scripts/test_check_repo.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Vet (release and dev build tags)
         run: |

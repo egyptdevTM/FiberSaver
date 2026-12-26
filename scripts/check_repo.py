@@ -8,6 +8,8 @@ Usage:
   python scripts/check_repo.py
   python scripts/check_repo.py --staged
   python scripts/check_repo.py --expected-version 0.15.7
+  python scripts/check_repo.py --release-notes notes.md
+  python scripts/check_repo.py --check-live-releases
 """
 
 from __future__ import annotations
@@ -18,8 +20,19 @@ import os
 import re
 import subprocess
 import sys
+import urllib.request
 import xml.etree.ElementTree as ET
 from pathlib import Path
+
+CTRL_CHAR_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+BARE_CR_RE = re.compile(r"\r(?!\n)")
+TAB_ALPHA_RE = re.compile(r"\t[A-Za-z]")
+# High-signal fragments left behind when inline shell/Python strings unescape
+# \a, \b, \f, \r, \t, or \v in backticked release notes or docs (e.g. v0.15.4).
+MANGLED_ESCAPE_RE = re.compile(
+    r"(?:\bhird-party\b|\buntime\.KeepAlive\b|\brame-ancestors\b|\berify\.ps1\b|\bier2\b|\busy checkpoint\b)"
+)
+DEFAULT_REPO_SLUG = "egyptdevTM/FiberSaver"
 
 TEXT_EXTS = {
     ".go", ".md", ".html", ".htm", ".iss", ".py", ".ps1", ".yml", ".yaml",
@@ -130,6 +143,41 @@ def tracked_files(root: Path) -> list[Path]:
     return files
 
 
+def validate_prose_hygiene(label: str, text: str, errors: list[str], *, check_backticks: bool = True) -> None:
+    if "\u2014" in text:
+        line = text[: text.index("\u2014")].count("\n") + 1
+        errors.append(f"em-dash (U+2014) found: {label}:{line}")
+    if "\ufffd" in text:
+        line = text[: text.index("\ufffd")].count("\n") + 1
+        errors.append(f"replacement char (U+FFFD) found: {label}:{line}")
+    if "\u2b06" in text:
+        line = text[: text.index("\u2b06")].count("\n") + 1
+        errors.append(f"stray upward-arrow glyph (U+2B06, possible \\f escape mangling): {label}:{line}")
+    m_ctrl = CTRL_CHAR_RE.search(text)
+    if m_ctrl:
+        line = text[: m_ctrl.start()].count("\n") + 1
+        errors.append(f"ASCII control char {repr(m_ctrl.group(0))} found: {label}:{line}")
+    m_cr = BARE_CR_RE.search(text)
+    if m_cr:
+        line = text[: m_cr.start()].count("\n") + 1
+        errors.append(f"bare CR (possible \\r escape mangling) found: {label}:{line}")
+    m_tab = TAB_ALPHA_RE.search(text)
+    if m_tab:
+        line = text[: m_tab.start()].count("\n") + 1
+        errors.append(f"tab before ASCII letter (possible \\t escape mangling) found: {label}:{line}")
+    m_frag = MANGLED_ESCAPE_RE.search(text)
+    if m_frag:
+        line = text[: m_frag.start()].count("\n") + 1
+        errors.append(f"mangled escape fragment '{m_frag.group(0)}' found: {label}:{line}")
+    if check_backticks:
+        if text.count("```") % 2 != 0:
+            errors.append(f"unbalanced fenced code block (```) in {label}")
+        else:
+            no_fence = re.sub(r"```[\s\S]*?```", "", text)
+            if no_fence.count("`") % 2 != 0:
+                errors.append(f"odd inline backtick count in {label}")
+
+
 def check_text_hygiene(root: Path, files: list[Path], errors: list[str]) -> None:
     for p in files:
         if any(part in SKIP_DIRS for part in p.parts):
@@ -146,15 +194,63 @@ def check_text_hygiene(root: Path, files: list[Path], errors: list[str]) -> None
         except UnicodeDecodeError:
             errors.append(f"invalid UTF-8: {rel}")
             continue
-        if "\u2014" in text:
-            line = text[: text.index("\u2014")].count("\n") + 1
-            errors.append(f"em-dash (U+2014) found: {rel}:{line}")
-        if "\ufffd" in text:
-            line = text[: text.index("\ufffd")].count("\n") + 1
-            errors.append(f"replacement char (U+FFFD) found: {rel}:{line}")
+        if p.suffix.lower() in {".md", ".txt"}:
+            validate_prose_hygiene(rel, text, errors, check_backticks=p.suffix.lower() == ".md")
+        else:
+            if "\u2014" in text:
+                line = text[: text.index("\u2014")].count("\n") + 1
+                errors.append(f"em-dash (U+2014) found: {rel}:{line}")
+            if "\ufffd" in text:
+                line = text[: text.index("\ufffd")].count("\n") + 1
+                errors.append(f"replacement char (U+FFFD) found: {rel}:{line}")
+            m_ctrl = CTRL_CHAR_RE.search(text)
+            if m_ctrl:
+                line = text[: m_ctrl.start()].count("\n") + 1
+                errors.append(f"ASCII control char {repr(m_ctrl.group(0))} found: {rel}:{line}")
+            m_cr = BARE_CR_RE.search(text)
+            if m_cr:
+                line = text[: m_cr.start()].count("\n") + 1
+                errors.append(f"bare CR found: {rel}:{line}")
         if p.suffix.lower() in {".yml", ".yaml"} and "\t" in text:
             line = text[: text.index("\t")].count("\n") + 1
             errors.append(f"tab indentation in YAML: {rel}:{line}")
+
+
+def load_github_token(root: Path) -> str:
+    env_tok = os.environ.get("GITHUB_TOKEN", "").strip()
+    if env_tok:
+        return env_tok
+    env_file = root / ".env.local"
+    if not env_file.is_file():
+        return ""
+    for line in env_file.read_text(encoding="utf-8", errors="replace").splitlines():
+        s = line.strip()
+        if s.startswith("GITHUB_TOKEN="):
+            return s.split("=", 1)[1].strip().strip('"').strip("'")
+    return ""
+
+
+def check_live_releases(root: Path, repo_slug: str, errors: list[str]) -> int:
+    url = f"https://api.github.com/repos/{repo_slug}/releases?per_page=100"
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "User-Agent": "FiberSaver-CheckRepo",
+    }
+    tok = load_github_token(root)
+    if tok:
+        headers["Authorization"] = f"Bearer {tok}"
+    req = urllib.request.Request(url, headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            releases = json.loads(resp.read().decode("utf-8"))
+    except Exception as exc:
+        errors.append(f"failed to fetch live GitHub releases from {repo_slug}: {type(exc).__name__}: {exc}")
+        return 0
+    for rel in sorted(releases, key=lambda r: r.get("tag_name", "")):
+        tag = rel.get("tag_name") or str(rel.get("id", "unknown"))
+        body = rel.get("body") or ""
+        validate_prose_hygiene(f"release:{tag}", body, errors, check_backticks=True)
+    return len(releases)
 
 
 def check_notebooks(root: Path, errors: list[str]) -> None:
@@ -523,12 +619,33 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="FiberSaver repository integrity guard")
     parser.add_argument("--staged", action="store_true", help="Fast pre-commit check on staged files only")
     parser.add_argument("--expected-version", default=None, help="Assert exact version X.Y.Z across all targets")
+    parser.add_argument("--release-notes", default=None, help="Validate a release-notes Markdown file for escape mangling and hygiene")
+    parser.add_argument("--check-live-releases", action="store_true", help="Fetch and validate all live GitHub releases (ground-truth check against stale screenshots)")
+    parser.add_argument("--repo", default=DEFAULT_REPO_SLUG, help="GitHub owner/repo for --check-live-releases")
     args = parser.parse_args()
 
     root = Path(__file__).resolve().parents[1]
     errors: list[str] = []
 
-    if args.staged:
+    if args.release_notes or args.check_live_releases:
+        modes: list[str] = []
+        if args.release_notes:
+            rn_path = Path(args.release_notes)
+            if not rn_path.is_file():
+                errors.append(f"release-notes file not found: {rn_path}")
+            else:
+                try:
+                    rn_text = rn_path.read_text(encoding="utf-8")
+                except UnicodeDecodeError:
+                    errors.append(f"invalid UTF-8 in release-notes file: {rn_path}")
+                else:
+                    validate_prose_hygiene(rn_path.name, rn_text, errors, check_backticks=True)
+            modes.append(f"release-notes ({rn_path.name})")
+        if args.check_live_releases:
+            count = check_live_releases(root, args.repo, errors)
+            modes.append(f"live-releases ({count} checked)")
+        mode = ", ".join(modes)
+    elif args.staged:
         staged_files = check_staged(root, errors)
         check_text_hygiene(root, staged_files, errors)
         if any(p.suffix == ".ipynb" for p in staged_files):
