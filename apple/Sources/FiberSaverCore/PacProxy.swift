@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(Darwin)
+import Darwin
+#endif
 #if canImport(Network)
 import Network
 
@@ -155,13 +158,28 @@ public final class PacProxyServer: @unchecked Sendable {
             return
         }
         guard let (host, targetPort) = Self.parseAuthority(target),
+              targetPort == 443,
               NetGuard.isPublicSSRFTarget(host)
         else {
             sendSimple(client, status: "403 Forbidden", body: "Blocked target\n")
             return
         }
+        stateLock.lock()
+        let currentCustom = customHosts
+        stateLock.unlock()
+        let isBulk = PacScript.isBulkHost(host)
+        let isVideo = !isBulk && PacScript.isVideoHost(host, customHosts: currentCustom)
+        guard isBulk || isVideo else {
+            sendSimple(client, status: "403 Forbidden", body: "Host not in pacing allowlist\n")
+            return
+        }
         guard tryAcquireTunnelSlot() else {
             sendSimple(client, status: "503 Service Unavailable", body: "Busy\n")
+            return
+        }
+        guard let verifiedIP = Self.resolvePublicIP(host: host) else {
+            releaseTunnelSlot()
+            sendSimple(client, status: "403 Forbidden", body: "Blocked non-public address\n")
             return
         }
 
@@ -171,8 +189,7 @@ public final class PacProxyServer: @unchecked Sendable {
             return
         }
 
-        let upstream = NWConnection(host: NWEndpoint.Host(host), port: endpointPort, using: .tcp)
-        let isBulk = PacScript.isBulkHost(host)
+        let upstream = NWConnection(host: NWEndpoint.Host(verifiedIP), port: endpointPort, using: .tcp)
         let started = LockedBool()
         let connectTimeout = DispatchSource.makeTimerSource(queue: queue)
         connectTimeout.schedule(deadline: .now() + 10)
@@ -187,6 +204,16 @@ public final class PacProxyServer: @unchecked Sendable {
             self.sendSimple(client, status: "504 Gateway Timeout", body: "")
         }
         connectTimeout.resume()
+
+        client.stateUpdateHandler = { state in
+            if case .failed = state {
+                connectTimeout.cancel()
+                upstream.cancel()
+            } else if case .cancelled = state {
+                connectTimeout.cancel()
+                upstream.cancel()
+            }
+        }
 
         upstream.stateUpdateHandler = { [weak self] state in
             guard let self else {
@@ -304,6 +331,41 @@ public final class PacProxyServer: @unchecked Sendable {
                 self.pump(from: src, to: dst, pace: pace, isBulk: isBulk, activity: activity, done: done)
             }
         }
+    }
+
+    private static func resolvePublicIP(host: String) -> String? {
+        if NetGuard.isPublicIP(host) {
+            return host
+        }
+        #if canImport(Darwin)
+        var hints = addrinfo()
+        hints.ai_socktype = SOCK_STREAM
+        hints.ai_family = AF_UNSPEC
+        var res: UnsafeMutablePointer<addrinfo>?
+        guard getaddrinfo(host, nil, &hints, &res) == 0, let first = res else {
+            return nil
+        }
+        defer { freeaddrinfo(res) }
+        var preferredV4: String?
+        var fallbackV6: String?
+        var cur: UnsafeMutablePointer<addrinfo>? = first
+        while let info = cur {
+            var buf = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+            if getnameinfo(info.pointee.ai_addr, info.pointee.ai_addrlen, &buf, socklen_t(buf.count), nil, 0, NI_NUMERICHOST) == 0 {
+                let ip = String(cString: buf).split(separator: "%", maxSplits: 1).first.map(String.init) ?? ""
+                guard NetGuard.isPublicIP(ip) else { return nil }
+                if info.pointee.ai_family == AF_INET && preferredV4 == nil {
+                    preferredV4 = ip
+                } else if info.pointee.ai_family == AF_INET6 && fallbackV6 == nil {
+                    fallbackV6 = ip
+                }
+            }
+            cur = info.pointee.ai_next
+        }
+        return preferredV4 ?? fallbackV6
+        #else
+        return nil
+        #endif
     }
 
     private func sendSimple(_ client: NWConnection, status: String, body: String) {

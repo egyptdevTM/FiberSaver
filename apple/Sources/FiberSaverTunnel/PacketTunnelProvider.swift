@@ -273,6 +273,14 @@ public final class PacketTunnelProvider: NEPacketTunnelProvider {
         pendingDnsQueries += 1
         stateLock.unlock()
 
+        if NetGuard.isLocalOrLANHost(query.name) {
+            // Never leak .local / .home.arpa / .lan hostnames to public DoH resolvers.
+            if let nx = DnsPacket.buildNxDomain(for: dnsPayload) {
+                writeIPv4UdpReply(srcIP: dstIP, dstIP: srcIP, srcPort: dstPort, dstPort: srcPort, payload: nx)
+            }
+            return
+        }
+
         if dnsFilter.isBlocked(query.name) {
             stateLock.lock()
             pendingDnsBlocked += 1

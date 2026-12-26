@@ -202,7 +202,7 @@ public final class DnsFilter: @unchecked Sendable {
         guard let url = presetURL(for: preset) else {
             throw NSError(domain: "DnsFilter", code: 1, userInfo: [NSLocalizedDescriptionKey: "unknown preset \(preset)"])
         }
-        var request = URLRequest(url: url, timeoutInterval: 25)
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 25)
         request.setValue("FiberSaver-Apple/\(FiberSaverMeta.version)", forHTTPHeaderField: "User-Agent")
 
         let prevMeta: BlocklistMeta? = (try? Data(contentsOf: metaURL)).flatMap {
@@ -220,7 +220,12 @@ public final class DnsFilter: @unchecked Sendable {
             }
         }
 
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let sessionCfg = URLSessionConfiguration.ephemeral
+        sessionCfg.httpShouldSetCookies = false
+        sessionCfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+        let session = URLSession(configuration: sessionCfg)
+        defer { session.finishTasksAndInvalidate() }
+        let (asyncBytes, response) = try await session.bytes(for: request)
         guard let http = response as? HTTPURLResponse else {
             throw NSError(domain: "DnsFilter", code: 2, userInfo: [NSLocalizedDescriptionKey: "invalid HTTP response"])
         }
@@ -231,8 +236,13 @@ public final class DnsFilter: @unchecked Sendable {
         guard http.statusCode == 200 else {
             throw NSError(domain: "DnsFilter", code: 3, userInfo: [NSLocalizedDescriptionKey: "blocklist HTTP \(http.statusCode)"])
         }
-        guard data.count <= FiberSaverMeta.maxBlocklistBytes else {
-            throw NSError(domain: "DnsFilter", code: 4, userInfo: [NSLocalizedDescriptionKey: "blocklist exceeds 16 MB cap"])
+        var data = Data()
+        data.reserveCapacity(min(256 * 1024, FiberSaverMeta.maxBlocklistBytes))
+        for try await byte in asyncBytes {
+            if data.count >= FiberSaverMeta.maxBlocklistBytes {
+                throw NSError(domain: "DnsFilter", code: 4, userInfo: [NSLocalizedDescriptionKey: "blocklist exceeds 16 MB cap"])
+            }
+            data.append(byte)
         }
         if let ct = http.value(forHTTPHeaderField: "Content-Type")?.lowercased(),
            ct.contains("text/html") || ct.contains("application/json")

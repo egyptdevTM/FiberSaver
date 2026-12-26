@@ -33,6 +33,20 @@ func TestPACScriptAndAllowlist(t *testing.T) {
 	if srv.isAllowedHost("evilgooglevideo.com") {
 		t.Fatal("suffix spoofing host must be rejected")
 	}
+	for _, bulk := range []string{
+		"assets1.xboxlive.com",
+		"gst.prod.dl.playstation.net",
+		"updates.cdn-apple.com",
+		"dl.google.com",
+	} {
+		if srv.classifyHost(bulk) != laneBulk {
+			t.Fatalf("expected %q to classify as laneBulk", bulk)
+		}
+	}
+	srv.SetSuffixes(append(DefaultVideoCDNSuffixes, "custom-video.example.org"))
+	if srv.classifyHost("cdn.custom-video.example.org") != laneVideo {
+		t.Fatal("SetSuffixes did not activate newly learned video suffix")
+	}
 }
 
 func TestConnectTunnelRejectsNonVideoAndPacesLoopback(t *testing.T) {

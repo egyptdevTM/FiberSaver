@@ -23,12 +23,20 @@ public enum PacScript {
 
     public static let bulkSuffixes: [String] = [
         "updates.cdn-apple.com",
+        "swcdn.apple.com",
         "osxapps.itunes.apple.com",
         "iosapps.itunes.apple.com",
         "appldnld.apple.com",
         "dl.delivery.mp.microsoft.com",
         "tlu.dl.delivery.mp.microsoft.com",
         "download.windowsupdate.com",
+        "au.download.windowsupdate.com",
+        "assets1.xboxlive.com",
+        "assets2.xboxlive.com",
+        "xvcf1.xboxlive.com",
+        "dl.playstation.net",
+        "gst.prod.dl.playstation.net",
+        "gs2.ww.prod.dl.playstation.net",
         "steamcontent.com",
         "cdn.cloudflare.steamstatic.com",
         "cdn.akamai.steamstatic.com",
@@ -36,6 +44,7 @@ public enum PacScript {
         "epicgames-download1.akamaized.net",
         "blzddist1-a.akamaihd.net",
         "gvt1.com",
+        "dl.google.com",
     ]
 
     private static let denyTokens: [String] = [
@@ -57,6 +66,16 @@ public enum PacScript {
 
     public static func isBulkHost(_ rawHost: String) -> Bool {
         hostMatchesSuffix(rawHost, suffixes: bulkSuffixes)
+    }
+
+    public static func isVideoHost(_ rawHost: String, customHosts: [String]) -> Bool {
+        var all = videoSuffixes
+        for h in customHosts {
+            if let safe = normalizeSafeVideoHost(h), !all.contains(safe) {
+                all.append(safe)
+            }
+        }
+        return hostMatchesSuffix(rawHost, suffixes: all)
     }
 
     public static func isVideoHost(_ rawHost: String, customHosts: [String]) -> Bool {

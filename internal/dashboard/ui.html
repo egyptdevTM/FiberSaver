@@ -377,17 +377,17 @@
       </div>
       <div class="note" id="cycleText">-</div>
       <div style="display:flex;gap:8px;margin-top:10px;align-items:center;flex-wrap:wrap">
-        <input id="capInput" type="number" min="0.1" max="100000" step="any" placeholder="Custom GB" aria-label="Custom quota cap in GB" style="width:110px;padding:5px 8px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--text);font:inherit;font-size:13px">
+        <input id="capInput" type="text" inputmode="decimal" placeholder="Custom GB" aria-label="Custom quota cap in GB" style="width:110px;padding:5px 8px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--text);font:inherit;font-size:13px">
         <button type="button" id="saveCapBtn" data-i18n="saveCap">Save Cap</button>
         <span class="note" id="capMsg"></span>
       </div>
       <div style="display:flex;gap:8px;margin-top:8px;align-items:center;flex-wrap:wrap">
-        <input id="renewalInput" type="number" min="1" max="31" step="1" placeholder="Renewal day" aria-label="Monthly renewal day 1 to 31" style="width:110px;padding:5px 8px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--text);font:inherit;font-size:13px">
+        <input id="renewalInput" type="text" inputmode="numeric" placeholder="Renewal day" aria-label="Monthly renewal day 1 to 31" style="width:110px;padding:5px 8px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--text);font:inherit;font-size:13px">
         <button type="button" id="saveRenewalBtn" data-i18n="saveRenewal">Save Day</button>
         <span class="note" id="renewalMsg"></span>
       </div>
       <div style="display:flex;gap:8px;margin-top:8px;align-items:center;flex-wrap:wrap">
-        <input id="ispInput" type="number" min="0" max="100000" step="any" placeholder="WE/Voda GB" aria-label="Used GB from My WE or Ana Vodafone" style="width:110px;padding:5px 8px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--text);font:inherit;font-size:13px">
+        <input id="ispInput" type="text" inputmode="decimal" placeholder="WE/Voda GB" aria-label="Used GB from My WE or Ana Vodafone" style="width:110px;padding:5px 8px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--text);font:inherit;font-size:13px">
         <button type="button" id="saveIspBtn" data-i18n="syncIsp">Sync ISP</button>
         <span class="note" id="ispMsg"></span>
       </div>
@@ -914,9 +914,18 @@ try {
 } catch (_) {}
 let copyTimer = null;
 let pollSeq = 0;
+function normNum(s) {
+  return String(s || "")
+    .trim()
+    .replace(/[\u0660-\u0669]/g, ch => String(ch.charCodeAt(0) - 0x0660))
+    .replace(/[\u06F0-\u06F9]/g, ch => String(ch.charCodeAt(0) - 0x06F0))
+    .replace(/[,\u066B]/g, ".")
+    .replace(/[\u066C\s]/g, "");
+}
+const bcp47 = l => l === "ar-eg" ? "ar-EG" : l === "ar-msa" ? "ar" : l === "ar-gulf" ? "ar-SA" : l === "ar-lev" ? "ar-LB" : l === "ar-mag" ? "ar-MA" : "en";
 function applyLang() {
   if (copyTimer) { clearTimeout(copyTimer); copyTimer = null; }
-  document.documentElement.lang = lang;
+  document.documentElement.lang = bcp47(lang);
   document.documentElement.dir = isAr() ? "rtl" : "ltr";
   const dict = I18N[lang] || I18N.en;
   document.querySelectorAll("[data-i18n]").forEach(el => {
@@ -1331,7 +1340,7 @@ async function poll() {
 
 document.getElementById("refreshBtn").addEventListener("click", poll);
 document.getElementById("saveCapBtn").addEventListener("click", async () => {
-  const val = parseFloat(document.getElementById("capInput").value);
+  const val = parseFloat(normNum(document.getElementById("capInput").value));
   const msg = document.getElementById("capMsg");
   if (!Number.isFinite(val) || val < 0.1 || val > 100000) {
     msg.textContent = I18N[lang].badCap;
@@ -1351,7 +1360,7 @@ document.getElementById("saveCapBtn").addEventListener("click", async () => {
   }
 });
 document.getElementById("saveRenewalBtn").addEventListener("click", async () => {
-  const raw = document.getElementById("renewalInput").value;
+  const raw = normNum(document.getElementById("renewalInput").value);
   const val = Number(raw);
   const msg = document.getElementById("renewalMsg");
   if (!Number.isInteger(val) || val < 1 || val > 31) {
@@ -1375,7 +1384,7 @@ document.getElementById("saveRenewalBtn").addEventListener("click", async () => 
   }
 });
 document.getElementById("saveIspBtn").addEventListener("click", async () => {
-  const val = parseFloat(document.getElementById("ispInput").value);
+  const val = parseFloat(normNum(document.getElementById("ispInput").value));
   const msg = document.getElementById("ispMsg");
   if (!Number.isFinite(val) || val < 0 || val > 100000) {
     msg.textContent = I18N[lang].badIsp;

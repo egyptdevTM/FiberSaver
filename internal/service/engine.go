@@ -2957,7 +2957,13 @@ func (e *Engine) autoLearnSafeVideoHosts(now time.Time, dnsSrv *dnsproxy.Proxy) 
 	if err := config.Save(cfgPath, cfgCopy); err != nil {
 		return
 	}
-	if err := e.reloadPAC(cfgCopy); err != nil {
+	e.mu.Lock()
+	pacSrv := e.pac
+	e.mu.Unlock()
+	if pacSrv != nil {
+		// Atomic suffix swap keeps live video streams uninterrupted.
+		pacSrv.SetSuffixes(pacproxy.BuildSuffixes(cfgCopy.SocialVideo, cfgCopy.CustomVideoDomains))
+	} else if err := e.reloadPAC(cfgCopy); err != nil {
 		_ = config.Save(cfgPath, prevCfg)
 		if prevCfg.PACEnabled {
 			_ = e.restorePAC(prevCfg)

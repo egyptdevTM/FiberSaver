@@ -536,7 +536,7 @@ def check_ui_craft(root: Path, errors: list[str]) -> None:
             if req not in txt:
                 errors.append(f"internal/dashboard/ui.html missing {label}")
         # Compositor-only @keyframes guard: forbid animating layout properties.
-        layout_prop_re = re.compile(r"\b(width|height|top|left|right|bottom|margin|padding)\s*:")
+        layout_prop_re = re.compile(r"(?<![-\w])(width|height|top|left|right|bottom|margin|padding)\s*:")
         for m in re.finditer(r"@keyframes\s+([A-Za-z0-9_-]+)\s*\{", txt):
             kname = m.group(1)
             start = m.end() - 1
@@ -608,7 +608,7 @@ def check_ui_craft(root: Path, errors: list[str]) -> None:
         ]:
             if req not in lsrc:
                 errors.append(f"FiberSaver_Linux_Rust_Build.ipynb missing {label}")
-        layout_prop_re = re.compile(r"\b(width|height|top|left|right|bottom|margin|padding)\s*:")
+        layout_prop_re = re.compile(r"(?<![-\w])(width|height|top|left|right|bottom|margin|padding)\s*:")
         for m in re.finditer(r"@keyframes\s+([A-Za-z0-9_-]+)\s*\{", lsrc):
             kname = m.group(1)
             start = m.end() - 1

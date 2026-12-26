@@ -42,6 +42,15 @@ var DefaultBulkDownloadSuffixes = []string{
 	"tlu.dl.delivery.mp.microsoft.com",
 	"download.windowsupdate.com",
 	"au.download.windowsupdate.com",
+	"assets1.xboxlive.com",
+	"assets2.xboxlive.com",
+	"xvcf1.xboxlive.com",
+	"dl.playstation.net",
+	"gst.prod.dl.playstation.net",
+	"gs2.ww.prod.dl.playstation.net",
+	"updates.cdn-apple.com",
+	"swcdn.apple.com",
+	"appldnld.apple.com",
 	"steamcontent.com",
 	"cdn.cloudflare.steamstatic.com",
 	"cdn.akamai.steamstatic.com",
@@ -49,6 +58,7 @@ var DefaultBulkDownloadSuffixes = []string{
 	"epicgames-download1.akamaized.net",
 	"blzddist1-a.akamaihd.net",
 	"gvt1.com",
+	"dl.google.com",
 }
 
 // DefaultVideoCDNSuffixes lists verified video CDN host suffixes paced by Tier 1.5.
@@ -164,7 +174,7 @@ type Stats struct {
 // video CDNs and separate bulk update/download CDNs using lossless TCP backpressure.
 type Server struct {
 	cfg          Config
-	suffixes     []string
+	suffixes     atomic.Pointer[[]string]
 	bulkSuffixes []string
 	sem          chan struct{}
 	dialer       net.Dialer
@@ -254,11 +264,11 @@ func New(cfg Config) (*Server, error) {
 
 	s := &Server{
 		cfg:          cfg,
-		suffixes:     norm,
 		bulkSuffixes: bulkNorm,
 		sem:          make(chan struct{}, maxConcurrentConn),
 		dialer:       net.Dialer{Timeout: timeout},
 	}
+	s.suffixes.Store(&norm)
 	s.capMbpsBits.Store(math.Float64bits(capMbps))
 	if bulkCap > 0 {
 		s.bulkCapMbpsBits.Store(math.Float64bits(bulkCap))
@@ -306,6 +316,28 @@ func (s *Server) Stats() Stats {
 	}
 }
 
+// SetSuffixes atomically swaps the paced video CDN suffix list without dropping active streams.
+func (s *Server) SetSuffixes(suffixes []string) {
+	norm := make([]string, 0, len(suffixes))
+	for _, raw := range suffixes {
+		d := strings.ToLower(strings.Trim(strings.TrimSpace(raw), "."))
+		if d != "" {
+			norm = append(norm, d)
+		}
+	}
+	if len(norm) == 0 {
+		return
+	}
+	s.suffixes.Store(&norm)
+}
+
+func (s *Server) getSuffixes() []string {
+	if p := s.suffixes.Load(); p != nil {
+		return *p
+	}
+	return nil
+}
+
 // PACScript generates the fail-open FindProxyForURL script bound to proxyHostPort.
 func (s *Server) PACScript(proxyHostPort string) string {
 	var b strings.Builder
@@ -315,7 +347,7 @@ func (s *Server) PACScript(proxyHostPort string) string {
 	b.WriteString("  if (url.substring(0, 8).toLowerCase() !== \"https://\") { return \"DIRECT\"; }\n")
 	b.WriteString("  if (")
 	first := true
-	for _, suf := range s.suffixes {
+	for _, suf := range s.getSuffixes() {
 		if !first {
 			b.WriteString(" || ")
 		}
@@ -681,7 +713,7 @@ const (
 
 func (s *Server) classifyHost(host string) hostLane {
 	h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
-	for _, suf := range s.suffixes {
+	for _, suf := range s.getSuffixes() {
 		if h == suf || strings.HasSuffix(h, "."+suf) {
 			return laneVideo
 		}

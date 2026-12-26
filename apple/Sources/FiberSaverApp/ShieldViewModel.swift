@@ -149,17 +149,26 @@ final class ShieldViewModel: ObservableObject {
                     return
                 }
                 mgr.saveToPreferences { saveErr in
-                    Task { @MainActor in
-                        if let saveErr {
+                    if let saveErr {
+                        Task { @MainActor in
                             self.lastError = saveErr.localizedDescription
-                            return
                         }
-                        do {
-                            try mgr.connection.startVPNTunnel()
-                            self.isActive = true
-                            self.lastError = nil
-                        } catch {
-                            self.lastError = error.localizedDescription
+                        return
+                    }
+                    // Reload preferences before first-time startVPNTunnel to avoid NEVPNErrorDomain Code=1.
+                    mgr.loadFromPreferences { reloadErr in
+                        Task { @MainActor in
+                            if let reloadErr {
+                                self.lastError = reloadErr.localizedDescription
+                                return
+                            }
+                            do {
+                                try mgr.connection.startVPNTunnel()
+                                self.isActive = true
+                                self.lastError = nil
+                            } catch {
+                                self.lastError = error.localizedDescription
+                            }
                         }
                     }
                 }
