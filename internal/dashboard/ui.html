@@ -108,14 +108,14 @@
   h1 { margin: 0; font-size: 20px; font-weight: 700; letter-spacing: -0.02em; }
   .sub { color: var(--muted); font-size: 12px; }
   .controls { display: flex; gap: 8px; align-items: center; }
-  button {
+  button, select.lang-select {
     border: 1px solid var(--line); background: var(--surface); color: var(--text);
     padding: 7px 13px; border-radius: 9px; font: inherit; font-size: 13px; font-weight: 500; cursor: pointer;
     transition: border-color 0.16s ease, background-color 0.16s ease, transform 0.08s ease, box-shadow 0.16s ease;
   }
-  button:hover { border-color: var(--accent); box-shadow: 0 2px 8px rgba(15, 118, 110, 0.12); }
+  button:hover, select.lang-select:hover { border-color: var(--accent); box-shadow: 0 2px 8px rgba(15, 118, 110, 0.12); }
   button:active { transform: translateY(1px) scale(0.985); }
-  button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  button:focus-visible, select.lang-select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; margin-bottom: 14px; }
   .card {
     background: var(--surface); border: 1px solid var(--line);
@@ -305,7 +305,14 @@
       </div>
     </div>
     <div class="controls">
-      <button type="button" id="langBtn" aria-label="Switch language">العربية</button>
+      <select id="langSelect" class="lang-select" aria-label="Switch language">
+        <option value="en">English</option>
+        <option value="ar-eg">العربية · مصر</option>
+        <option value="ar-msa">العربية · فصحى</option>
+        <option value="ar-gulf">العربية · خليجي</option>
+        <option value="ar-lev">العربية · شامي</option>
+        <option value="ar-mag">العربية · مغاربي</option>
+      </select>
       <button type="button" id="refreshBtn" data-i18n="refresh">Refresh</button>
     </div>
   </header>
@@ -563,7 +570,7 @@ const I18N = {
     svcStopped: "FiberSaver is off. Open FiberSaver to start saving.",
     toggleLabel: "العربية"
   },
-  ar: {
+  "ar-eg": {
     connecting: "بيفتح دلوقتي...",
     refresh: "تحديث",
     savingsTitle: "وفّرت تقريباً",
@@ -675,20 +682,231 @@ const I18N = {
   }
 };
 
+I18N["ar-msa"] = Object.assign({}, I18N["ar-eg"], {
+  connecting: "جارٍ التشغيل...",
+  savingsTitle: "التوفير التقديري",
+  estAvoided: "توفير تقديري",
+  savingsNote: "يجمع ما تم توفيره من حجب الإعلانات وتنظيم سرعة الفيديو للحفاظ على باقتك.",
+  dnsBlocked: "إعلانات محجوبة",
+  videoPaced: "فيديو منظم",
+  bulkPaced: "تحديثات مبطّأة",
+  exact: "دقيق",
+  live: "مباشر",
+  topApps: "أكثر التطبيقات استهلاكاً",
+  waiting: "لا يوجد استخدام بعد...",
+  syncIsp: "مزامنة المزود",
+  profMax: "أقصى توفير",
+  profVoda: "نقطة اتصال",
+  boostSavings: "زيادة التوفير",
+  savedVsUsed: "الموفّر مقابل المستهلك",
+  bonusShields: "حماية إضافية (غير مقاسة)",
+  rateIdle: "خامل (الحماية نشطة)",
+  rateWarming: "جارٍ قياس المعدل...",
+  rateIdleHint: "الإعلانات والتحديثات في الخلفية محجوبة",
+  topBurner: "الأكثر استهلاكاً",
+  suggestVideo: "اعتماد موقع فيديو",
+  approve: "اعتماد",
+  offWord: "مغلق",
+  idleWord: "خامل",
+  activeWord: "نشط",
+  runsOutPrefix: "تنفد مبكراً",
+  sessionExpired: "انتهت الجلسة. أعد فتح لوحة التحكم من أيقونة FiberSaver.",
+  renewAria: "يوم تجديد الباقة من 1 إلى 31",
+  ispPlaceholder: "استهلاك المزود",
+  ispAria: "الاستهلاك الفعلي من تطبيق المزود",
+  autoQ: "جودة تلقائية",
+  studyToggle: "حظر التشتيت",
+  familyTitle: "واي فاي المنزل والراوتر",
+  tipTV: "التلفاز الذكي: اضبط الجودة على 480p أو 720p (دقة 4K تستهلك نحو 7 جيجا في الساعة).",
+  tipPhone: "الهواتف: فعّل نمط البيانات المنخفضة وأوقف النسخ الاحتياطي التلقائي للصور وواتساب.",
+  tipConsole: "أجهزة الألعاب والحواسيب الأخرى: أوقف التحديثات التلقائية للألعاب والنظام.",
+  tipRouter: "الراوتر: افتح 192.168.1.1 لمراجعة الأجهزة المتصلة وضبط DNS.",
+  familyDnsOn: "حماية راوتر المنزل: مفعّلة",
+  familyDnsOff: "حماية راوتر المنزل: متوقفة",
+  copyIp: "نسخ العنوان",
+  copied: "تم النسخ",
+  openRouter: "فتح الراوتر",
+  otherDevicesDelta: "استهلكت الأجهزة الأخرى بالمنزل",
+  otherDevicesTotal: "استهلكت الأجهزة الأخرى بالمنزل",
+  sinceLastCheck: "منذ آخر فحص",
+  ofHousehold: "من إجمالي المنزل",
+  strictBudgetHint: "المتبقي أقل من 5 جيجا يومياً: تم خفض الجودة تلقائياً.",
+  lanDnsOffHint: "اختياري: شارك فلتر حجب الإعلانات مع التلفاز والأجهزة الأخرى عبر الشبكة المنزلية فقط.",
+  lanDnsStarting: "جارٍ تشغيل حماية راوتر المنزل...",
+  budgetSafe: "آمن",
+  budgetSlow: "خفّض الاستهلاك",
+  budgetHard: "وفّر بقوة",
+  badIsp: "أدخل قيمة من 0 إلى 100000 جيجا",
+  saved: "تم الحفظ",
+  failed: "فشل التنفيذ",
+  statusSaving: "يوفر الآن",
+  statusPaused: "متوقف للألعاب",
+  statusAttention: "يحتاج إلى مراجعة",
+  adBlockerOn: "مانع الإعلانات مفعّل",
+  adBlockerOff: "مانع الإعلانات متوقف",
+  videoSaverOn: "موفر الفيديو مفعّل",
+  videoSaverOff: "موفر الفيديو متوقف",
+  safeGames: "آمن للألعاب",
+  antivirusOn: "مكافحة الفيروسات نشطة",
+  antivirusOff: "مكافحة الفيروسات متوقفة",
+  badCap: "أدخل قيمة من 0.1 إلى 100000 جيجا",
+  badDay: "أدخل يوماً من 1 إلى 31",
+  svcStopped: "البرنامج متوقف. افتح FiberSaver لبدء التوفير."
+});
+
+I18N["ar-gulf"] = Object.assign({}, I18N["ar-eg"], {
+  connecting: "قاعد يشتغل...",
+  savingsTitle: "وفّرت تقريباً",
+  savingsNote: "هذا مجموع التوفير من حجب الإعلانات وتنظيم الفيديو عشان تكفيك الباقة.",
+  dnsBlocked: "إعلانات محجوبة",
+  videoPaced: "فيديو منظّم",
+  bulkPaced: "تحديثات مهدّاة",
+  live: "الحين",
+  topApps: "أكثر التطبيقات صرفاً",
+  waiting: "ما فيه صرف للحين...",
+  syncIsp: "زامن المزود",
+  boostSavings: "زِد التوفير",
+  savedVsUsed: "الموفّر مقابل المصروف",
+  rateWarming: "قاعد يقيس السرعة...",
+  rateSavedWord: "توفير/دقيقة",
+  rateUsedWord: "صرف/دقيقة",
+  topBurner: "أكثر برنامج يصرف",
+  offWord: "مسكّر",
+  runsOutPrefix: "تخلص بدري",
+  sessionExpired: "خلصت الجلسة. افتح اللوحة مرة ثانية من أيقونة FiberSaver.",
+  renewAria: "يوم تجديد الباقة من 1 إلى 31",
+  ispPlaceholder: "صرف الشركة",
+  familyDnsOn: "حماية راوتر البيت: شغالة",
+  familyDnsOff: "حماية راوتر البيت: مسكّرة",
+  otherDevicesDelta: "باقي أجهزة البيت صرفت",
+  otherDevicesTotal: "باقي أجهزة البيت صرفت",
+  budgetSlow: "هدّ الصرف",
+  budgetHard: "وفّر زيادة",
+  badIsp: "اكتب رقم من 0 إلى 100000 جيجا",
+  saved: "انحفظ تمام",
+  failed: "ما ضبط",
+  statusSaving: "قاعد يوفّر",
+  statusPaused: "موقّف للألعاب",
+  statusAttention: "يحتاج مراجعة",
+  adBlockerOn: "مانع الإعلانات شغال",
+  adBlockerOff: "مانع الإعلانات مسكّر",
+  videoSaverOn: "موفر الفيديو شغال",
+  videoSaverOff: "موفر الفيديو مسكّر",
+  antivirusOff: "الحماية مسكّرة",
+  badCap: "اكتب رقم من 0.1 إلى 100000 جيجا",
+  badDay: "اكتب يوم من 1 إلى 31",
+  svcStopped: "البرنامج مسكّر. افتح FiberSaver عشان يبدأ يوفّر."
+});
+
+I18N["ar-lev"] = Object.assign({}, I18N["ar-eg"], {
+  connecting: "عم يفتح هلق...",
+  savingsTitle: "وفّرت تقريباً",
+  savingsNote: "هاد مجموع التوفير من منع الإعلانات وتنظيم الفيديو مشان تكفيك الباقة.",
+  dnsBlocked: "إعلانات ممنوعة",
+  videoPaced: "فيديو منظّم",
+  bulkPaced: "تحديثات مهدّاة",
+  live: "هلق",
+  topApps: "أكثر التطبيقات عم تصرف",
+  waiting: "لسا ما في صرف...",
+  syncIsp: "زامن الشركة",
+  boostSavings: "قوّي التوفير",
+  savedVsUsed: "الموفّر مقابل الصرف",
+  rateWarming: "عم يقيس السرعة هلق...",
+  rateSavedWord: "توفير/دقيقة",
+  rateUsedWord: "صرف/دقيقة",
+  topBurner: "أكثر تطبيق عم يصرف",
+  offWord: "مطفّي",
+  runsOutPrefix: "بتخلص بكير",
+  sessionExpired: "خلصت الجلسة. ارجع افتح اللوحة من أيقونة FiberSaver.",
+  renewAria: "يوم تجديد الباقة من 1 إلى 31",
+  ispPlaceholder: "صرف الشركة",
+  familyDnsOn: "حماية راوتر البيت: شغالة",
+  familyDnsOff: "حماية راوتر البيت: مطفّية",
+  otherDevicesDelta: "باقي أجهزة البيت صرفت",
+  otherDevicesTotal: "باقي أجهزة البيت صرفت",
+  budgetSlow: "خفف شوي",
+  budgetHard: "وفّر منيح",
+  badIsp: "اكتب رقم من 0 لـ 100000 جيجا",
+  saved: "انحفظ تمام",
+  failed: "ما زبط",
+  statusSaving: "عم يوفّر",
+  statusPaused: "موقف للألعاب",
+  statusAttention: "بده مراجعة",
+  adBlockerOn: "مانع الإعلانات شغال",
+  adBlockerOff: "مانع الإعلانات مطفّي",
+  videoSaverOn: "موفر الفيديو شغال",
+  videoSaverOff: "موفر الفيديو مطفّي",
+  antivirusOff: "الحماية مطفّية",
+  svcStopped: "البرنامج مطفّي. افتح FiberSaver مشان يبلّش يوفّر."
+});
+
+I18N["ar-mag"] = Object.assign({}, I18N["ar-eg"], {
+  connecting: "كيتفتح دابا...",
+  savingsTitle: "وفّرتي تقريباً",
+  savingsNote: "هادا مجموع التوفير من منع الإعلانات وتنظيم الفيديو باش تكفيك الباقة.",
+  dnsBlocked: "إعلانات تمنعات",
+  videoPaced: "فيديو منظّم",
+  bulkPaced: "تحديثات مبطّأة",
+  live: "دابا",
+  topApps: "أكثر التطبيقات كيتسهلكو",
+  waiting: "مازال ما كاين استهلاك...",
+  syncIsp: "زامن الاستهلاك",
+  boostSavings: "زيد التوفير",
+  savedVsUsed: "الموفّر مقابل المستهلك",
+  rateWarming: "كيعبر السرعة دابا...",
+  rateSavedWord: "توفير/دقيقة",
+  rateUsedWord: "استهلاك/دقيقة",
+  topBurner: "أكثر تطبيق كيتسهلك",
+  offWord: "مسدود",
+  runsOutPrefix: "غاتسالي بكري",
+  sessionExpired: "سالات الجلسة. عاود فتح اللوحة من أيقونة FiberSaver.",
+  renewPlaceholder: "نهار التجديد",
+  renewAria: "نهار تجديد الباقة من 1 حتى 31",
+  ispPlaceholder: "استهلاك الشركة",
+  familyTitle: "واي فاي الدار والروتور",
+  familyDnsOn: "حماية روتور الدار: خدامة",
+  familyDnsOff: "حماية روتور الدار: مسدودة",
+  openRouter: "فتح الروتور",
+  otherDevicesDelta: "الأجهزة اللخرى فالدار استهلكات",
+  otherDevicesTotal: "الأجهزة اللخرى فالدار استهلكات",
+  budgetSlow: "نقّص شوية",
+  budgetHard: "وفّر بزاف",
+  badIsp: "كتب رقم من 0 حتى 100000 جيجا",
+  saved: "تسجّل مزيان",
+  failed: "ما نجحش",
+  statusSaving: "كيوفّر",
+  statusPaused: "متوقف للألعاب",
+  statusAttention: "خاصو مراجعة",
+  adBlockerOn: "مانع الإعلانات خدام",
+  adBlockerOff: "مانع الإعلانات مسدود",
+  videoSaverOn: "موفر الفيديو خدام",
+  videoSaverOff: "موفر الفيديو مسدود",
+  antivirusOn: "الحماية خدامة",
+  antivirusOff: "الحماية مسدودة",
+  badCap: "كتب رقم من 0.1 حتى 100000 جيجا",
+  badDay: "كتب نهار من 1 حتى 31",
+  svcStopped: "البرنامج مسدود. فتح FiberSaver باش يبدا يوفّر."
+});
+
+const isAr = () => lang.startsWith("ar");
 let lang = "en";
+try {
+  const savedLang = localStorage.getItem("fs_lang");
+  if (savedLang && I18N[savedLang]) lang = savedLang;
+} catch (_) {}
 let copyTimer = null;
 let pollSeq = 0;
 function applyLang() {
   if (copyTimer) { clearTimeout(copyTimer); copyTimer = null; }
   document.documentElement.lang = lang;
-  document.documentElement.dir = lang === "ar" ? "rtl" : "ltr";
-  const dict = I18N[lang];
+  document.documentElement.dir = isAr() ? "rtl" : "ltr";
+  const dict = I18N[lang] || I18N.en;
   document.querySelectorAll("[data-i18n]").forEach(el => {
     const k = el.getAttribute("data-i18n");
     if (dict[k]) el.textContent = dict[k];
   });
-  const langEl = document.getElementById("langBtn");
-  if (langEl) { langEl.textContent = dict.toggleLabel; langEl.setAttribute("aria-label", dict.langAria); }
+  const langEl = document.getElementById("langSelect");
+  if (langEl) { langEl.value = lang; langEl.setAttribute("aria-label", dict.langAria); }
   const qpEl = document.getElementById("quotaProg");
   if (qpEl) qpEl.setAttribute("aria-label", dict.quotaAria);
   const ttEl = document.getElementById("topTable");
@@ -700,8 +918,11 @@ function applyLang() {
   const ispEl = document.getElementById("ispInput");
   if (ispEl) { ispEl.placeholder = dict.ispPlaceholder; ispEl.setAttribute("aria-label", dict.ispAria); }
 }
-document.getElementById("langBtn").addEventListener("click", () => {
-  lang = lang === "en" ? "ar" : "en";
+document.getElementById("langSelect").addEventListener("change", (ev) => {
+  const next = ev.target.value;
+  if (!I18N[next]) return;
+  lang = next;
+  try { localStorage.setItem("fs_lang", lang); } catch (_) {}
   applyLang();
   poll();
 });
@@ -861,7 +1082,7 @@ async function poll() {
     bar.className = "bar-fill" + (pct >= 90 ? " bad" : pct >= 75 ? " warn" : "");
     document.getElementById("quotaProg").setAttribute("aria-valuenow", String(Math.round(pct)));
     const dayNote = s.renewal_day ? " · " + d.dayWord + " " + s.renewal_day : "";
-    const cycleArrow = lang === "ar" ? " ← " : " → ";
+    const cycleArrow = isAr() ? " ← " : " → ";
     const cEl = document.getElementById("cycleText");
     cEl.textContent = "";
     const cBdi = document.createElement("bdi");
@@ -1062,11 +1283,11 @@ async function poll() {
       for (const r of rows) {
         const tr = document.createElement("tr");
         const name = document.createElement("td");
-        if (lang === "ar" && r.name === "Older closed apps") {
+        if (isAr() && r.name === "Older closed apps") {
           name.textContent = "تطبيقات قديمة اتقفلت";
-        } else if (lang === "ar" && r.name === "unattributed") {
+        } else if (isAr() && r.name === "unattributed") {
           name.textContent = "استهلاك تاني";
-        } else if (lang === "ar" && r.name === "FiberSaver (video proxy)") {
+        } else if (isAr() && r.name === "FiberSaver (video proxy)") {
           name.textContent = "FiberSaver (تنظيم الفيديو)";
         } else {
           name.textContent = r.name;

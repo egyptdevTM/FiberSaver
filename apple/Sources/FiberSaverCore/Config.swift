@@ -75,9 +75,41 @@ public enum SaverProfile: String, CaseIterable, Codable, Sendable, Identifiable 
     }
 }
 
-public enum AppLanguage: String, CaseIterable, Codable, Sendable {
-    case en
-    case ar
+public enum AppLanguage: String, CaseIterable, Codable, Sendable, Identifiable {
+    case en = "en"
+    case arEG = "ar-eg"
+    case arMSA = "ar-msa"
+    case arGulf = "ar-gulf"
+    case arLev = "ar-lev"
+    case arMag = "ar-mag"
+
+    public var id: String { rawValue }
+
+    public var isArabic: Bool { self != .en }
+
+    public var displayName: String {
+        switch self {
+        case .en: return "English"
+        case .arEG: return "العربية · مصر"
+        case .arMSA: return "العربية · فصحى"
+        case .arGulf: return "العربية · خليجي"
+        case .arLev: return "العربية · شامي"
+        case .arMag: return "العربية · مغاربي"
+        }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        let raw = try container.decode(String.self).lowercased()
+        switch raw {
+        case "ar", "ar-eg", "ar_eg": self = .arEG
+        case "ar-msa", "ar-001": self = .arMSA
+        case "ar-gulf", "ar-sa", "ar-ae": self = .arGulf
+        case "ar-lev", "ar-jo", "ar-lb": self = .arLev
+        case "ar-mag", "ar-ma", "ar-dz", "ar-tn": self = .arMag
+        default: self = .en
+        }
+    }
 }
 
 public struct FiberSaverConfig: Codable, Equatable, Sendable {

@@ -33,6 +33,7 @@
 
 ## التوثيق الكامل بالعربي
 - [فهرس التوثيق العربي](docs/ar/README.md)
+- [دليل اللهجات العربية (مصري، فصحى، خليجي، شامي، مغاربي)](docs/ar/dialects.md)
 - [إزاي FiberSaver بيوفّر ويحسب التوفير قصاد الاستهلاك](docs/ar/how_savings_work.md)
 - [إعداد راوتر البيت (WE وفودافون)](docs/ar/router_setup_egypt.md)
 - [نظام التصميم Fiber Prism](docs/ar/DESIGN_SYSTEM.md)

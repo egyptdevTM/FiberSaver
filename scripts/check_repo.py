@@ -330,6 +330,13 @@ def check_docs_localization(root: Path, errors: list[str]) -> None:
         errors.append("missing README.ar.md Arabic README localization")
     if not (root / "docs/ar/README.md").is_file():
         errors.append("missing docs/ar/README.md Arabic docs index")
+    if not (root / "docs/ar/dialects.md").is_file():
+        errors.append("missing docs/ar/dialects.md dialect reference matrix")
+    else:
+        dtxt = (root / "docs/ar/dialects.md").read_text(encoding="utf-8")
+        for code in ("ar-eg", "ar-msa", "ar-gulf", "ar-lev", "ar-mag"):
+            if code not in dtxt:
+                errors.append(f"docs/ar/dialects.md missing dialect code '{code}'")
     for name in en_docs:
         if not (root / "docs" / name).is_file():
             errors.append(f"missing docs/{name}")
@@ -381,6 +388,11 @@ def check_ui_craft(root: Path, errors: list[str]) -> None:
             ("prism-watermark", "Fiber Prism watermark brand signature"),
             ("radial-gradient(", "optical dot-lattice / glow signature"),
             ("repeating-linear-gradient(", "Fiber-Stream optical tick rail"),
+            ("ar-eg", "Egyptian Arabic dialect"),
+            ("ar-msa", "Modern Standard Arabic dialect"),
+            ("ar-gulf", "Gulf Arabic dialect"),
+            ("ar-lev", "Levantine Arabic dialect"),
+            ("ar-mag", "Maghrebi Arabic dialect"),
         ]:
             if req not in txt:
                 errors.append(f"internal/dashboard/ui.html missing {label}")
@@ -422,9 +434,14 @@ def check_ui_craft(root: Path, errors: list[str]) -> None:
             ("monospacedDigit()", "monospacedDigit() numeric alignment"),
             ("rightToLeft", "RTL Arabic layout direction"),
             ("accessibilityReduceMotion", "accessibilityReduceMotion guard"),
+            ("arEG", "Apple Egyptian Arabic dialect"),
+            ("arMSA", "Apple MSA dialect"),
+            ("arGulf", "Apple Gulf Arabic dialect"),
+            ("arLev", "Apple Levantine Arabic dialect"),
+            ("arMag", "Apple Maghrebi Arabic dialect"),
         ]:
-            if req not in atxt:
-                errors.append(f"DashboardView.swift missing {label}")
+            if req not in (atxt + (root / "apple/Sources/FiberSaverCore/Config.swift").read_text(encoding="utf-8")):
+                errors.append(f"Apple app missing {label}")
 
     linux_nb = root / "FiberSaver_Linux_Rust_Build.ipynb"
     if linux_nb.is_file():
@@ -441,6 +458,11 @@ def check_ui_craft(root: Path, errors: list[str]) -> None:
             ("tabular-nums", "tabular-nums numeric alignment"),
             ("statusDot", "live state-driven statusDot element"),
             ('dir="rtl"', "RTL Arabic layout support"),
+            ("ar-eg", "Egyptian Arabic dialect"),
+            ("ar-msa", "Modern Standard Arabic dialect"),
+            ("ar-gulf", "Gulf Arabic dialect"),
+            ("ar-lev", "Levantine Arabic dialect"),
+            ("ar-mag", "Maghrebi Arabic dialect"),
         ]:
             if req not in lsrc:
                 errors.append(f"FiberSaver_Linux_Rust_Build.ipynb missing {label}")
@@ -481,6 +503,12 @@ def check_ui_craft(root: Path, errors: list[str]) -> None:
             ("areAnimatorsEnabled()", "reduced-motion animator guard"),
             ("#14B8A6", "brand teal #14B8A6 token"),
             ("#0F766E", "brand teal #0F766E token"),
+            ("values-ar/strings.xml", "Android MSA strings"),
+            ("values-ar-rEG/strings.xml", "Android Egyptian strings"),
+            ("values-ar-rSA/strings.xml", "Android Gulf strings"),
+            ("values-ar-rJO/strings.xml", "Android Levantine strings"),
+            ("values-ar-rMA/strings.xml", "Android Maghrebi strings"),
+            ("btnLang", "Android dialect picker button"),
         ]:
             if req not in asrc:
                 errors.append(f"FiberSaver_Android_Build.ipynb missing {label}")

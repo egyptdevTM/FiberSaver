@@ -83,7 +83,7 @@ One executable (`FiberSaver.exe`) provides every mode:
 - `internal/core/`: OS-agnostic logic across 25 packages (`accounting`, `appcover`, `autocover`, `bucket`, `budget`, `burst`, `config`, `debuglog`, `dnsfilter`, `dnsproxy`, `etwparse`, `familyguard`, `games`, `hourly`, `lansync`, `ledger`, `listfetch`, `pacproxy`, `policy`, `savings`, `schedule`, `selftest`, `sni`, `tier2`, `updater`; 32 total tested packages including `dashboard`, `ipc`, `service`, `store/sqlite`, `winapi`, and `cmd/fibersaver`).
 - `internal/store/sqlite/`: Pure-Go SQLite WAL (`modernc.org/sqlite`) rollup store.
 - `internal/winapi/`: Win32 adapters (`GetIfTable2`, `GetExtendedTcpTable` service ownership, ETW, dynamic WFP + sublayer, 64-bit registry, `DusmSvc` / `netsh` metering, Chrome/Edge/Brave `ProxySettings`, WinINet `AutoConfigURL`, Firefox `distribution/policies.json`, anti-cheat/launcher detection, safe port-conflict killer, Defender read-only check, Authenticode + PE padding, `runtime.KeepAlive` GC pinning on `LazyProc.Call`, opt-in dynamic `WinDivert 2.2.2` loader with IPv4+IPv6 WAN filter, receive-first shutdown, and compile-time ABI assertions).
-- `docs/`: `how_savings_work.md`, `DESIGN_SYSTEM.md`, `win32_contracts.md`, `tier15_pac_spec.md`, `router_setup_egypt.md`, `release_signing.md`, `THIRD_PARTY_NOTICES.md`, plus full Egyptian Arabic localization in `docs/ar/` and `README.ar.md`.
+- `docs/`: `how_savings_work.md`, `DESIGN_SYSTEM.md`, `win32_contracts.md`, `tier15_pac_spec.md`, `router_setup_egypt.md`, `release_signing.md`, `THIRD_PARTY_NOTICES.md`, plus full Arabic localization (`ar-eg`, `ar-msa`, `ar-gulf`, `ar-lev`, `ar-mag`) in `docs/ar/` (see `docs/ar/dialects.md`) and `README.ar.md`.
 
 ## Build & Quick Start
 ```powershell

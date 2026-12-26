@@ -398,10 +398,22 @@ struct DashboardView: View {
             #endif
             .toolbar {
                 ToolbarItem(placement: .automatic) {
-                    Button(vm.isArabic ? "EN" : "عربي") {
-                        vm.toggleLanguage()
+                    Menu {
+                        ForEach(AppLanguage.allCases) { option in
+                            Button {
+                                vm.setLanguage(option)
+                            } label: {
+                                if vm.config.language == option {
+                                    Label(option.displayName, systemImage: "checkmark")
+                                } else {
+                                    Text(option.displayName)
+                                }
+                            }
+                        }
+                    } label: {
+                        Label(vm.config.language.displayName, systemImage: "globe")
                     }
-                    .accessibilityLabel(vm.isArabic ? "Switch to English" : "Switch to Arabic")
+                    .accessibilityLabel(vm.l10n.language)
                 }
             }
         }

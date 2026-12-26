@@ -29,7 +29,7 @@ final class ShieldViewModel: ObservableObject {
     private var timer: Timer?
 
     var l10n: L10n { L10n(config.language) }
-    var isArabic: Bool { config.language == .ar }
+    var isArabic: Bool { config.language.isArabic }
 
     var statusTitle: String {
         if lastError != nil { return l10n.statusNeedsAttention }
@@ -203,12 +203,12 @@ final class ShieldViewModel: ObservableObject {
     func applyQuotaInputs() {
         guard let cap = Double(capInput.trimmingCharacters(in: .whitespaces)),
               cap.isFinite, cap >= 0.1, cap <= 100_000 else {
-            inputError = isArabic ? "اكتب باقة من 0.1 لـ 100000 جيجا" : "Enter a cap from 0.1 to 100000 GB"
+            inputError = l10n.badCapMsg
             return
         }
         guard let day = Int(renewInput.trimmingCharacters(in: .whitespaces)),
               day >= 1, day <= 31 else {
-            inputError = isArabic ? "اكتب يوم تجديد من 1 لـ 31" : "Enter a renewal day from 1 to 31"
+            inputError = l10n.badDayMsg
             return
         }
         inputError = nil
@@ -220,7 +220,7 @@ final class ShieldViewModel: ObservableObject {
     func syncIspUsage() {
         guard let gb = Double(ispInput.trimmingCharacters(in: .whitespaces)),
               gb.isFinite, gb >= 0, gb <= 100_000 else {
-            inputError = isArabic ? "اكتب استهلاك من 0 لـ 100000 جيجا" : "Enter used GB from 0 to 100000"
+            inputError = l10n.badIspMsg
             return
         }
         inputError = nil
@@ -236,8 +236,12 @@ final class ShieldViewModel: ObservableObject {
         persistAndPushConfig()
     }
 
-    func toggleLanguage() {
-        config.language = (config.language == .en) ? .ar : .en
+    func setLanguage(_ lang: AppLanguage) {
+        config.language = lang
         persistAndPushConfig()
+    }
+
+    func toggleLanguage() {
+        setLanguage(config.language == .en ? .arEG : .en)
     }
 }

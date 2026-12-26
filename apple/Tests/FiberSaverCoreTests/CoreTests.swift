@@ -203,4 +203,19 @@ final class CoreTests: XCTestCase {
         let pruned = try store.pruneOlderThan(dayExclusive: "2026-06-01")
         XCTAssertEqual(pruned, 1)
     }
+
+    func testAllArabicDialectsAndLegacyDecode() throws {
+        XCTAssertEqual(AppLanguage.allCases.count, 6)
+        let decodedLegacy = try JSONDecoder().decode(AppLanguage.self, from: Data(#""ar""#.utf8))
+        XCTAssertEqual(decodedLegacy, .arEG)
+        for lang in AppLanguage.allCases {
+            let l = L10n(lang)
+            XCTAssertFalse(l.statusSaving.isEmpty)
+            XCTAssertFalse(l.statusPaused.isEmpty)
+            XCTAssertFalse(l.pauseForGames.isEmpty)
+            XCTAssertFalse(l.savedVsUsed.isEmpty)
+            XCTAssertFalse(l.badCapMsg.isEmpty)
+            XCTAssertEqual(lang.isArabic, lang != .en)
+        }
+    }
 }
