@@ -7,7 +7,7 @@ and from GitHub Actions (.github/workflows/ci.yml and release.yml).
 Usage:
   python scripts/check_repo.py
   python scripts/check_repo.py --staged
-  python scripts/check_repo.py --expected-version 0.15.6
+  python scripts/check_repo.py --expected-version 0.15.7
 """
 
 from __future__ import annotations
@@ -316,6 +316,138 @@ def check_apple_project(root: Path, errors: list[str]) -> None:
             errors.append("codemagic.yaml missing scripts/check_repo.py gate")
 
 
+def check_ui_craft(root: Path, errors: list[str]) -> None:
+    ds = root / "docs/DESIGN_SYSTEM.md"
+    if not ds.is_file():
+        errors.append("missing docs/DESIGN_SYSTEM.md design system contract")
+    else:
+        dstxt = ds.read_text(encoding="utf-8")
+        if "Motion & Animation Frame Contract" not in dstxt:
+            errors.append("docs/DESIGN_SYSTEM.md missing Motion & Animation Frame Contract")
+        if "Brand-Signature Motif Rule" not in dstxt:
+            errors.append("docs/DESIGN_SYSTEM.md missing Brand-Signature Motif Rule")
+
+    ui = root / "internal/dashboard/ui.html"
+    if ui.is_file():
+        txt = ui.read_text(encoding="utf-8")
+        if re.search(r'<div\s+class="logo"[^>]*>\s*[A-Za-z]\s*</div>', txt):
+            errors.append("internal/dashboard/ui.html reverted to placeholder letter logo box")
+        for req, label in [
+            ("tabular-nums", "tabular-nums numeric alignment"),
+            ("prefers-reduced-motion", "prefers-reduced-motion guard"),
+            ("prefers-color-scheme", "prefers-color-scheme dark mode support"),
+            ('dir="rtl"', "RTL Arabic layout support"),
+            ("focus-visible", "keyboard focus-visible styles"),
+            ("cubic-bezier(0.22, 1, 0.36, 1)", "design system settle easing curve"),
+            ("statusDot", "live state-driven statusDot element"),
+            ("prism-watermark", "Fiber Prism watermark brand signature"),
+            ("radial-gradient(", "optical dot-lattice / glow signature"),
+            ("repeating-linear-gradient(", "Fiber-Stream optical tick rail"),
+        ]:
+            if req not in txt:
+                errors.append(f"internal/dashboard/ui.html missing {label}")
+        # Compositor-only @keyframes guard: forbid animating layout properties.
+        layout_prop_re = re.compile(r"\b(width|height|top|left|right|bottom|margin|padding)\s*:")
+        for m in re.finditer(r"@keyframes\s+([A-Za-z0-9_-]+)\s*\{", txt):
+            kname = m.group(1)
+            start = m.end() - 1
+            depth = 0
+            end = start
+            for i in range(start, len(txt)):
+                if txt[i] == "{":
+                    depth += 1
+                elif txt[i] == "}":
+                    depth -= 1
+                    if depth == 0:
+                        end = i
+                        break
+            block = txt[start:end]
+            lm = layout_prop_re.search(block)
+            if lm:
+                errors.append(
+                    f"internal/dashboard/ui.html @keyframes {kname} animates layout property '{lm.group(1)}' "
+                    "(use transform/opacity only for 60fps frames)"
+                )
+
+    apple_ui = root / "apple/Sources/FiberSaverApp/DashboardView.swift"
+    if apple_ui.is_file():
+        atxt = apple_ui.read_text(encoding="utf-8")
+        for req, label in [
+            ("FiberPrismMark", "FiberPrismMark brand emblem"),
+            ("FiberPrismWatermark", "FiberPrismWatermark hero watermark"),
+            ("FiberLatticeBackground", "FiberLatticeBackground optical dot-lattice canvas"),
+            ("FiberKicker", "FiberKicker diamond marker header"),
+            ("FiberStatusDot", "FiberStatusDot state-driven live beacon"),
+            ("FiberCardModifier", "FiberCardModifier signature card frame"),
+            ("FiberStreamBar", "FiberStreamBar optical progress rail"),
+            ("FiberCardRiseModifier", "FiberCardRiseModifier staggered entrance"),
+            ("monospacedDigit()", "monospacedDigit() numeric alignment"),
+            ("rightToLeft", "RTL Arabic layout direction"),
+            ("accessibilityReduceMotion", "accessibilityReduceMotion guard"),
+        ]:
+            if req not in atxt:
+                errors.append(f"DashboardView.swift missing {label}")
+
+    linux_nb = root / "FiberSaver_Linux_Rust_Build.ipynb"
+    if linux_nb.is_file():
+        lnb = json.loads(linux_nb.read_text(encoding="utf-8"))
+        lsrc = "\n".join("".join(c.get("source", [])) for c in lnb.get("cells", []))
+        for req, label in [
+            ("prism-watermark", "Fiber Prism watermark brand signature"),
+            ("radial-gradient(", "optical dot-lattice / glow signature"),
+            ("repeating-linear-gradient(", "Fiber-Stream optical tick rail"),
+            ("barFlow", "Fiber-Stream barFlow motion keyframe"),
+            ("cubic-bezier(0.22, 1, 0.36, 1)", "design system settle easing curve"),
+            ("prefers-reduced-motion", "prefers-reduced-motion guard"),
+            ("prefers-color-scheme", "prefers-color-scheme dark mode support"),
+            ("tabular-nums", "tabular-nums numeric alignment"),
+            ("statusDot", "live state-driven statusDot element"),
+            ('dir="rtl"', "RTL Arabic layout support"),
+        ]:
+            if req not in lsrc:
+                errors.append(f"FiberSaver_Linux_Rust_Build.ipynb missing {label}")
+        layout_prop_re = re.compile(r"\b(width|height|top|left|right|bottom|margin|padding)\s*:")
+        for m in re.finditer(r"@keyframes\s+([A-Za-z0-9_-]+)\s*\{", lsrc):
+            kname = m.group(1)
+            start = m.end() - 1
+            depth = 0
+            end = start
+            for i in range(start, len(lsrc)):
+                if lsrc[i] == "{":
+                    depth += 1
+                elif lsrc[i] == "}":
+                    depth -= 1
+                    if depth == 0:
+                        end = i
+                        break
+            lm = layout_prop_re.search(lsrc[start:end])
+            if lm:
+                errors.append(
+                    f"FiberSaver_Linux_Rust_Build.ipynb @keyframes {kname} animates layout property '{lm.group(1)}' "
+                    "(use transform/opacity only for 60fps frames)"
+                )
+
+    android_nb = root / "FiberSaver_Android_Build.ipynb"
+    if android_nb.is_file():
+        anb = json.loads(android_nb.read_text(encoding="utf-8"))
+        asrc = "\n".join("".join(c.get("source", [])) for c in anb.get("cells", []))
+        for req, label in [
+            ("ic_fiber_prism", "Fiber Prism emblem drawable"),
+            ("ic_prism_watermark", "Fiber Prism hero watermark drawable"),
+            ("ic_fiber_diamond", "diamond kicker marker drawable"),
+            ("bg_fiber_trace_edge", "fiber-trace top hairline drawable"),
+            ("bg_fiber_rail_track", "Fiber-Stream progress rail track"),
+            ("buildOpticalLatticeDrawable", "optical dot-lattice canvas"),
+            ("viewStatusDot", "live state-driven status dot"),
+            ('android:fontFeatureSettings="tnum"', "tabular numeral alignment"),
+            ("areAnimatorsEnabled()", "reduced-motion animator guard"),
+            ("#14B8A6", "brand teal #14B8A6 token"),
+            ("#0F766E", "brand teal #0F766E token"),
+        ]:
+            if req not in asrc:
+                errors.append(f"FiberSaver_Android_Build.ipynb missing {label}")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="FiberSaver repository integrity guard")
     parser.add_argument("--staged", action="store_true", help="Fast pre-commit check on staged files only")
@@ -334,6 +466,14 @@ def main() -> int:
             check_xml_files(root, errors)
             check_swift_core(root, errors)
             check_apple_project(root, errors)
+        if any(p.relative_to(root).as_posix() in {
+            "internal/dashboard/ui.html",
+            "apple/Sources/FiberSaverApp/DashboardView.swift",
+            "docs/DESIGN_SYSTEM.md",
+            "FiberSaver_Linux_Rust_Build.ipynb",
+            "FiberSaver_Android_Build.ipynb",
+        } for p in staged_files):
+            check_ui_craft(root, errors)
         # Check version parity if any version-bearing file is staged.
         version_files = {
             "internal/service/engine.go",
@@ -353,6 +493,7 @@ def main() -> int:
         check_xml_files(root, errors)
         check_swift_core(root, errors)
         check_apple_project(root, errors)
+        check_ui_craft(root, errors)
         mode = f"full ({len(all_files)} tracked files, version={ver or 'DRIFT'})"
 
     if errors:

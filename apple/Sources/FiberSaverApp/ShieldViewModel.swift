@@ -10,6 +10,7 @@ final class ShieldViewModel: ObservableObject {
     @Published var config: FiberSaverConfig
     @Published var isActive = false
     @Published var lastError: String?
+    @Published var inputError: String?
     @Published var totals = SQLiteStore.Totals(
         rxBytes: 0, txBytes: 0, dnsQueries: 0, dnsBlocked: 0, videoPaced: 0, videoSaved: 0, bulkPaced: 0
     )
@@ -200,17 +201,29 @@ final class ShieldViewModel: ObservableObject {
     }
 
     func applyQuotaInputs() {
-        if let cap = Double(capInput), cap.isFinite, cap >= 0 {
-            config.monthlyCapGB = cap
+        guard let cap = Double(capInput.trimmingCharacters(in: .whitespaces)),
+              cap.isFinite, cap >= 0.1, cap <= 100_000 else {
+            inputError = isArabic ? "اكتب باقة من 0.1 لـ 100000 جيجا" : "Enter a cap from 0.1 to 100000 GB"
+            return
         }
-        if let day = Int(renewInput), day >= 1, day <= 31 {
-            config.renewalDay = day
+        guard let day = Int(renewInput.trimmingCharacters(in: .whitespaces)),
+              day >= 1, day <= 31 else {
+            inputError = isArabic ? "اكتب يوم تجديد من 1 لـ 31" : "Enter a renewal day from 1 to 31"
+            return
         }
+        inputError = nil
+        config.monthlyCapGB = cap
+        config.renewalDay = day
         persistAndPushConfig()
     }
 
     func syncIspUsage() {
-        guard let gb = Double(ispInput), gb.isFinite, gb >= 0 else { return }
+        guard let gb = Double(ispInput.trimmingCharacters(in: .whitespaces)),
+              gb.isFinite, gb >= 0, gb <= 100_000 else {
+            inputError = isArabic ? "اكتب استهلاك من 0 لـ 100000 جيجا" : "Enter used GB from 0 to 100000"
+            return
+        }
+        inputError = nil
         config.ispReportedUsedGB = gb
         let ispBytes = Int64(min(gb * Budget.bytesPerGB, Double(Int64.max / 2)))
         let localUsed = totals.rxBytes + totals.txBytes

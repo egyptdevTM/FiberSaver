@@ -1,6 +1,6 @@
 # Tier 1.5 Driverless ABR Video & Bulk Download Pacing Spec
 
-Status: Implemented in `v0.7` through `v0.15.6`.
+Status: Implemented in `v0.7` through `v0.15.7`.
 
 ## 1. Problem Statement
 With Windows 11 Memory Integrity (HVCI) enabled by default on modern systems, kernel-mode `WinDivert64.sys` cannot load (`ERROR_INVALID_IMAGE_HASH`). Video streaming and silent OS/launcher downloads account for the majority of residential fiber consumption (e.g., 150 GB, 250 GB, and 500 GB monthly caps), so a driverless pacing layer is required alongside Tier 1 policies, DNS filtering, and WFP enforcement.
