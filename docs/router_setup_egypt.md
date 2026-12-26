@@ -1,5 +1,7 @@
 # Whole-Home Router Setup Guide (WE & Vodafone Egypt)
 
+> [العربية (مصر)](ar/router_setup_egypt.md) | **English**
+
 Protect Smart TVs, PlayStation/Xbox consoles, iPhones, and every phone on your home Wi-Fi without installing anything on each device.
 
 > بالعربي (مصر): تقدر تحمي كل أجهزة البيت (التلفزيون الذكي، البلايستيشن، والآيفون) من الإعلانات وتضييع الباقة بخطوة واحدة في إعدادات الراوتر، وتقدر ترجعها تاني في ثانية.

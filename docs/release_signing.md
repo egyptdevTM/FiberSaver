@@ -1,5 +1,7 @@
 # Release Signing, Distribution, and Tier 2 Opt-In Policy
 
+> [العربية (مصر)](ar/release_signing.md) | **English**
+
 ## 1. Windows Code Signing (SignPath Foundation)
 - Sign every inner EXE (`FiberSaver.exe`, recovery helpers) **before** packaging inside Inno Setup 7.
 - Apply an RFC 3161 SHA-256 timestamp and run `signtool verify /pa /all` as a hard CI gate.

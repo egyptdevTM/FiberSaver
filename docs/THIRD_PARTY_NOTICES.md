@@ -1,5 +1,7 @@
 # Third-Party Notices
 
+> [العربية (مصر)](ar/THIRD_PARTY_NOTICES.md) | **English**
+
 FiberSaver is licensed under the Apache-2.0 License.
 
 ## Opt-In Dynamic Dependency: WinDivert 2.2.2 (LGPLv3)

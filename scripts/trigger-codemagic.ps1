@@ -28,14 +28,45 @@ if ($uri.Scheme -ne "https" -or $uri.Host -ne "api.codemagic.io") {
     throw "Refusing to send webhook request to unexpected host: $($uri.Host)"
 }
 
-$body = @{
-    branch     = $Branch
-    workflowId = $WorkflowId
-} | ConvertTo-Json -Compress
+# Codemagic /hooks/<appId> expects a GitHub push webhook payload (not the /builds REST body).
+$head = (git -C $RepoRoot rev-parse HEAD).Trim()
+$prev = (git -C $RepoRoot rev-parse HEAD~1).Trim()
+$msg  = (git -C $RepoRoot log -1 --pretty=%s).Trim()
+$changed = @(git -C $RepoRoot diff --name-only "$prev..$head" | Where-Object { $_.Trim() -ne "" })
+if ($changed.Count -eq 0) {
+    $changed = @("apple/Sources/FiberSaverApp/DashboardView.swift")
+}
 
-Write-Host "Triggering Codemagic workflow '$WorkflowId' on branch '$Branch'..."
-$resp = Invoke-RestMethod -Method Post -Uri $Webhook -ContentType "application/json" -Body $body
-if ($resp -and $resp.buildId) {
+$payload = @{
+    ref        = "refs/heads/$Branch"
+    before     = $prev
+    after      = $head
+    repository = @{
+        name           = "FiberSaver"
+        full_name      = "egyptdevTM/FiberSaver"
+        default_branch = "main"
+        html_url       = "https://github.com/egyptdevTM/FiberSaver"
+        clone_url      = "https://github.com/egyptdevTM/FiberSaver.git"
+        ssh_url        = "git@github.com:egyptdevTM/FiberSaver.git"
+        private        = $false
+        owner          = @{ name = "egyptdevTM"; login = "egyptdevTM" }
+    }
+    pusher      = @{ name = "egyptdevTM" }
+    head_commit = @{ id = $head; message = $msg; added = @(); removed = @(); modified = $changed }
+    commits     = @(@{ id = $head; message = $msg; added = @(); removed = @(); modified = $changed })
+} | ConvertTo-Json -Depth 6 -Compress
+
+$headers = @{
+    "X-GitHub-Event"    = "push"
+    "X-GitHub-Delivery" = [Guid]::NewGuid().ToString()
+    "User-Agent"        = "GitHub-Hookshot/fibersaver"
+}
+
+Write-Host "Sending GitHub push webhook for '$Branch' ($($head.Substring(0, 7))) to Codemagic ($WorkflowId)..."
+$resp = Invoke-RestMethod -Method Post -Uri $Webhook -Headers $headers -ContentType "application/json" -Body $payload
+if ($resp -and $resp.webhookEventId) {
+    Write-Host "Webhook accepted: webhookEventId=$($resp.webhookEventId)"
+} elseif ($resp -and $resp.buildId) {
     Write-Host "Triggered buildId: $($resp.buildId)"
 } else {
     Write-Host "Webhook request accepted."

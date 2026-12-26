@@ -1,5 +1,7 @@
 # Tier 1.5 Driverless ABR Video & Bulk Download Pacing Spec
 
+> [العربية (مصر)](ar/tier15_pac_spec.md) | **English**
+
 Status: Implemented in `v0.7` through `v0.15.7`.
 
 ## 1. Problem Statement

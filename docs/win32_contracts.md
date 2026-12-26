@@ -1,5 +1,7 @@
 # Win32 C-ABI Contracts
 
+> [العربية (مصر)](ar/win32_contracts.md) | **English**
+
 Authoritative references for every Windows structure accessed directly via `unsafe` or `golang.org/x/sys/windows` `LazyDLL`. Never guess struct sizes or offsets from memory. Every struct added to `internal/winapi/` must have compile-time `unsafe.Sizeof` and `unsafe.Offsetof` assertions guarded by `//go:build windows && amd64`.
 
 ## Verified ETW Structures (`evntprov.h`, `relogger.h`, `evntcons.h`)

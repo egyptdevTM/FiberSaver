@@ -1,5 +1,7 @@
 # <img src="assets/fibersaver.svg" width="32" height="32" align="absmiddle" alt="FiberSaver"> FiberSaver
 
+> **English** | [العربية (مصر)](README.ar.md) | [How Savings & Math Work](docs/how_savings_work.md) | [فهرس التوثيق العربي](docs/ar/README.md)
+
 Stretch your home or mobile internet quota on Windows and Android (`v0.15.7`), plus **Linux Preview** (`v0.1.0`, Rust) and **Apple Preview** (`v0.1.0`, Swift, iOS/iPadOS/macOS). No extra drivers in default mode, no spying, no ads, and one click to pause for games or undo everything.
 
 > بالعربي (مصر): برنامج مجاني وخفيف يساعدك تحافظ على باقة النت في البيت أو الموبايل: بيمنع الإعلانات والتتبع، بينظم جودة الفيديو (`480p` للبيت و `360p` للهوت سبوت) وتحديثات البرامج والألعاب عشان الباقة تكمل معاك، وفيه زرار **وقّف للعب** وترجيع كل حاجة زي ما كانت في ثانية.
@@ -38,7 +40,7 @@ Grab `FiberSaver-Linux-Preview-0.1.0-x64.deb`, `FiberSaver-Linux-Preview-0.1.0-x
 ## Apple Preview (Needs Testing, Pure Swift, iOS 16+ / iPadOS / macOS 13+)
 > **Apple Preview:** Early build (`v0.1.0`, zero third-party dependencies) compiled on **Codemagic (`mac_mini_m2`, Xcode `27.2`, Swift `6.4.2`)** via [codemagic.yaml](codemagic.yaml). Artifacts are **unsigned** and **need live macOS/iOS device testing** before daily use.
 
-Grab `FiberSaver-iOS-Preview-0.1.0-unsigned.ipa`, `FiberSaver-macOS-Preview-0.1.0-unsigned.app.zip`, and `SHA256SUMS-apple.txt` from [GitHub Releases](https://github.com/egyptdevTM/FiberSaver/releases/tag/v0.15.7). Source in [apple/](apple/) with XcodeGen (`apple/project.yml`), Codemagic CI ([codemagic.yaml](codemagic.yaml)), and manual backup workflow ([.github/workflows/apple.yml](.github/workflows/apple.yml)). Verified: `10/10` XCTest unit tests, `fibersaver` CLI `selftest OK`, both `.ipa` and `.app.zip` contain embedded `FiberSaverTunnel.appex`. See [apple/README.md](apple/README.md) for signing/sideloading steps and iOS sandbox limits.
+Grab `FiberSaver-iOS-Preview-0.1.0-unsigned.ipa`, `FiberSaver-macOS-Preview-0.1.0-unsigned.app.zip`, `FiberSaver-macOS-CLI-Preview-0.1.0-arm64.tar.gz`, and `SHA256SUMS-apple.txt` from [GitHub Releases](https://github.com/egyptdevTM/FiberSaver/releases/tag/v0.15.7). Source in [apple/](apple/) with XcodeGen (`apple/project.yml`), Codemagic CI ([codemagic.yaml](codemagic.yaml)), and manual backup workflow ([.github/workflows/apple.yml](.github/workflows/apple.yml)). Verified: `10/10` XCTest unit tests, `fibersaver` CLI `selftest OK`, both `.ipa` and `.app.zip` contain embedded `FiberSaverTunnel.appex`. See [apple/README.md](apple/README.md) for signing/sideloading steps and iOS sandbox limits.
 - **Core + CLI (`SwiftPM`):** `FiberSaverCore` (SSRF IPv4+IPv6 guard, HaGeZi/OISD ETag blocklist + `CD=1`/EDNS0/RFC 2308 SOA DNS handling, RFC 8484 DoH, strict `"https://"` `CONNECT` PAC pacer via `NWListener`, Feb 31 budget cycle, hourly sleep-gap drop, Family Mode, honest savings math, system `libsqlite3` WAL store, Darwin `getifaddrs` WAN counter reader) plus `fibersaver` CLI and 10 XCTest unit tests
 - **Tunnel Extension (`NEPacketTunnelProvider`):** Local virtual DNS IP (`198.18.0.2`) + loopback `NEProxySettings` PAC pacing (zero remote VPN routing, zero TLS MITM, bounded for iOS's 50 MB Jetsam limit)
 - **SwiftUI App (`iOS` + `macOS` `MenuBarExtra`):** English + light Egyptian Arabic RTL, **Saved vs Used**, **Pause for Games**, **Boost Savings**, `240p`..`1080p`, **Family Mode**, collapsed **Details**, and honest iOS Low Data Mode / carrier GB guidance
@@ -81,7 +83,7 @@ One executable (`FiberSaver.exe`) provides every mode:
 - `internal/core/`: OS-agnostic logic across 25 packages (`accounting`, `appcover`, `autocover`, `bucket`, `budget`, `burst`, `config`, `debuglog`, `dnsfilter`, `dnsproxy`, `etwparse`, `familyguard`, `games`, `hourly`, `lansync`, `ledger`, `listfetch`, `pacproxy`, `policy`, `savings`, `schedule`, `selftest`, `sni`, `tier2`, `updater`; 32 total tested packages including `dashboard`, `ipc`, `service`, `store/sqlite`, `winapi`, and `cmd/fibersaver`).
 - `internal/store/sqlite/`: Pure-Go SQLite WAL (`modernc.org/sqlite`) rollup store.
 - `internal/winapi/`: Win32 adapters (`GetIfTable2`, `GetExtendedTcpTable` service ownership, ETW, dynamic WFP + sublayer, 64-bit registry, `DusmSvc` / `netsh` metering, Chrome/Edge/Brave `ProxySettings`, WinINet `AutoConfigURL`, Firefox `distribution/policies.json`, anti-cheat/launcher detection, safe port-conflict killer, Defender read-only check, Authenticode + PE padding, `runtime.KeepAlive` GC pinning on `LazyProc.Call`, opt-in dynamic `WinDivert 2.2.2` loader with IPv4+IPv6 WAN filter, receive-first shutdown, and compile-time ABI assertions).
-- `docs/`: `win32_contracts.md`, `tier15_pac_spec.md`, `router_setup_egypt.md`, `release_signing.md`, `THIRD_PARTY_NOTICES.md`.
+- `docs/`: `how_savings_work.md`, `DESIGN_SYSTEM.md`, `win32_contracts.md`, `tier15_pac_spec.md`, `router_setup_egypt.md`, `release_signing.md`, `THIRD_PARTY_NOTICES.md`, plus full Egyptian Arabic localization in `docs/ar/` and `README.ar.md`.
 
 ## Build & Quick Start
 ```powershell

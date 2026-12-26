@@ -1,5 +1,6 @@
 # FiberSaver Design System
 
+> [العربية (مصر)](ar/DESIGN_SYSTEM.md) | **English**
 > Authoritative visual, interaction, and UX craft standard for every FiberSaver surface
 > (Windows tray & dashboard, Android app, Linux Rust dashboard, and Apple SwiftUI app).
 > Every AI agent and contributor must read this file before changing any UI element.

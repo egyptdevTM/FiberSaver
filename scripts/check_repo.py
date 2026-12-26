@@ -316,6 +316,44 @@ def check_apple_project(root: Path, errors: list[str]) -> None:
             errors.append("codemagic.yaml missing scripts/check_repo.py gate")
 
 
+def check_docs_localization(root: Path, errors: list[str]) -> None:
+    en_docs = [
+        "DESIGN_SYSTEM.md",
+        "how_savings_work.md",
+        "release_signing.md",
+        "router_setup_egypt.md",
+        "THIRD_PARTY_NOTICES.md",
+        "tier15_pac_spec.md",
+        "win32_contracts.md",
+    ]
+    if not (root / "README.ar.md").is_file():
+        errors.append("missing README.ar.md Arabic README localization")
+    if not (root / "docs/ar/README.md").is_file():
+        errors.append("missing docs/ar/README.md Arabic docs index")
+    for name in en_docs:
+        if not (root / "docs" / name).is_file():
+            errors.append(f"missing docs/{name}")
+        ar = root / "docs/ar" / name
+        if not ar.is_file():
+            errors.append(f"missing Arabic localization docs/ar/{name}")
+            continue
+        txt = ar.read_text(encoding="utf-8")
+        if 'dir="rtl"' not in txt:
+            errors.append(f"docs/ar/{name} missing dir=\"rtl\" wrapper")
+    # Also enforce hygiene on untracked/new markdown docs during full checks.
+    for p in [root / "README.ar.md", root / "docs/how_savings_work.md"] + sorted((root / "docs/ar").glob("*.md")):
+        if not p.is_file():
+            continue
+        rel = p.relative_to(root).as_posix()
+        txt = p.read_text(encoding="utf-8")
+        if "\u2014" in txt:
+            errors.append(f"em-dash (U+2014) found: {rel}")
+        if "\ufffd" in txt:
+            errors.append(f"replacement char (U+FFFD) found: {rel}")
+        if txt.count("`") % 2 != 0:
+            errors.append(f"odd backtick count in {rel}")
+
+
 def check_ui_craft(root: Path, errors: list[str]) -> None:
     ds = root / "docs/DESIGN_SYSTEM.md"
     if not ds.is_file():
@@ -494,6 +532,7 @@ def main() -> int:
         check_swift_core(root, errors)
         check_apple_project(root, errors)
         check_ui_craft(root, errors)
+        check_docs_localization(root, errors)
         mode = f"full ({len(all_files)} tracked files, version={ver or 'DRIFT'})"
 
     if errors:
