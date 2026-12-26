@@ -500,15 +500,16 @@ struct DashboardView: View {
     private var qualityCard: some View {
         VStack(alignment: .leading, spacing: 8) {
             FiberKicker(title: vm.l10n.videoQuality)
-            HStack(spacing: 6) {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 54), spacing: 6)], spacing: 6) {
                 ForEach(QualityPreset.allCases) { preset in
                     let selected = !vm.config.pauseForGames && QualityPreset.nearest(forMbps: vm.config.videoCapMbps) == preset
-                    Button(preset.rawValue) {
+                    Button(preset.shortLabel) {
                         vm.setQuality(preset)
                     }
                     .buttonStyle(.bordered)
                     .tint(selected ? FiberBrand.accent(scheme) : .secondary)
                     .frame(maxWidth: .infinity)
+                    .accessibilityLabel(preset.rawValue)
                 }
             }
         }

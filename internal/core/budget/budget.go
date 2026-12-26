@@ -18,6 +18,8 @@ const (
 	CapMbps480p  = 2.0
 	CapMbps720p  = 3.5
 	CapMbps1080p = 5.5
+	CapMbps1440p = 12.0 // 2K ABR preset (no savings claimed vs 8.0 Mbps HD baseline)
+	CapMbps2160p = 25.0 // 4K ABR preset (no savings claimed vs 8.0 Mbps HD baseline)
 )
 
 // CommonBundleGB lists popular editable home/mobile quota sizes in GB (no ISP pricing).

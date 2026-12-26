@@ -160,6 +160,8 @@ const (
 	idMenuProfStudy = 1031
 	idMenuProfBal   = 1032
 	idMenuProfMax   = 1033
+	idMenuPAC1440   = 1034
+	idMenuPAC2160   = 1035
 
 	idBtnRefresh = 2001
 	idBtnPause   = 2002
@@ -172,6 +174,8 @@ const (
 	idBtn480     = 2007
 	idBtn720     = 2008
 	idBtn1080    = 2009
+	idBtn1440    = 2016
+	idBtn2160    = 2017
 	idBtnSaveCap = 2010
 	idBtnSaveRen = 2011
 	idBtnRestart = 2012
@@ -1414,9 +1418,9 @@ func (a *trayApp) render(cw, ch int) {
 	a.drawPillButton(idBtnPAC, 188, 353, 146, 30, pacLabel, pacOn, pacWarn, pacDot)
 	a.drawPillButton(idBtnPause, 342, 353, 164, 30, pauseLabel, paused, paused, pauseDot)
 
-	// Video quality segmented selector (5 presets: 240p..1080p)
-	a.drawText(a.scale(34), a.scale(391), a.scale(84), a.scale(26), "Video quality", a.fonts.small, p.textMuted, dtLeft|dtVCenter|dtSingleLine)
-	b.drawRoundRect(a.scale(116), a.scale(391), a.scale(262), a.scale(26), a.scale(7), p.segBg, p.segBg, p.cardBorder, 1.0)
+	// Video quality segmented selector (7 presets: 240p..4K)
+	a.drawText(a.scale(34), a.scale(391), a.scale(48), a.scale(26), "Quality", a.fonts.small, p.textMuted, dtLeft|dtVCenter|dtSingleLine)
+	b.drawRoundRect(a.scale(84), a.scale(391), a.scale(330), a.scale(26), a.scale(7), p.segBg, p.segBg, p.cardBorder, 1.0)
 	curCapMbps := 0.0
 	if st != nil && st.Savings != nil {
 		curCapMbps = st.Savings.VideoCapMbps
@@ -1430,10 +1434,12 @@ func (a *trayApp) render(cw, ch int) {
 		{idBtn360, "360p", pacOn && !paused && curCapMbps > 0.7 && curCapMbps <= 1.2},
 		{idBtn480, "480p", pacOn && !paused && curCapMbps > 1.2 && curCapMbps <= 2.1},
 		{idBtn720, "720p", pacOn && !paused && curCapMbps > 2.1 && curCapMbps <= 3.6},
-		{idBtn1080, "1080p", pacOn && !paused && curCapMbps > 3.6},
+		{idBtn1080, "1080p", pacOn && !paused && curCapMbps > 3.6 && curCapMbps <= 8.0},
+		{idBtn1440, "2K", pacOn && !paused && curCapMbps > 8.0 && curCapMbps <= 16.0},
+		{idBtn2160, "4K", pacOn && !paused && curCapMbps > 16.0},
 	}
 	for i, sg := range segs {
-		sx, sy, sw, sh := a.regBtn(sg.id, 119+i*51, 394, 50, 20)
+		sx, sy, sw, sh := a.regBtn(sg.id, 87+i*46, 394, 45, 20)
 		fg := p.textMuted
 		if sg.sel {
 			b.drawRoundRect(sx, sy, sw, sh, a.scale(5), p.accent, p.accent, rgba{}, 0)
@@ -1455,11 +1461,11 @@ func (a *trayApp) render(cw, ch int) {
 			rateNote = "Game safe: " + strings.Join(st.AntiCheatActive, ", ")
 			rateCol = p.accent
 		} else {
-			rateNote = fmt.Sprintf("%.1f Mbps cap", st.Savings.VideoCapMbps)
+			rateNote = fmt.Sprintf("%.1f Mbps", st.Savings.VideoCapMbps)
 			rateCol = p.textMuted
 		}
 	}
-	a.drawText(a.scale(384), a.scale(391), a.scale(122), a.scale(26), rateNote, a.fonts.small, rateCol, dtRight|dtVCenter|dtSingleLine|dtEndEllipsis)
+	a.drawText(a.scale(418), a.scale(391), a.scale(88), a.scale(26), rateNote, a.fonts.small, rateCol, dtRight|dtVCenter|dtSingleLine|dtEndEllipsis)
 
 	// 5. Top Apps Card
 	a.drawCard(18, 436, 504, 96, false)
@@ -1678,7 +1684,7 @@ func (a *trayApp) showContextMenu() {
 	_, _, _ = procAppendMenuW.Call(menu, pacFlags, idMenuPAC, uintptr(unsafe.Pointer(utf16Ptr("Video Saver"))))
 	_, _, _ = procAppendMenuW.Call(menu, quicFlags, idMenuQUIC, uintptr(unsafe.Pointer(utf16Ptr("QUIC Guard"))))
 	if a.lastStatus != nil && a.lastStatus.PACActive {
-		var f240, f360, f480, f720, f1080 uintptr = mfString, mfString, mfString, mfString, mfString
+		var f240, f360, f480, f720, f1080, f1440, f2160 uintptr = mfString, mfString, mfString, mfString, mfString, mfString, mfString
 		if !a.lastStatus.PauseForGames && a.lastStatus.Savings != nil {
 			c := a.lastStatus.Savings.VideoCapMbps
 			switch {
@@ -1690,8 +1696,12 @@ func (a *trayApp) showContextMenu() {
 				f480 |= mfChecked
 			case c <= 3.6:
 				f720 |= mfChecked
-			default:
+			case c <= 8.0:
 				f1080 |= mfChecked
+			case c <= 16.0:
+				f1440 |= mfChecked
+			default:
+				f2160 |= mfChecked
 			}
 		}
 		_, _, _ = procAppendMenuW.Call(menu, f240, idMenuPAC240, uintptr(unsafe.Pointer(utf16Ptr("  Video: 240p (0.5 Mbps)"))))
@@ -1699,6 +1709,8 @@ func (a *trayApp) showContextMenu() {
 		_, _, _ = procAppendMenuW.Call(menu, f480, idMenuPAC480, uintptr(unsafe.Pointer(utf16Ptr("  Video: 480p (2.0 Mbps)"))))
 		_, _, _ = procAppendMenuW.Call(menu, f720, idMenuPAC720, uintptr(unsafe.Pointer(utf16Ptr("  Video: 720p (3.5 Mbps)"))))
 		_, _, _ = procAppendMenuW.Call(menu, f1080, idMenuPAC1080, uintptr(unsafe.Pointer(utf16Ptr("  Video: 1080p (5.5 Mbps)"))))
+		_, _, _ = procAppendMenuW.Call(menu, f1440, idMenuPAC1440, uintptr(unsafe.Pointer(utf16Ptr("  Video: 2K / 1440p (12.0 Mbps)"))))
+		_, _, _ = procAppendMenuW.Call(menu, f2160, idMenuPAC2160, uintptr(unsafe.Pointer(utf16Ptr("  Video: 4K / 2160p (25.0 Mbps)"))))
 	}
 	socFlags := uintptr(mfString)
 	autoQFlags := uintptr(mfString)
@@ -1879,6 +1891,10 @@ func (a *trayApp) handleCommand(id int) {
 		a.sendAction(ipc.Request{Cmd: "set_pac_cap", Mbps: 3.5}, false, "Updating video cap...", "Video cap: 720p")
 	case idMenuPAC1080, idBtn1080:
 		a.sendAction(ipc.Request{Cmd: "set_pac_cap", Mbps: 5.5}, false, "Updating video cap...", "Video cap: 1080p")
+	case idMenuPAC1440, idBtn1440:
+		a.sendAction(ipc.Request{Cmd: "set_pac_cap", Mbps: 12.0}, false, "Updating video cap...", "Video cap: 2K (1440p)")
+	case idMenuPAC2160, idBtn2160:
+		a.sendAction(ipc.Request{Cmd: "set_pac_cap", Mbps: 25.0}, false, "Updating video cap...", "Video cap: 4K (2160p)")
 	case idBtnSaveCap:
 		a.saveCapFromEdit()
 	case idBtnSaveRen:

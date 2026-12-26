@@ -28,6 +28,8 @@ const (
 	CapMbps480p        = 2.0
 	CapMbps720p        = 3.5
 	CapMbps1080p       = 5.5
+	CapMbps1440p       = 12.0 // 2K preset
+	CapMbps2160p       = 25.0 // 4K preset
 	chunkBytes         = 8 * 1024
 	maxConcurrentConn  = 64
 )

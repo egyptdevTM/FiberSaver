@@ -20,7 +20,9 @@ FiberSaver is built on one promise: **never fake savings numbers.** Every screen
    - `360p`: `1.0 Mbps` (mobile hotspot/tether default, or under `5 GB/day` left)
    - `480p`: `2.0 Mbps` (`max-saver` home fiber default)
    - `720p`: `3.5 Mbps`
-   - `1080p`: `5.5 Mbps`
+   - `1080p`: `5.5 Mbps` (`6.0 Mbps` on Apple)
+   - `1440p` (2K): `12.0 Mbps` (smooth 2K; `0 B` claimed as saved vs the `8.0 Mbps` HD baseline)
+   - `2160p` (4K): `25.0 Mbps` (smooth 4K; `0 B` claimed as saved vs the `8.0 Mbps` HD baseline)
 
 3. **Separate Background Update Lane (`BulkCapMbps`):**
    Windows Update, Microsoft Store, Chrome updates, Steam, Epic Games, and Battle.net download huge patches silently in the background. FiberSaver puts those CDNs on a separate lane (`8.0 Mbps` on home fiber, `3.0 Mbps` on hotspot, `100.0 Mbps` during **Pause for Games**) so updates stay calm without starving your video playback.

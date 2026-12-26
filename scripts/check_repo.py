@@ -509,6 +509,8 @@ def check_ui_craft(root: Path, errors: list[str]) -> None:
             ("values-ar-rJO/strings.xml", "Android Levantine strings"),
             ("values-ar-rMA/strings.xml", "Android Maghrebi strings"),
             ("btnLang", "Android dialect picker button"),
+            ("btn1440p", "Android 2K/1440p quality button"),
+            ("btn2160p", "Android 4K/2160p quality button"),
         ]:
             if req not in asrc:
                 errors.append(f"FiberSaver_Android_Build.ipynb missing {label}")

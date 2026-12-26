@@ -17,6 +17,8 @@ func TestQueueBytes(t *testing.T) {
 		{"480p 2.0 Mbps", 2_000_000, DefaultMTU, 15_000},
 		{"720p 3.5 Mbps", 3_500_000, DefaultMTU, 26_250},
 		{"1080p 5.5 Mbps", 5_500_000, DefaultMTU, 41_250},
+		{"1440p 12.0 Mbps", 12_000_000, DefaultMTU, 90_000},
+		{"2160p 25.0 Mbps", 25_000_000, DefaultMTU, 187_500},
 		{"100 Mbps", 100_000_000, DefaultMTU, 750_000},
 	}
 

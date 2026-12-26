@@ -17,8 +17,18 @@ public enum QualityPreset: String, CaseIterable, Codable, Sendable, Identifiable
     case p480 = "480p"
     case p720 = "720p"
     case p1080 = "1080p"
+    case p1440 = "1440p"
+    case p2160 = "2160p"
 
     public var id: String { rawValue }
+
+    public var shortLabel: String {
+        switch self {
+        case .p1440: return "2K"
+        case .p2160: return "4K"
+        default: return rawValue
+        }
+    }
 
     public var mbps: Double {
         switch self {
@@ -27,6 +37,8 @@ public enum QualityPreset: String, CaseIterable, Codable, Sendable, Identifiable
         case .p480: return 2.0
         case .p720: return 3.5
         case .p1080: return 6.0
+        case .p1440: return 12.0
+        case .p2160: return 25.0
         }
     }
 
@@ -36,7 +48,9 @@ public enum QualityPreset: String, CaseIterable, Codable, Sendable, Identifiable
         if value <= 1.5 { return .p360 }
         if value <= 2.75 { return .p480 }
         if value <= 4.75 { return .p720 }
-        return .p1080
+        if value <= 9.0 { return .p1080 }
+        if value <= 18.0 { return .p1440 }
+        return .p2160
     }
 }
 

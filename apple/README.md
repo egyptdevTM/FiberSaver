@@ -13,7 +13,7 @@
   - `InterfaceStats.swift`: Darwin `getifaddrs` hardware WAN counter reader (skips `lo`, `utun`, `awdl`, `llw`, `bridge`, `vmnet`)
   - `Localization.swift`: English and light Egyptian Arabic RTL strings
 - **`Sources/FiberSaverTunnel/`:** `NEPacketTunnelProvider` extension routing only the virtual DNS IP (`198.18.0.2`) into `packetFlow` plus loopback `NEProxySettings` PAC pacing (zero remote VPN routing, zero TLS MITM, designed to stay under iOS's 50 MB Jetsam limit).
-- **`Sources/FiberSaverApp/`:** Multiplatform SwiftUI app (iOS `NavigationStack` + macOS `MenuBarExtra` tray) with **Saved vs Used**, **Pause for Games**, **Boost Savings**, `240p`..`1080p` picker, **Family Mode** (`http://192.168.1.1`), EN/Arabic RTL toggle, and collapsed **Details**.
+- **`Sources/FiberSaverApp/`:** Multiplatform SwiftUI app (iOS `NavigationStack` + macOS `MenuBarExtra` tray) with **Saved vs Used**, **Pause for Games**, **Boost Savings**, `240p`..`4K` (`1440p` / `2160p`) picker, **Family Mode** (`http://192.168.1.1`), EN + 5 Arabic dialects RTL menu, and collapsed **Details**.
 - **`Sources/fibersaver-cli/`:** Standalone macOS CLI (`version`, `selftest`, `status`, `pac-print`, `dns-check`, `interfaces`).
 - **`Tests/FiberSaverCoreTests/`:** 10 XCTest unit tests covering SSRF, DNS wire/SOA/`CD=1`, PAC `"https://"`, cycle clamping, hourly sleep-gap drop, Family Mode, savings honesty, interface filtering, and SQLite WAL.
 

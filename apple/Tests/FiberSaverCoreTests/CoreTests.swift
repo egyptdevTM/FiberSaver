@@ -218,4 +218,15 @@ final class CoreTests: XCTestCase {
             XCTAssertEqual(lang.isArabic, lang != .en)
         }
     }
+
+    func test2KAnd4KPresetsAndHonestSavings() {
+        XCTAssertEqual(QualityPreset.p1440.mbps, 12.0)
+        XCTAssertEqual(QualityPreset.p2160.mbps, 25.0)
+        XCTAssertEqual(QualityPreset.nearest(forMbps: 12.0), .p1440)
+        XCTAssertEqual(QualityPreset.nearest(forMbps: 25.0), .p2160)
+        XCTAssertEqual(QualityPreset.p1440.shortLabel, "2K")
+        XCTAssertEqual(QualityPreset.p2160.shortLabel, "4K")
+        XCTAssertEqual(SavingsEstimator.estimateVideoSavedBytes(pacedBytes: 1_000_000_000, activeCapMbps: 12.0), 0)
+        XCTAssertEqual(SavingsEstimator.estimateVideoSavedBytes(pacedBytes: 1_000_000_000, activeCapMbps: 25.0), 0)
+    }
 }
