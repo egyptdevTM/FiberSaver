@@ -933,7 +933,10 @@ func (e *Engine) handleIPCWithAuth(req ipc.Request, callerAdmin bool) ipc.Respon
 		e.hourlyGuard = hourly.NewGuard()
 		e.hourlyMu.Unlock()
 		if e.store != nil {
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			if e.store == nil {
+			return ipc.Response{OK: false, Error: "usage store unavailable"}
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			total, tErr := e.store.TotalBetween(ctx, win.Start, win.End)
 			if tErr == nil {
 				usedNow = total
@@ -1055,9 +1058,15 @@ func (e *Engine) handleIPCWithAuth(req ipc.Request, callerAdmin bool) ipc.Respon
 			if cfgCopy.DNSEnabled {
 				newSrv, dErr := dnsFac(cfgCopy)
 				if dErr != nil {
+					if prevCfg.DNSEnabled {
+						if restoreSrv, rErr := dnsFac(prevCfg); rErr == nil {
+							_ = e.startDNS(runCtx, restoreSrv)
+						}
+					}
 					_ = config.Save(cfgPath, prevCfg)
 					e.cfgMu.Unlock()
 					e.setCompError("lan_dns", fmt.Sprintf("LAN DNS proxy init failed: %v", dErr))
+					e.syncDoTGuard()
 					return ipc.Response{OK: false, Error: fmt.Sprintf("init LAN DNS proxy: %v", dErr)}
 				}
 				if sErr := e.startDNS(runCtx, newSrv); sErr != nil {
@@ -1349,6 +1358,7 @@ func (e *Engine) handleIPCWithAuth(req ipc.Request, callerAdmin bool) ipc.Respon
 			}
 		}
 		e.hourlyMu.Lock()
+		prevHourly := e.hourlyStatus
 		if e.hourlyGuard != nil {
 			_, effHourly := autocover.AutoTightenTargets(tierNow, cfgCopy.PACCapMbps, cfgCopy.HourlyCapGB)
 			hSt := e.hourlyGuard.Record(time.Now().UTC(), usedNow, effHourly, "")
@@ -1362,7 +1372,15 @@ func (e *Engine) handleIPCWithAuth(req ipc.Request, callerAdmin bool) ipc.Respon
 				_ = config.Save(filepath.Join(prevCfg.DataDir, "config.json"), prevCfg)
 				e.mu.Lock()
 				e.cfg = prevCfg
+				e.hourlyStatus = prevHourly
 				e.mu.Unlock()
+				if dnsSrv != nil {
+					if prevCfg.StudyMode && !paused {
+						dnsSrv.SetExtraBlocked(dnsfilter.StudyModeDomains)
+					} else {
+						dnsSrv.SetExtraBlocked(nil)
+					}
+				}
 				if prevCfg.PACEnabled {
 					_ = e.restorePAC(prevCfg)
 				}
@@ -1388,6 +1406,9 @@ func (e *Engine) handleIPCWithAuth(req ipc.Request, callerAdmin bool) ipc.Respon
 		win, err := ledger.MonthlyCycle(now, renewalDay)
 		if err != nil {
 			return ipc.Response{OK: false, Error: err.Error()}
+		}
+		if e.store == nil {
+			return ipc.Response{OK: false, Error: "usage store unavailable"}
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
@@ -1484,8 +1505,16 @@ func (e *Engine) startDNS(parent context.Context, dnsSrv *dnsproxy.Proxy) error 
 	udpReady := make(chan string, 1)
 	tcpReady := make(chan string, 1)
 	errCh := make(chan error, 2)
-	go func() { errCh <- dnsSrv.Serve(ctx, udpReady) }()
-	go func() { errCh <- dnsSrv.ServeTCP(ctx, tcpReady) }()
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		errCh <- dnsSrv.Serve(ctx, udpReady)
+	}()
+	go func() {
+		defer wg.Done()
+		errCh <- dnsSrv.ServeTCP(ctx, tcpReady)
+	}()
 
 	timer := time.NewTimer(600 * time.Millisecond)
 	defer timer.Stop()
@@ -1518,6 +1547,13 @@ done:
 			e.setCompErrorLocked("dns", fmt.Sprintf("DNS proxy bind failed (port 53 in use?): %v", bindErr))
 		}
 		e.mu.Unlock()
+		// Wait briefly for both sockets to close so an immediate fallback bind never hits EADDRINUSE.
+		waitDone := make(chan struct{})
+		go func() { wg.Wait(); close(waitDone) }()
+		select {
+		case <-waitDone:
+		case <-time.After(1500 * time.Millisecond):
+		}
 		close(done)
 		return bindErr
 	}
@@ -2184,15 +2220,19 @@ func (e *Engine) takeSnapshot(ctx context.Context) {
 	if cycleKey != "" {
 		e.mu.Lock()
 		needLoadSav := !e.loadedSavings
-		e.loadedSavings = true
 		dnsSrv := e.dns
 		pacSrv := e.pac
 		prevSavJSON := e.lastSavedSavJSON
 		e.mu.Unlock()
 		if needLoadSav {
-			if raw, ok, gErr := e.store.GetMeta(ctx, metaSavingsCycle); gErr == nil && ok && raw != "" {
-				_ = e.savings.LoadJSON(raw, cycleKey)
-				prevSavJSON = raw
+			if raw, ok, gErr := e.store.GetMeta(ctx, metaSavingsCycle); gErr == nil {
+				if ok && raw != "" {
+					_ = e.savings.LoadJSON(raw, cycleKey)
+					prevSavJSON = raw
+				}
+				e.mu.Lock()
+				e.loadedSavings = true
+				e.mu.Unlock()
 			}
 		}
 		e.savings.RollCycle(cycleKey)

@@ -57,7 +57,18 @@ public final class DohClient: @unchecked Sendable {
                     markCooldown(key, seconds: 10)
                     continue
                 }
-                return Array(data)
+                let bytes = Array(data)
+                if !DnsPacket.isResponse(bytes) {
+                    markCooldown(key, seconds: 10)
+                    continue
+                }
+                if let q = DnsPacket.parseQuery(queryBytes),
+                   !DnsPacket.responseMatchesQuestion(bytes, name: q.name, qtype: q.qtype)
+                {
+                    markCooldown(key, seconds: 10)
+                    continue
+                }
+                return bytes
             } catch {
                 markCooldown(key, seconds: 10)
             }

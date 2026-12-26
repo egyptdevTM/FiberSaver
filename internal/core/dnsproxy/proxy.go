@@ -338,9 +338,7 @@ func (p *Proxy) handleTCPConn(ctx context.Context, conn net.Conn) {
 		return
 	}
 	dl := p.connDeadline(ctx)
-	_ = conn.SetDeadline(dl)
-	qCtx, qCancel := context.WithDeadline(ctx, dl)
-	defer qCancel()
+	_ = conn.SetReadDeadline(dl)
 
 	var lenBuf [2]byte
 	if _, err := io.ReadFull(conn, lenBuf[:]); err != nil {
@@ -357,12 +355,20 @@ func (p *Proxy) handleTCPConn(ctx context.Context, conn net.Conn) {
 		p.errCount.Add(1)
 		return
 	}
+	// Give TCP DNS its own failover budget across upstreams + emergency fallback (matches UDP).
+	failoverBudget := 3 * p.cfg.Timeout
+	if failoverBudget < 8*time.Second {
+		failoverBudget = 8 * time.Second
+	}
+	qCtx, qCancel := context.WithTimeout(ctx, failoverBudget)
+	defer qCancel()
 	p.queries.Add(1)
 	resp := p.ProcessQuery(qCtx, req)
 	if len(resp) == 0 || len(resp) > 65535 {
 		p.errCount.Add(1)
 		return
 	}
+	_ = conn.SetWriteDeadline(time.Now().Add(p.cfg.Timeout))
 	// Combine 2-byte length prefix + response into a single write to avoid Nagle delay.
 	frame := make([]byte, 2+len(resp))
 	binary.BigEndian.PutUint16(frame[:2], uint16(len(resp)))
@@ -574,6 +580,13 @@ func (p *Proxy) forwardFailOpen(ctx context.Context, req []byte, qEnd int, domai
 			}
 			cancel()
 			if err == nil && len(resp) >= dnsHeaderLen {
+				if binary.BigEndian.Uint16(req[4:6]) == 1 {
+					qt := parseQuestionType(req, qEnd)
+					qc := parseQuestionClass(req, qEnd)
+					if !matchesEchoedQuestion(resp, domain, qt, qc) {
+						continue
+					}
+				}
 				p.recordAnswers(resp, domain, time.Now().UTC())
 				return resp
 			}

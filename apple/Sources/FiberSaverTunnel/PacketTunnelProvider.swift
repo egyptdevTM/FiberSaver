@@ -1,7 +1,7 @@
 #if canImport(NetworkExtension)
 import Foundation
 import Darwin
-import NetworkExtension
+@preconcurrency import NetworkExtension
 import FiberSaverCore
 
 public final class PacketTunnelProvider: NEPacketTunnelProvider {
@@ -30,6 +30,9 @@ public final class PacketTunnelProvider: NEPacketTunnelProvider {
             config = loaded
         }
         store = try? SQLiteStore(url: FiberSaverConfig.defaultDatabaseURL())
+        if let cutoff = Calendar(identifier: .gregorian).date(byAdding: .day, value: -90, to: Date()) {
+            _ = try? store?.pruneOlderThan(dayExclusive: SQLiteStore.dayKey(cutoff))
+        }
 
         let listURL = cfgURL.deletingLastPathComponent().appendingPathComponent("blocklist.txt")
         let metaURL = cfgURL.deletingLastPathComponent().appendingPathComponent("blocklist-meta.json")
@@ -104,13 +107,16 @@ public final class PacketTunnelProvider: NEPacketTunnelProvider {
                 return
             }
             if let err {
-                self.pacServer?.stop()
+                self.stateLock.lock()
+                let p = self.pacServer
                 self.pacServer = nil
+                self.stateLock.unlock()
+                p?.stop()
                 completionHandler(err)
                 return
             }
             self.startStatsTimer()
-            if self.config.dnsEnabled {
+            if self.currentConfig().dnsEnabled {
                 self.readPacketsLoop()
             }
             completionHandler(nil)
@@ -143,12 +149,18 @@ public final class PacketTunnelProvider: NEPacketTunnelProvider {
 
     public override func stopTunnel(with reason: NEProviderStopReason, completionHandler: @escaping () -> Void) {
         setStopping(true)
-        statsTimer?.cancel()
+        stateLock.lock()
+        let t = statsTimer
         statsTimer = nil
+        stateLock.unlock()
+        t?.cancel()
         flushStats()
         store?.checkpointIfLarge()
-        pacServer?.stop()
+        stateLock.lock()
+        let p = pacServer
         pacServer = nil
+        stateLock.unlock()
+        p?.stop()
         completionHandler()
     }
 
@@ -167,7 +179,10 @@ public final class PacketTunnelProvider: NEPacketTunnelProvider {
                 hourlyBrake: false
             )
             let effectiveBulk = next.pauseForGames ? 100.0 : next.bulkCapMbps
-            pacServer?.updateCaps(videoMbps: effectiveVideo, bulkMbps: effectiveBulk, customHosts: next.customVideoDomains)
+            stateLock.lock()
+            let p = pacServer
+            stateLock.unlock()
+            p?.updateCaps(videoMbps: effectiveVideo, bulkMbps: effectiveBulk, customHosts: next.customVideoDomains)
         }
         let ack = Data("{\"ok\":true}".utf8)
         completionHandler?(ack)
@@ -180,7 +195,9 @@ public final class PacketTunnelProvider: NEPacketTunnelProvider {
             self?.flushStats()
         }
         timer.resume()
+        stateLock.lock()
         statsTimer = timer
+        stateLock.unlock()
     }
 
     private func flushStats() {

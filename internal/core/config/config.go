@@ -7,6 +7,7 @@ import (
 	"io"
 	"math"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -162,7 +163,7 @@ func (c Config) Validate() error {
 	if strings.TrimSpace(c.DataDir) == "" {
 		return fmt.Errorf("data_dir must not be empty")
 	}
-	if math.IsNaN(c.CapGB) || math.IsInf(c.CapGB, 0) || c.CapGB <= 0 || c.CapGB > 100000 {
+	if math.IsNaN(c.CapGB) || math.IsInf(c.CapGB, 0) || c.CapGB <= 0 || c.CapGB > 100000 || c.CapBytes() <= 0 {
 		return fmt.Errorf("cap_gb must be a finite number between 0 and 100000, got %v", c.CapGB)
 	}
 	if c.RenewalDay < 1 || c.RenewalDay > 31 {
@@ -190,7 +191,7 @@ func (c Config) Validate() error {
 		if hLow == "localhost" || strings.HasSuffix(hLow, ".localhost") {
 			return fmt.Errorf("lan_dns_enabled requires non-loopback dns_listen_addr, got %q", c.DNSListenAddr)
 		}
-		if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+		if ip, err := netip.ParseAddr(host); err == nil && ip.Unmap().IsLoopback() {
 			return fmt.Errorf("lan_dns_enabled requires non-loopback dns_listen_addr, got %q", c.DNSListenAddr)
 		}
 	}

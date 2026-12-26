@@ -37,19 +37,31 @@ const (
 // WinDivertDefaultWANFilter excludes loopback, impostor, RFC 1918 IPv4 LAN,
 // link-local (169.254/16), multicast (224/4), limited broadcast,
 // IPv6 loopback (::1), ULA (fc00::/7), link-local (fe80::/10), and multicast (ff00::/8).
+// Exclusions are gated on direction so NAT'd inbound WAN downloads (DstAddr = RFC 1918) are still captured.
 const WinDivertDefaultWANFilter = "!loopback and !impostor and (" +
-	"(ip and " +
+	"(ip and ((outbound and " +
 	"(ip.DstAddr < 10.0.0.0 or ip.DstAddr > 10.255.255.255) and " +
 	"(ip.DstAddr < 172.16.0.0 or ip.DstAddr > 172.31.255.255) and " +
 	"(ip.DstAddr < 192.168.0.0 or ip.DstAddr > 192.168.255.255) and " +
 	"(ip.DstAddr < 127.0.0.0 or ip.DstAddr > 127.255.255.255) and " +
 	"(ip.DstAddr < 169.254.0.0 or ip.DstAddr > 169.254.255.255) and " +
 	"(ip.DstAddr < 224.0.0.0 or ip.DstAddr > 239.255.255.255) and " +
-	"ip.DstAddr != 255.255.255.255) or " +
-	"(ipv6 and ipv6.DstAddr != ::1 and " +
+	"ip.DstAddr != 255.255.255.255) or (inbound and " +
+	"(ip.SrcAddr < 10.0.0.0 or ip.SrcAddr > 10.255.255.255) and " +
+	"(ip.SrcAddr < 172.16.0.0 or ip.SrcAddr > 172.31.255.255) and " +
+	"(ip.SrcAddr < 192.168.0.0 or ip.SrcAddr > 192.168.255.255) and " +
+	"(ip.SrcAddr < 127.0.0.0 or ip.SrcAddr > 127.255.255.255) and " +
+	"(ip.SrcAddr < 169.254.0.0 or ip.SrcAddr > 169.254.255.255) and " +
+	"(ip.SrcAddr < 224.0.0.0 or ip.SrcAddr > 239.255.255.255) and " +
+	"ip.SrcAddr != 255.255.255.255))) or " +
+	"(ipv6 and ((outbound and ipv6.DstAddr != ::1 and " +
 	"(ipv6.DstAddr < fc00:: or ipv6.DstAddr > fdff:ffff:ffff:ffff:ffff:ffff:ffff:ffff) and " +
 	"(ipv6.DstAddr < fe80:: or ipv6.DstAddr > febf:ffff:ffff:ffff:ffff:ffff:ffff:ffff) and " +
-	"(ipv6.DstAddr < ff00:: or ipv6.DstAddr > ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff))" +
+	"(ipv6.DstAddr < ff00:: or ipv6.DstAddr > ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff)) or " +
+	"(inbound and ipv6.SrcAddr != ::1 and " +
+	"(ipv6.SrcAddr < fc00:: or ipv6.SrcAddr > fdff:ffff:ffff:ffff:ffff:ffff:ffff:ffff) and " +
+	"(ipv6.SrcAddr < fe80:: or ipv6.SrcAddr > febf:ffff:ffff:ffff:ffff:ffff:ffff:ffff) and " +
+	"(ipv6.SrcAddr < ff00:: or ipv6.SrcAddr > ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff))))" +
 	")"
 
 // Verified bit position of WINDIVERT_ADDRESS.Outbound from windivert.h v2.2.2 (Layer:8, Event:8, Sniffed:1, Outbound:1).

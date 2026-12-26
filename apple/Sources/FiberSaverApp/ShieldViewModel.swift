@@ -26,7 +26,7 @@ final class ShieldViewModel: ObservableObject {
     private let configURL = FiberSaverConfig.defaultConfigURL()
     private let store: SQLiteStore?
     private let estimator = SavingsEstimator()
-    private var timer: Timer?
+    nonisolated(unsafe) private var timer: Timer?
 
     var l10n: L10n { L10n(config.language) }
     var isArabic: Bool { config.language.isArabic }
@@ -62,17 +62,21 @@ final class ShieldViewModel: ObservableObject {
         timer?.invalidate()
     }
 
+    private func currentLocalUsedBytes(totals t: SQLiteStore.Totals) -> Int64 {
+        #if os(macOS)
+        let hw = InterfaceStats.readHardwareTotals()
+        return max(t.rxBytes + t.txBytes, Int64(min(hw.rxBytes + hw.txBytes, UInt64(Int64.max / 2))))
+        #else
+        return t.rxBytes + t.txBytes
+        #endif
+    }
+
     func refreshStats() {
         let bounds = Budget.cycleBounds(now: Date(), renewalDay: config.renewalDay)
         let startDay = SQLiteStore.dayKey(bounds.start)
         let t = (try? store?.sumSince(dayInclusive: startDay)) ?? totals
         totals = t
-        #if os(macOS)
-        let hw = InterfaceStats.readHardwareTotals()
-        let localUsed = max(t.rxBytes + t.txBytes, Int64(min(hw.rxBytes + hw.txBytes, UInt64(Int64.max / 2))))
-        #else
-        let localUsed = t.rxBytes + t.txBytes
-        #endif
+        let localUsed = currentLocalUsedBytes(totals: t)
         let p = Budget.evaluate(
             now: Date(),
             monthlyCapGB: config.monthlyCapGB,
@@ -114,7 +118,7 @@ final class ShieldViewModel: ObservableObject {
         #if canImport(NetworkExtension)
         guard let data = try? JSONEncoder().encode(config) else { return }
         NETunnelProviderManager.loadAllFromPreferences { managers, _ in
-            guard let mgr = managers?.first,
+            guard let mgr = managers?.first(where: { ($0.protocolConfiguration as? NETunnelProviderProtocol)?.providerBundleIdentifier == FiberSaverMeta.tunnelBundleID }),
                   let session = mgr.connection as? NETunnelProviderSession
             else { return }
             try? session.sendProviderMessage(data) { _ in }
@@ -131,7 +135,7 @@ final class ShieldViewModel: ObservableObject {
                     self.lastError = loadErr.localizedDescription
                     return
                 }
-                let mgr = managers?.first ?? NETunnelProviderManager()
+                let mgr = managers?.first(where: { ($0.protocolConfiguration as? NETunnelProviderProtocol)?.providerBundleIdentifier == FiberSaverMeta.tunnelBundleID }) ?? NETunnelProviderManager()
                 let proto = (mgr.protocolConfiguration as? NETunnelProviderProtocol) ?? NETunnelProviderProtocol()
                 proto.providerBundleIdentifier = FiberSaverMeta.tunnelBundleID
                 proto.serverAddress = "127.0.0.1"
@@ -169,8 +173,10 @@ final class ShieldViewModel: ObservableObject {
     func syncTunnelStatus() {
         #if canImport(NetworkExtension)
         NETunnelProviderManager.loadAllFromPreferences { [weak self] managers, _ in
+            let matched = managers?.first(where: { ($0.protocolConfiguration as? NETunnelProviderProtocol)?.providerBundleIdentifier == FiberSaverMeta.tunnelBundleID })
+            let status = matched?.connection.status
             Task { @MainActor in
-                guard let status = managers?.first?.connection.status else { return }
+                guard let status else { return }
                 self?.isActive = (status == .connected || status == .connecting)
             }
         }
@@ -226,7 +232,7 @@ final class ShieldViewModel: ObservableObject {
         inputError = nil
         config.ispReportedUsedGB = gb
         let ispBytes = Int64(min(gb * Budget.bytesPerGB, Double(Int64.max / 2)))
-        let localUsed = totals.rxBytes + totals.txBytes
+        let localUsed = currentLocalUsedBytes(totals: totals)
         config.familySnapshots = FamilyGuard.appendSnapshot(
             config.familySnapshots,
             nowUnixSec: Int64(Date().timeIntervalSince1970),

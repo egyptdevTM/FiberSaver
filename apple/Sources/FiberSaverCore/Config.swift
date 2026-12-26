@@ -114,14 +114,15 @@ public enum AppLanguage: String, CaseIterable, Codable, Sendable, Identifiable {
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.singleValueContainer()
-        let raw = try container.decode(String.self).lowercased()
+        let raw = try container.decode(String.self).lowercased().replacingOccurrences(of: "_", with: "-")
         switch raw {
-        case "ar", "ar-eg", "ar_eg": self = .arEG
+        case "ar", "ar-eg": self = .arEG
         case "ar-msa", "ar-001": self = .arMSA
-        case "ar-gulf", "ar-sa", "ar-ae": self = .arGulf
-        case "ar-lev", "ar-jo", "ar-lb": self = .arLev
+        case "ar-gulf", "ar-sa", "ar-ae", "ar-kw", "ar-qa", "ar-bh", "ar-om": self = .arGulf
+        case "ar-lev", "ar-jo", "ar-lb", "ar-ps", "ar-sy": self = .arLev
         case "ar-mag", "ar-ma", "ar-dz", "ar-tn": self = .arMag
-        default: self = .en
+        default:
+            self = raw.hasPrefix("ar-") ? .arMSA : .en
         }
     }
 }

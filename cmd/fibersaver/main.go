@@ -815,6 +815,7 @@ func runUsage(args []string) int {
 			err := st.Add5m(ctx, []ledger.Row{{
 				BucketUnix: now.Unix(),
 				PID:        0,
+				Name:       "unattributed",
 				RxBytes:    clampInt64(deltaRx),
 				TxBytes:    clampInt64(deltaTx),
 			}})

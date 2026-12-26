@@ -83,11 +83,11 @@ function OpenSCManagerW(lpMachineName, lpDatabaseName: string; dwDesiredAccess: 
   external 'OpenSCManagerW@advapi32.dll stdcall';
 function OpenServiceW(hSCManager: THandle; lpServiceName: string; dwDesiredAccess: Cardinal): THandle;
   external 'OpenServiceW@advapi32.dll stdcall';
-function ControlService(hService: THandle; dwControl: Cardinal; var lpServiceStatus: TServiceStatus): Boolean;
+function ControlService(hService: THandle; dwControl: Cardinal; var lpServiceStatus: TServiceStatus): LongBool;
   external 'ControlService@advapi32.dll stdcall';
-function QueryServiceStatus(hService: THandle; var lpServiceStatus: TServiceStatus): Boolean;
+function QueryServiceStatus(hService: THandle; var lpServiceStatus: TServiceStatus): LongBool;
   external 'QueryServiceStatus@advapi32.dll stdcall';
-function CloseServiceHandle(hSCObject: THandle): Boolean;
+function CloseServiceHandle(hSCObject: THandle): LongBool;
   external 'CloseServiceHandle@advapi32.dll stdcall';
 
 procedure StopServiceAndWait(const ServiceName: string; TimeoutMs: Integer);

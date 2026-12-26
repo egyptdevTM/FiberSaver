@@ -19,7 +19,7 @@ public struct SavingsSnapshot: Equatable, Sendable {
     public let rateState: RateState
 }
 
-public final class SavingsEstimator {
+public final class SavingsEstimator: @unchecked Sendable {
     public static let defaultDNSQueryEstBytes: Int64 = 8_192
     public static let defaultVideoBaselineMbps: Double = 8.0
     public static let idleThresholdBytesPerMin: Double = 1_048_576.0

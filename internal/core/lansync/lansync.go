@@ -45,7 +45,7 @@ func Sign(p Packet, token string) (string, error) {
 		return "", fmt.Errorf("pairing token must be at least %d characters", MinTokenBytes)
 	}
 	mac := hmac.New(sha256.New, []byte(token))
-	_, _ = fmt.Fprintf(mac, "%s|%s|%d|%d", p.DeviceID, p.CycleKey, p.UsedBytes, p.UnixSec)
+	_, _ = fmt.Fprintf(mac, "%s|%s|%d|%d", strings.TrimSpace(p.DeviceID), strings.TrimSpace(p.CycleKey), p.UsedBytes, p.UnixSec)
 	return hex.EncodeToString(mac.Sum(nil)), nil
 }
 

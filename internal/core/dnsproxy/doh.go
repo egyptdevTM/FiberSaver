@@ -127,13 +127,33 @@ func dialDoHPublic(ctx context.Context, dialer *net.Dialer, network, addr string
 		}
 	}
 	var lastErr error
+	hasV6 := false
+	for _, ip := range ips {
+		if ip.Unmap().Is6() {
+			hasV6 = true
+			break
+		}
+	}
 	for _, wantV4 := range []bool{true, false} {
 		for _, ip := range ips {
 			u := ip.Unmap()
 			if u.Is4() != wantV4 {
 				continue
 			}
-			conn, dErr := dialer.DialContext(ctx, network, net.JoinHostPort(u.String(), port))
+			attemptCtx := ctx
+			var cancel context.CancelFunc
+			if wantV4 && hasV6 {
+				if dl, ok := ctx.Deadline(); ok {
+					rem := time.Until(dl)
+					if rem > 400*time.Millisecond {
+						attemptCtx, cancel = context.WithTimeout(ctx, rem/2)
+					}
+				}
+			}
+			conn, dErr := dialer.DialContext(attemptCtx, network, net.JoinHostPort(u.String(), port))
+			if cancel != nil {
+				cancel()
+			}
 			if dErr == nil {
 				return conn, nil
 			}

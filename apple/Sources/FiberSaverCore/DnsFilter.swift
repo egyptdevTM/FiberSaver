@@ -77,6 +77,10 @@ public final class DnsFilter: @unchecked Sendable {
         if line.isEmpty || line.hasPrefix("#") || line.hasPrefix("!") || line.hasPrefix("[") {
             return nil
         }
+        // Reject adblock cosmetic/scriptlet rules before stripping inline hosts comments.
+        if line.contains("##") || line.contains("#@#") || line.contains("#?#") || line.contains("#%#") || line.contains("#@$#") {
+            return nil
+        }
         if let hashIdx = line.firstIndex(of: "#") {
             line = String(line[..<hashIdx]).trimmingCharacters(in: .whitespacesAndNewlines)
         }
@@ -118,6 +122,10 @@ public final class DnsFilter: @unchecked Sendable {
         }
 
         if let caretIdx = line.firstIndex(of: "^") {
+            let after = line[line.index(after: caretIdx)...]
+            if !after.isEmpty {
+                return nil
+            }
             line = String(line[..<caretIdx])
         }
         if line.contains("/") || line.contains("*") || line.contains("?") || line.contains(":") {

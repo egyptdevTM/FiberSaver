@@ -43,17 +43,25 @@ jobs:
           .build/release/fibersaver version
           .build/release/fibersaver selftest
 
+      - name: Repo integrity and plist hygiene gate
+        working-directory: .
+        run: |
+          python3 scripts/check_repo.py
+          plutil -lint apple/Config/*.plist apple/Config/*.entitlements
+
       - name: Package macOS CLI archive
         run: |
+          APPLE_VER="$(sed -n 's/.*static let version = "\([^"]*\)".*/\1/p' Sources/FiberSaverCore/Config.swift | head -n 1)"
+          test -n "$APPLE_VER"
           ARCH="$(uname -m)"
-          PKG="fibersaver-0.1.0-macos-${ARCH}.tar.gz"
+          PKG="FiberSaver-macOS-CLI-Preview-${APPLE_VER}-${ARCH}.tar.gz"
           echo "PKG=${PKG}" >> "$GITHUB_ENV"
           mkdir -p dist
           cp .build/release/fibersaver dist/fibersaver
           cp README.md dist/README.md
           tar -czf "${PKG}" -C dist fibersaver README.md
-          shasum -a 256 "${PKG}" > SHA256SUMS-apple.txt
-          cat SHA256SUMS-apple.txt
+          shasum -a 256 "${PKG}" > SHA256SUMS-apple-cli.txt
+          cat SHA256SUMS-apple-cli.txt
 
       - name: Generate Xcode project and compile unsigned macOS + iOS Simulator builds
         run: |
@@ -84,16 +92,16 @@ jobs:
           name: fibersaver-apple-macos-cli
           path: |
             apple/${{ env.PKG }}
-            apple/SHA256SUMS-apple.txt
+            apple/SHA256SUMS-apple-cli.txt
 
       - name: Publish macOS CLI artifact to latest release
-        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        if: github.event_name == 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           LATEST_TAG=$(gh release view --json tagName -q .tagName)
-          echo "Uploading ${PKG} and SHA256SUMS-apple.txt to $LATEST_TAG"
+          echo "Uploading ${PKG} and SHA256SUMS-apple-cli.txt to $LATEST_TAG"
           gh release upload "$LATEST_TAG" \
             "${PKG}" \
-            SHA256SUMS-apple.txt \
+            SHA256SUMS-apple-cli.txt \
             --clobber

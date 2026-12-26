@@ -453,7 +453,7 @@
     <summary data-i18n="detailsTitle">Details</summary>
     <div class="details-body">
       <div class="pills" id="enginePills"></div>
-      <div class="note" style="margin-top:10px" id="sysText">-</div>
+      <div class="note" style="margin-top:10px;direction:ltr;unicode-bidi:isolate;text-align:start" id="sysText">-</div>
     </div>
   </details>
 </div>
@@ -567,8 +567,7 @@ const I18N = {
     langAria: "Switch language",
     quotaAria: "Monthly quota used",
     topAppsAria: "Top Apps",
-    svcStopped: "FiberSaver is off. Open FiberSaver to start saving.",
-    toggleLabel: "العربية"
+    svcStopped: "FiberSaver is off. Open FiberSaver to start saving."
   },
   "ar-eg": {
     connecting: "بيفتح دلوقتي...",
@@ -677,8 +676,7 @@ const I18N = {
     langAria: "تغيير اللغة",
     quotaAria: "استهلاك باقة الشهر",
     topAppsAria: "أكتر تطبيقات بتسحب نت",
-    svcStopped: "البرنامج مقفول. افتح FiberSaver عشان يبدأ يوفّر.",
-    toggleLabel: "English"
+    svcStopped: "البرنامج مقفول. افتح FiberSaver عشان يبدأ يوفّر."
   }
 };
 
@@ -891,7 +889,8 @@ I18N["ar-mag"] = Object.assign({}, I18N["ar-eg"], {
 const isAr = () => lang.startsWith("ar");
 let lang = "en";
 try {
-  const savedLang = localStorage.getItem("fs_lang");
+  let savedLang = localStorage.getItem("fs_lang");
+  if (savedLang === "ar") savedLang = "ar-eg";
   if (savedLang && I18N[savedLang]) lang = savedLang;
 } catch (_) {}
 let copyTimer = null;

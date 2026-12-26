@@ -48,6 +48,11 @@ public final class PacProxyServer: @unchecked Sendable {
         }
         params.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: nwPort)
         let listener = try NWListener(using: params)
+        listener.stateUpdateHandler = { [weak self] state in
+            if case .failed = state {
+                self?.stop()
+            }
+        }
         listener.newConnectionHandler = { [weak self] conn in
             self?.handleIncoming(conn)
         }
@@ -154,15 +159,26 @@ public final class PacProxyServer: @unchecked Sendable {
         let upstream = NWConnection(host: NWEndpoint.Host(host), port: endpointPort, using: .tcp)
         let isBulk = PacScript.isBulkHost(host)
         let started = LockedBool()
+        let connectTimeout = DispatchSource.makeTimerSource(queue: queue)
+        connectTimeout.schedule(deadline: .now() + 10)
+        connectTimeout.setEventHandler { [weak self] in
+            guard let self, started.flipIfFalse() else { return }
+            self.tunnelSlots.signal()
+            upstream.cancel()
+            self.sendSimple(client, status: "504 Gateway Timeout", body: "")
+        }
+        connectTimeout.resume()
 
         upstream.stateUpdateHandler = { [weak self] state in
             guard let self else {
+                connectTimeout.cancel()
                 upstream.cancel()
                 client.cancel()
                 return
             }
             switch state {
             case .ready:
+                connectTimeout.cancel()
                 guard started.flipIfFalse() else { return }
                 let ok = Data("HTTP/1.1 200 Connection Established\r\n\r\n".utf8)
                 client.send(content: ok, completion: .contentProcessed { err in
@@ -175,6 +191,7 @@ public final class PacProxyServer: @unchecked Sendable {
                     self.bridge(client: client, upstream: upstream, isBulk: isBulk)
                 })
             case .failed, .cancelled:
+                connectTimeout.cancel()
                 guard started.flipIfFalse() else { return }
                 self.tunnelSlots.signal()
                 self.sendSimple(client, status: "502 Bad Gateway", body: "")

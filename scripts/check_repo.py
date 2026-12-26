@@ -422,6 +422,9 @@ def check_ui_craft(root: Path, errors: list[str]) -> None:
     apple_ui = root / "apple/Sources/FiberSaverApp/DashboardView.swift"
     if apple_ui.is_file():
         atxt = apple_ui.read_text(encoding="utf-8")
+        cfg_p = root / "apple/Sources/FiberSaverCore/Config.swift"
+        cfg_txt = cfg_p.read_text(encoding="utf-8") if cfg_p.is_file() else ""
+        combined = atxt + cfg_txt
         for req, label in [
             ("FiberPrismMark", "FiberPrismMark brand emblem"),
             ("FiberPrismWatermark", "FiberPrismWatermark hero watermark"),
@@ -440,7 +443,7 @@ def check_ui_craft(root: Path, errors: list[str]) -> None:
             ("arLev", "Apple Levantine Arabic dialect"),
             ("arMag", "Apple Maghrebi Arabic dialect"),
         ]:
-            if req not in (atxt + (root / "apple/Sources/FiberSaverCore/Config.swift").read_text(encoding="utf-8")):
+            if req not in combined:
                 errors.append(f"Apple app missing {label}")
 
     linux_nb = root / "FiberSaver_Linux_Rust_Build.ipynb"
@@ -537,6 +540,7 @@ def main() -> int:
         if any(p.relative_to(root).as_posix() in {
             "internal/dashboard/ui.html",
             "apple/Sources/FiberSaverApp/DashboardView.swift",
+            "apple/Sources/FiberSaverCore/Config.swift",
             "docs/DESIGN_SYSTEM.md",
             "FiberSaver_Linux_Rust_Build.ipynb",
             "FiberSaver_Android_Build.ipynb",

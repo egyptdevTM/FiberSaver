@@ -114,6 +114,9 @@ func (s *Server) Serve(ctx context.Context, ready chan<- struct{}) error {
 				continue
 			}
 			wg.Wait()
+			if ctx.Err() != nil {
+				return nil
+			}
 			return err
 		}
 		if first {

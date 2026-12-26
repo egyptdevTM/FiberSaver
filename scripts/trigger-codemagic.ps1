@@ -30,12 +30,19 @@ if ($uri.Scheme -ne "https" -or $uri.Host -ne "api.codemagic.io") {
 
 # Codemagic /hooks/<appId> expects a GitHub push webhook payload (not the /builds REST body).
 $head = (git -C $RepoRoot rev-parse HEAD).Trim()
-$prev = (git -C $RepoRoot rev-parse HEAD~1).Trim()
-$msg  = (git -C $RepoRoot log -1 --pretty=%s).Trim()
-$changed = @(git -C $RepoRoot diff --name-only "$prev..$head" | Where-Object { $_.Trim() -ne "" })
-if ($changed.Count -eq 0) {
+if ($LASTEXITCODE -ne 0 -or -not $head) { throw "git rev-parse HEAD failed" }
+$prev = (git -C $RepoRoot rev-parse HEAD~1 2>$null)
+if ($LASTEXITCODE -ne 0 -or -not $prev) {
+    $prev = "0000000000000000000000000000000000000000"
     $changed = @("apple/Sources/FiberSaverApp/DashboardView.swift")
+} else {
+    $prev = $prev.Trim()
+    $changed = @(git -C $RepoRoot diff --name-only "$prev..$head" | Where-Object { $_.Trim() -ne "" })
+    if ($changed.Count -eq 0) {
+        $changed = @("apple/Sources/FiberSaverApp/DashboardView.swift")
+    }
 }
+$msg  = (git -C $RepoRoot log -1 --pretty=%s).Trim()
 
 $payload = @{
     ref        = "refs/heads/$Branch"
@@ -63,7 +70,8 @@ $headers = @{
 }
 
 Write-Host "Sending GitHub push webhook for '$Branch' ($($head.Substring(0, 7))) to Codemagic ($WorkflowId)..."
-$resp = Invoke-RestMethod -Method Post -Uri $Webhook -Headers $headers -ContentType "application/json" -Body $payload
+$bodyBytes = [System.Text.Encoding]::UTF8.GetBytes($payload)
+$resp = Invoke-RestMethod -Method Post -Uri $Webhook -Headers $headers -ContentType "application/json; charset=utf-8" -Body $bodyBytes
 if ($resp -and $resp.webhookEventId) {
     Write-Host "Webhook accepted: webhookEventId=$($resp.webhookEventId)"
 } elseif ($resp -and $resp.buildId) {

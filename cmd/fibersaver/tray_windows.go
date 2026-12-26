@@ -1420,7 +1420,7 @@ func (a *trayApp) render(cw, ch int) {
 
 	// Video quality segmented selector (7 presets: 240p..4K)
 	a.drawText(a.scale(34), a.scale(391), a.scale(48), a.scale(26), "Quality", a.fonts.small, p.textMuted, dtLeft|dtVCenter|dtSingleLine)
-	b.drawRoundRect(a.scale(84), a.scale(391), a.scale(330), a.scale(26), a.scale(7), p.segBg, p.segBg, p.cardBorder, 1.0)
+	b.drawRoundRect(a.scale(84), a.scale(391), a.scale(327), a.scale(26), a.scale(7), p.segBg, p.segBg, p.cardBorder, 1.0)
 	curCapMbps := 0.0
 	if st != nil && st.Savings != nil {
 		curCapMbps = st.Savings.VideoCapMbps
@@ -1692,7 +1692,7 @@ func (a *trayApp) showContextMenu() {
 				f240 |= mfChecked
 			case c > 0.7 && c <= 1.2:
 				f360 |= mfChecked
-			case c <= 2.1:
+			case c > 1.2 && c <= 2.1:
 				f480 |= mfChecked
 			case c <= 3.6:
 				f720 |= mfChecked
@@ -2098,8 +2098,10 @@ func trayWndProc(hWnd uintptr, message uint32, wParam, lParam uintptr) uintptr {
 		// EN_SETFOCUS (0x0100) / EN_KILLFOCUS (0x0200) redraw input border highlights.
 		hi := (wParam >> 16) & 0xFFFF
 		lo := int(wParam & 0xFFFF)
-		if (lo == idEditCap || lo == idEditRenewal) && (hi == 0x0100 || hi == 0x0200) {
-			a.invalidate()
+		if lo == idEditCap || lo == idEditRenewal {
+			if hi == 0x0100 || hi == 0x0200 {
+				a.invalidate()
+			}
 			return 0
 		}
 		a.handleCommand(lo)

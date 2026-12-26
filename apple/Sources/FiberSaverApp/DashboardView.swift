@@ -273,12 +273,14 @@ private struct FiberStreamBar: View {
     let progress: Double
     let tint: Color
     var endTint: Color? = nil
+    var isAnimating: Bool = false
     let reduceMotion: Bool
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.layoutDirection) private var layoutDirection
 
     var body: some View {
         let clamped = max(0.0, min(1.0, progress.isFinite ? progress : 0.0))
-        let flowActive = !reduceMotion && clamped > 0.0
+        let flowActive = isAnimating && !reduceMotion && clamped > 0.0
         let gradColors = endTint.map { [tint, $0] } ?? [tint, FiberBrand.brightTeal, FiberBrand.mintCore]
         GeometryReader { geo in
             let fillW = max(clamped > 0 ? 10 : 0, geo.size.width * clamped)
@@ -297,7 +299,8 @@ private struct FiberStreamBar: View {
                 if fillW > 0 {
                     TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !flowActive)) { ctx in
                         let t = flowActive ? ctx.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 2.6) / 2.6 : -1.0
-                        let sheenX = t >= 0 ? (-fillW * 0.5 + (fillW * 1.6) * t) : -fillW
+                        let rawSheenX = t >= 0 ? (-fillW * 0.5 + (fillW * 1.6) * t) : -fillW
+                        let sheenX = layoutDirection == .rightToLeft ? -rawSheenX : rawSheenX
                         Capsule()
                             .fill(LinearGradient(
                                 colors: gradColors,
@@ -464,11 +467,14 @@ struct DashboardView: View {
                         .monospacedDigit()
                 }
             }
-            let total = max(Int64(1), vm.savings.totalSavedEstBytes + vm.plan.effectiveUsedBytes)
+            let savedD = Double(max(Int64(0), vm.savings.totalSavedEstBytes))
+            let usedD = Double(max(Int64(0), vm.plan.effectiveUsedBytes))
+            let denom = max(1.0, savedD + usedD)
             FiberStreamBar(
-                progress: Double(vm.savings.totalSavedEstBytes) / Double(total),
+                progress: savedD / denom,
                 tint: vm.config.pauseForGames ? FiberBrand.warn(scheme) : FiberBrand.accent(scheme),
                 endTint: vm.config.pauseForGames ? FiberBrand.warn(scheme).opacity(0.75) : nil,
+                isAnimating: dotMode == .saving,
                 reduceMotion: reduceMotion
             )
             HStack(spacing: 8) {
@@ -503,12 +509,14 @@ struct DashboardView: View {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 54), spacing: 6)], spacing: 6) {
                 ForEach(QualityPreset.allCases) { preset in
                     let selected = !vm.config.pauseForGames && QualityPreset.nearest(forMbps: vm.config.videoCapMbps) == preset
-                    Button(preset.shortLabel) {
+                    Button {
                         vm.setQuality(preset)
+                    } label: {
+                        Text(preset.shortLabel)
+                            .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.bordered)
                     .tint(selected ? FiberBrand.accent(scheme) : .secondary)
-                    .frame(maxWidth: .infinity)
                     .accessibilityLabel(preset.rawValue)
                 }
             }
@@ -526,6 +534,7 @@ struct DashboardView: View {
                 progress: pct,
                 tint: quotaColor,
                 endTint: pct >= 0.75 ? quotaColor.opacity(0.75) : nil,
+                isAnimating: dotMode == .saving,
                 reduceMotion: reduceMotion
             )
             HStack {
@@ -547,7 +556,7 @@ struct DashboardView: View {
                         .keyboardType(.numberPad)
                         #endif
                 }
-                Button("Save") {
+                Button(vm.l10n.save) {
                     vm.applyQuotaInputs()
                 }
                 .buttonStyle(.bordered)

@@ -91,6 +91,12 @@ public struct L10n: Sendable {
     public var language: String {
         t("Language", eg: "اللغة", msa: "اللغة", gulf: "اللغة", lev: "اللغة", mag: "اللغة")
     }
+    public var save: String {
+        t("Save", eg: "حفظ", msa: "حفظ", gulf: "حفظ", lev: "حفظ", mag: "تسجيل")
+    }
+    public var quit: String {
+        t("Quit", eg: "خروج", msa: "إنهاء", gulf: "خروج", lev: "خروج", mag: "خروج")
+    }
     public var lowDataModeTip: String {
         t(
             "Tip: Turn on Low Data Mode in iPhone Settings (Cellular / Wi-Fi) to stop hidden photo and app sync.",

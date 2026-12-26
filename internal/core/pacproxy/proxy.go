@@ -412,7 +412,13 @@ func (s *Server) sampleLoop(ctx context.Context) {
 				if fillRatio > 1.0 {
 					fillRatio = 1.0
 				}
-				avoidedBytes := uint64(float64(bytesSec) * ((s.cfg.BaselineMbps / capMbps) - 1.0) * fillRatio)
+				rawAvoided := float64(bytesSec) * ((s.cfg.BaselineMbps / capMbps) - 1.0) * fillRatio
+				if math.IsNaN(rawAvoided) || math.IsInf(rawAvoided, 0) || rawAvoided < 0 {
+					rawAvoided = 0
+				} else if rawAvoided > float64(math.MaxUint64) {
+					rawAvoided = float64(math.MaxUint64)
+				}
+				avoidedBytes := uint64(rawAvoided)
 				s.savedEst.Add(avoidedBytes)
 			}
 		}
@@ -512,22 +518,40 @@ func (s *Server) handleConn(ctx context.Context, client net.Conn) {
 
 	tunnelCtx, cancelTunnel := context.WithCancel(ctx)
 	defer cancelTunnel()
-	errCh := make(chan struct{}, 2)
+	upDone := make(chan error, 1)
+	downDone := make(chan error, 1)
 	// Upstream requests (client -> CDN) flow unthrottled so ABR switches remain snappy.
 	go func() {
-		_, _ = io.Copy(upstream, br)
-		errCh <- struct{}{}
+		_, err := io.Copy(upstream, br)
+		if err == nil {
+			if tc, ok := upstream.(*net.TCPConn); ok {
+				_ = tc.CloseWrite()
+			}
+		}
+		upDone <- err
 	}()
 	// Downstream media or bulk downloads are paced on separate clocks so updates never starve video.
 	go func() {
 		s.copyPaced(tunnelCtx, client, upstream, lane == laneBulk)
-		errCh <- struct{}{}
+		downDone <- nil
 	}()
-	<-errCh
-	cancelTunnel()
-	_ = client.Close()
-	_ = upstream.Close()
-	<-errCh
+	select {
+	case <-downDone:
+		cancelTunnel()
+		_ = client.Close()
+		_ = upstream.Close()
+		<-upDone
+	case upErr := <-upDone:
+		if upErr != nil {
+			cancelTunnel()
+			_ = client.Close()
+			_ = upstream.Close()
+		}
+		<-downDone
+		cancelTunnel()
+		_ = client.Close()
+		_ = upstream.Close()
+	}
 }
 
 var copyBufPool = sync.Pool{

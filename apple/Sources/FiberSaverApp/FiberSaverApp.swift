@@ -27,7 +27,7 @@ struct FiberSaverApp: App {
                     vm.boostSavings()
                 }
                 Divider()
-                Button("Quit") {
+                Button(vm.l10n.quit) {
                     NSApplication.shared.terminate(nil)
                 }
             }

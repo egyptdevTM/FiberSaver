@@ -7,7 +7,7 @@ public struct HourlyStatus: Equatable, Sendable {
     public let overCap: Bool
 }
 
-public final class HourlyGuard {
+public final class HourlyGuard: @unchecked Sendable {
     private let lock = NSLock()
     private var lastSampleTime: Date?
     private var lastTotalBytes: Int64 = 0
