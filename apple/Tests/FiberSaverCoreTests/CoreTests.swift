@@ -120,6 +120,12 @@ final class CoreTests: XCTestCase {
         XCTAssertTrue(pac.contains("cdn.media.example.net"))
         XCTAssertFalse(pac.contains("login.bank.example.com"))
         XCTAssertTrue(pac.contains("; DIRECT"))
+        XCTAssertFalse(PacScript.videoSuffixes.contains("ytimg.com"))
+        XCTAssertFalse(PacScript.videoSuffixes.contains("twimg.com"))
+        XCTAssertFalse(PacScript.videoSuffixes.contains("ibyteimg.com"))
+        XCTAssertTrue(PacScript.videoSuffixes.contains("video.twimg.com"))
+        XCTAssertTrue(PacScript.videoSuffixes.contains("fbcdn.net"))
+        XCTAssertTrue(PacScript.videoSuffixes.contains("cdninstagram.com"))
     }
 
     func testMonthlyCycleClampsFeb31AndAdaptiveCap() {

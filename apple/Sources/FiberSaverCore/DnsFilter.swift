@@ -223,9 +223,10 @@ public final class DnsFilter: @unchecked Sendable {
         let sessionCfg = URLSessionConfiguration.ephemeral
         sessionCfg.httpShouldSetCookies = false
         sessionCfg.requestCachePolicy = .reloadIgnoringLocalCacheData
-        let session = URLSession(configuration: sessionCfg)
+        let delegate = LimitedBlocklistDelegate(maxBytes: FiberSaverMeta.maxBlocklistBytes)
+        let session = URLSession(configuration: sessionCfg, delegate: delegate, delegateQueue: nil)
         defer { session.finishTasksAndInvalidate() }
-        let (asyncBytes, response) = try await session.bytes(for: request)
+        let (data, response) = try await delegate.fetch(session: session, request: request)
         guard let http = response as? HTTPURLResponse else {
             throw NSError(domain: "DnsFilter", code: 2, userInfo: [NSLocalizedDescriptionKey: "invalid HTTP response"])
         }
@@ -235,14 +236,6 @@ public final class DnsFilter: @unchecked Sendable {
         }
         guard http.statusCode == 200 else {
             throw NSError(domain: "DnsFilter", code: 3, userInfo: [NSLocalizedDescriptionKey: "blocklist HTTP \(http.statusCode)"])
-        }
-        var data = Data()
-        data.reserveCapacity(min(256 * 1024, FiberSaverMeta.maxBlocklistBytes))
-        for try await byte in asyncBytes {
-            if data.count >= FiberSaverMeta.maxBlocklistBytes {
-                throw NSError(domain: "DnsFilter", code: 4, userInfo: [NSLocalizedDescriptionKey: "blocklist exceeds 16 MB cap"])
-            }
-            data.append(byte)
         }
         if let ct = http.value(forHTTPHeaderField: "Content-Type")?.lowercased(),
            ct.contains("text/html") || ct.contains("application/json")
@@ -276,5 +269,105 @@ public final class DnsFilter: @unchecked Sendable {
             try? metaData.write(to: metaURL, options: .atomic)
         }
         return (true, data.count)
+    }
+}
+
+private final class LimitedBlocklistDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    private let maxBytes: Int
+    private let lock = NSLock()
+    private var buffer = Data()
+    private var response: URLResponse?
+    private var overflow = false
+    private var resumed = false
+    private var continuation: CheckedContinuation<(Data, URLResponse), Error>?
+    private var activeTask: URLSessionDataTask?
+
+    init(maxBytes: Int) {
+        self.maxBytes = maxBytes
+    }
+
+    func fetch(session: URLSession, request: URLRequest) async throws -> (Data, URLResponse) {
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { cont in
+                lock.lock()
+                if Task.isCancelled {
+                    lock.unlock()
+                    cont.resume(throwing: CancellationError())
+                    return
+                }
+                let task = session.dataTask(with: request)
+                continuation = cont
+                activeTask = task
+                lock.unlock()
+                task.resume()
+            }
+        } onCancel: {
+            lock.lock()
+            let t = activeTask
+            lock.unlock()
+            t?.cancel()
+        }
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        dataTask: URLSessionDataTask,
+        didReceive response: URLResponse,
+        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+    ) {
+        lock.lock()
+        self.response = response
+        let tooBig = response.expectedContentLength > Int64(maxBytes)
+        if tooBig {
+            overflow = true
+        }
+        lock.unlock()
+        if tooBig {
+            completionHandler(.cancel)
+            return
+        }
+        completionHandler(.allow)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        lock.lock()
+        if buffer.count + data.count > maxBytes {
+            overflow = true
+            lock.unlock()
+            dataTask.cancel()
+            return
+        }
+        buffer.append(data)
+        lock.unlock()
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        lock.lock()
+        guard !resumed, let cont = continuation else {
+            lock.unlock()
+            return
+        }
+        resumed = true
+        continuation = nil
+        activeTask = nil
+        let didOverflow = overflow
+        let resp = response
+        let data = buffer
+        buffer = Data()
+        lock.unlock()
+
+        if didOverflow {
+            cont.resume(throwing: NSError(domain: "DnsFilter", code: 4, userInfo: [NSLocalizedDescriptionKey: "blocklist exceeds 16 MB cap"]))
+            return
+        }
+        if let error {
+            cont.resume(throwing: error)
+            return
+        }
+        guard let resp else {
+            cont.resume(throwing: NSError(domain: "DnsFilter", code: 2, userInfo: [NSLocalizedDescriptionKey: "invalid HTTP response"]))
+            return
+        }
+        cont.resume(returning: (data, resp))
     }
 }

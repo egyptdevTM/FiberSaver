@@ -5,15 +5,12 @@ public enum PacScript {
 
     public static let videoSuffixes: [String] = [
         "googlevideo.com",
-        "ytimg.com",
         "video.twimg.com",
-        "twimg.com",
         "cdninstagram.com",
         "fbcdn.net",
         "tiktokcdn.com",
         "tiktokv.com",
         "byteoversea.com",
-        "ibyteimg.com",
         "nflxvideo.net",
         "jtvnw.net",
         "ttvnw.net",
