@@ -172,7 +172,6 @@ func (l *Logger) rotateLocked() error {
 		l.size = 0
 	}
 	bak := l.path + ".1"
-	_ = os.Remove(bak)
 	if err := os.Rename(l.path, bak); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
@@ -267,6 +266,10 @@ func isSecretStopChar(b byte) bool {
 	return b == ' ' || b == '\t' || b == '\r' || b == '\n' || b == '"' || b == '\'' || b == '&' || b == ';' || b == '#'
 }
 
+func isIdentByte(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
+}
+
 func scrubSecretValue(s string) string {
 	// Scrub URL userinfo credentials (scheme://user:pass@host) using LastIndexByte('@').
 	for idx := 0; idx < len(s); {
@@ -294,7 +297,7 @@ func scrubSecretValue(s string) string {
 				break
 			}
 			after := i + len(p)
-			if after >= len(s) || (s[after] != ' ' && s[after] != '\t') {
+			if (i > 0 && isIdentByte(s[i-1])) || after >= len(s) || (s[after] != ' ' && s[after] != '\t') {
 				searchFrom = after
 				continue
 			}
@@ -339,6 +342,9 @@ func scrubSecretValue(s string) string {
 
 func isSensitiveKey(k string) bool {
 	norm := strings.NewReplacer("-", "", "_", "", " ", "").Replace(strings.ToLower(strings.TrimSpace(k)))
+	if norm == "etwsession" {
+		return false
+	}
 	for _, needle := range []string{
 		"token", "secret", "password", "passwd", "authorization",
 		"cookie", "apikey", "privatekey", "session", "credential", "jwt",

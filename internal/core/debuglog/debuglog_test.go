@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -102,5 +103,63 @@ func TestRedactScrubsNestedMultiAndURLUserinfo(t *testing.T) {
 	ms := redactValue(map[string]string{"Authorization": "Basic  abc", "note": "Bearer\ttabtok"}).(map[string]string)
 	if ms["Authorization"] != "[REDACTED]" || strings.Contains(ms["note"], "tabtok") {
 		t.Fatalf("map[string]string leak: %+v", ms)
+	}
+}
+
+func TestRedactPreservesETWSessionAndWordBoundaries(t *testing.T) {
+	fields := redactFields(map[string]any{
+		"etw_session":    "FiberSaverKernelNetwork",
+		"session_id":     "sess-secret-123",
+		"cookie_session": "ck-secret-456",
+		"note":           "nonbasic mode uses subbearer helper",
+		"auth":           "Basic dXNlcjpwYXNz",
+		"auth2":          "Bearer tok-xyz",
+	})
+	if fields["etw_session"] != "FiberSaverKernelNetwork" {
+		t.Fatalf("etw_session should not be redacted, got %v", fields["etw_session"])
+	}
+	if fields["session_id"] != "[REDACTED]" || fields["cookie_session"] != "[REDACTED]" {
+		t.Fatalf("real session keys must stay redacted: %+v", fields)
+	}
+	if fields["note"] != "nonbasic mode uses subbearer helper" {
+		t.Fatalf("word-boundary false positive in note: %q", fields["note"])
+	}
+	if strings.Contains(fields["auth"].(string), "dXNlcjpwYXNz") || strings.Contains(fields["auth2"].(string), "tok-xyz") {
+		t.Fatalf("credentials leaked: auth=%q auth2=%q", fields["auth"], fields["auth2"])
+	}
+}
+
+func TestRotatePreservesExistingBackupOnRenameFailure(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows sharing violation semantics test")
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, DefaultFileName)
+	bak := path + ".1"
+	if err := os.WriteFile(path, []byte("active\n"), 0o600); err != nil {
+		t.Fatalf("write active: %v", err)
+	}
+	if err := os.WriteFile(bak, []byte("keep-me\n"), 0o600); err != nil {
+		t.Fatalf("write bak: %v", err)
+	}
+	// Hold a read handle on path (without FILE_SHARE_DELETE) to simulate a
+	// concurrent reader causing a Windows sharing violation during rotation.
+	reader, err := os.Open(path)
+	if err != nil {
+		t.Fatalf("open reader: %v", err)
+	}
+	defer func() { _ = reader.Close() }()
+
+	l := New(path, true)
+	defer func() { _ = l.Close() }()
+	if err := l.rotateLocked(); err == nil {
+		t.Fatal("expected rotateLocked to fail while active file is locked by reader")
+	}
+	got, rErr := os.ReadFile(bak)
+	if rErr != nil {
+		t.Fatalf("backup was deleted on failed rotation: %v", rErr)
+	}
+	if string(got) != "keep-me\n" {
+		t.Fatalf("backup content changed: %q", got)
 	}
 }
