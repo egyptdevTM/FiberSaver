@@ -135,14 +135,26 @@ func TestDashboardAuthAndHostGuard(t *testing.T) {
 		t.Fatalf("foreign Host status = %d, want 403", res.StatusCode)
 	}
 
-	// Authorized API call succeeds.
+	// Query-string ?t= must be rejected on /api/* (header X-FiberSaver-Token only).
 	res, err = http.Get(base + "/api/status?t=" + srv.token)
 	if err != nil {
-		t.Fatalf("GET /api/status: %v", err)
+		t.Fatalf("GET query /api/status: %v", err)
 	}
 	_ = res.Body.Close()
-	if res.StatusCode != http.StatusOK {
-		t.Fatalf("auth /api/status = %d, want 200", res.StatusCode)
+	if res.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("query ?t= /api/status = %d, want 401", res.StatusCode)
+	}
+
+	authedPost := func(path, body string) *http.Response {
+		t.Helper()
+		r, _ := http.NewRequest(http.MethodPost, base+path, strings.NewReader(body))
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("X-FiberSaver-Token", srv.token)
+		resp, doErr := http.DefaultClient.Do(r)
+		if doErr != nil {
+			t.Fatalf("POST %s: %v", path, doErr)
+		}
+		return resp
 	}
 
 	// Custom quota cap POST works when authorized and rejects bad input.
@@ -151,10 +163,7 @@ func TestDashboardAuthAndHostGuard(t *testing.T) {
 		gotCap = capGB
 		return ipc.Response{OK: true}, nil
 	})
-	res, err = http.Post(base+"/api/cap?t="+srv.token, "application/json", strings.NewReader(`{"cap_gb":320}`))
-	if err != nil {
-		t.Fatalf("POST /api/cap: %v", err)
-	}
+	res = authedPost("/api/cap", `{"cap_gb":320}`)
 	_ = res.Body.Close()
 	if res.StatusCode != http.StatusOK || gotCap != 320 {
 		t.Fatalf("POST /api/cap = (%d, %.1f), want (200, 320.0)", res.StatusCode, gotCap)
@@ -166,18 +175,12 @@ func TestDashboardAuthAndHostGuard(t *testing.T) {
 		gotDay = day
 		return ipc.Response{OK: true}, nil
 	})
-	res, err = http.Post(base+"/api/renewal?t="+srv.token, "application/json", strings.NewReader(`{"renewal_day":15}`))
-	if err != nil {
-		t.Fatalf("POST /api/renewal: %v", err)
-	}
+	res = authedPost("/api/renewal", `{"renewal_day":15}`)
 	_ = res.Body.Close()
 	if res.StatusCode != http.StatusOK || gotDay != 15 {
 		t.Fatalf("POST /api/renewal = (%d, %d), want (200, 15)", res.StatusCode, gotDay)
 	}
-	res, err = http.Post(base+"/api/renewal?t="+srv.token, "application/json", strings.NewReader(`{"renewal_day":32}`))
-	if err != nil {
-		t.Fatalf("POST /api/renewal invalid: %v", err)
-	}
+	res = authedPost("/api/renewal", `{"renewal_day":32}`)
 	_ = res.Body.Close()
 	if res.StatusCode != http.StatusBadRequest {
 		t.Fatalf("invalid POST /api/renewal status = %d, want 400", res.StatusCode)
@@ -189,10 +192,7 @@ func TestDashboardAuthAndHostGuard(t *testing.T) {
 		gotProf = prof
 		return ipc.Response{OK: true}, nil
 	})
-	res, err = http.Post(base+"/api/profile?t="+srv.token, "application/json", strings.NewReader(`{"profile":"max-saver"}`))
-	if err != nil {
-		t.Fatalf("POST /api/profile: %v", err)
-	}
+	res = authedPost("/api/profile", `{"profile":"max-saver"}`)
 	_ = res.Body.Close()
 	if res.StatusCode != http.StatusOK || gotProf != "max-saver" {
 		t.Fatalf("POST /api/profile = (%d, %q), want (200, max-saver)", res.StatusCode, gotProf)
@@ -203,10 +203,7 @@ func TestDashboardAuthAndHostGuard(t *testing.T) {
 		gotHost = host
 		return ipc.Response{OK: true}, nil
 	})
-	res, err = http.Post(base+"/api/approve-host?t="+srv.token, "application/json", strings.NewReader(`{"host":"video.example.org"}`))
-	if err != nil {
-		t.Fatalf("POST /api/approve-host: %v", err)
-	}
+	res = authedPost("/api/approve-host", `{"host":"video.example.org"}`)
 	_ = res.Body.Close()
 	if res.StatusCode != http.StatusOK || gotHost != "video.example.org" {
 		t.Fatalf("POST /api/approve-host = (%d, %q), want (200, video.example.org)", res.StatusCode, gotHost)
@@ -220,13 +217,15 @@ func TestDashboardAuthAndHostGuard(t *testing.T) {
 		gotVal = on
 		return ipc.Response{OK: true}, nil
 	})
-	res, err = http.Post(base+"/api/toggle?t="+srv.token, "application/json", strings.NewReader(`{"cmd":"set_lan_dns","value":true}`))
-	if err != nil {
-		t.Fatalf("POST /api/toggle set_lan_dns: %v", err)
-	}
+	res = authedPost("/api/toggle", `{"cmd":"set_lan_dns","value":true}`)
 	_ = res.Body.Close()
 	if res.StatusCode != http.StatusOK || gotCmd != "set_lan_dns" || !gotVal {
 		t.Fatalf("POST /api/toggle set_lan_dns = (%d, %q, %v), want (200, set_lan_dns, true)", res.StatusCode, gotCmd, gotVal)
+	}
+
+	// Service last_error must render inside #errorBanner when statusDot turns red.
+	if !strings.Contains(string(uiHTML), "banner.textContent = s.last_error;") {
+		t.Fatal("ui.html must render s.last_error in #errorBanner")
 	}
 }
 

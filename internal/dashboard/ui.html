@@ -1029,10 +1029,15 @@ async function poll() {
       banner.classList.add("show");
       return;
     }
-    if (Date.now() >= actionErrUntil) {
-      banner.classList.remove("show");
-    }
     const s = data.status;
+    if (Date.now() >= actionErrUntil) {
+      if (s.last_error) {
+        banner.textContent = s.last_error;
+        banner.classList.add("show");
+      } else {
+        banner.classList.remove("show");
+      }
+    }
     const d = I18N[lang];
     document.getElementById("subtitle").textContent =
       s.pause_for_games ? d.statusPaused : (!s.defender_ok ? d.statusAttention : d.statusSaving);

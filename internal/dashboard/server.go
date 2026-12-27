@@ -145,18 +145,13 @@ func (s *Server) guardHost(next http.Handler) http.Handler {
 }
 
 func (s *Server) authorized(r *http.Request) bool {
-	if q := r.URL.Query().Get("t"); q != "" && len(q) == len(s.token) {
-		if subtle.ConstantTimeCompare([]byte(q), []byte(s.token)) == 1 {
-			return true
-		}
-	}
 	if h := r.Header.Get("X-FiberSaver-Token"); h != "" && len(h) == len(s.token) {
 		if subtle.ConstantTimeCompare([]byte(h), []byte(s.token)) == 1 {
 			return true
 		}
 	}
-	// Never authenticate /api/* via cookies on 127.0.0.1: cookies are host-scoped,
-	// not port-scoped, so another local port could steal a bearer token cookie.
+	// Never authenticate /api/* via URL query strings or cookies on 127.0.0.1:
+	// cookies are host-scoped (not port-scoped) and query tokens leak into logs/history.
 	return false
 }
 
@@ -181,7 +176,7 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	if q := r.URL.Query().Get("t"); q != "" {
-		if !s.authorized(r) {
+		if len(q) != len(s.token) || subtle.ConstantTimeCompare([]byte(q), []byte(s.token)) != 1 {
 			http.Error(w, "unauthorized: open dashboard from the FiberSaver tray menu", http.StatusUnauthorized)
 			return
 		}
