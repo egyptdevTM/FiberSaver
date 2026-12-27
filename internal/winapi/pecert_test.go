@@ -2,6 +2,8 @@ package winapi
 
 import (
 	"encoding/binary"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -58,5 +60,18 @@ func TestCheckPECertificatePadding(t *testing.T) {
 	_, err = CheckPECertificatePaddingBytes(buildSyntheticSignedPE(smuggled))
 	if err == nil || !strings.Contains(err.Error(), "CVE-2013-3900") {
 		t.Fatalf("expected CVE-2013-3900 rejection, got %v", err)
+	}
+}
+
+func TestReadFileLimitedRejectsOversizedFile(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "big.bin")
+	if err := os.WriteFile(p, make([]byte, 128), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readFileLimited(p, 64); err == nil {
+		t.Fatal("expected oversized file to be rejected")
+	}
+	if b, err := readFileLimited(p, 128); err != nil || len(b) != 128 {
+		t.Fatalf("exact-limit file = (%d, %v), want (128, nil)", len(b), err)
 	}
 }

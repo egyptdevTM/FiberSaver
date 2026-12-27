@@ -4,17 +4,35 @@ import (
 	"bytes"
 	"encoding/binary"
 	"fmt"
+	"io"
 	"os"
 )
 
 const (
-	peDOSMagic     = 0x5A4D     // "MZ"
-	peOpt32Magic   = 0x010B     // PE32
-	peOpt64Magic   = 0x020B     // PE32+
-	peSecDirIndex  = 4          // IMAGE_DIRECTORY_ENTRY_SECURITY
-	winCertTypeP7  = 0x0002     // WIN_CERT_TYPE_PKCS_SIGNED_DATA
-	winCertHdrSize = uint32(8)  // dwLength (4) + wRevision (2) + wCertificateType (2)
+	peDOSMagic          = 0x5A4D     // "MZ"
+	peOpt32Magic        = 0x010B     // PE32
+	peOpt64Magic        = 0x020B     // PE32+
+	peSecDirIndex       = 4          // IMAGE_DIRECTORY_ENTRY_SECURITY
+	winCertTypeP7       = 0x0002     // WIN_CERT_TYPE_PKCS_SIGNED_DATA
+	winCertHdrSize      = uint32(8)  // dwLength (4) + wRevision (2) + wCertificateType (2)
+	maxPECertCheckBytes = 128 << 20
 )
+
+func readFileLimited(path string, maxBytes int64) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > maxBytes {
+		return nil, fmt.Errorf("file exceeds %d byte limit", maxBytes)
+	}
+	return data, nil
+}
 
 // CheckPECertificatePadding verifies that any PE IMAGE_DIRECTORY_ENTRY_SECURITY
 // PKCS#7 WIN_CERTIFICATE entry contains no smuggled trailing bytes beyond standard
@@ -22,7 +40,7 @@ const (
 // Windows EnableCertPaddingCheck is disabled).
 // Returns (signed, err): signed=false with err=nil for unsigned PEs.
 func CheckPECertificatePadding(path string) (bool, error) {
-	data, err := os.ReadFile(path)
+	data, err := readFileLimited(path, maxPECertCheckBytes)
 	if err != nil {
 		return false, err
 	}

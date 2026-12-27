@@ -28,7 +28,7 @@ func TestFirefoxPoliciesApplyAndRevert(t *testing.T) {
 	if doc["policies"]["DisableTelemetry"] != true || doc["policies"]["NetworkPrediction"] != false {
 		t.Fatalf("unexpected policies.json content: %s", string(raw))
 	}
-	reverted, err := RevertFirefoxPolicies(backup)
+	reverted, err := revertFirefoxPoliciesAllowed(backup, []string{dir})
 	if err != nil || !reverted {
 		t.Fatalf("RevertFirefoxPolicies(new) = (%v, %v), want (true, nil)", reverted, err)
 	}
@@ -56,11 +56,34 @@ func TestFirefoxPoliciesApplyAndRevert(t *testing.T) {
 	if merged["policies"]["Homepage"] == nil {
 		t.Fatalf("expected existing Homepage policy preserved, got %s", string(raw))
 	}
-	if _, err := RevertFirefoxPolicies(backup); err != nil {
+	if _, err := revertFirefoxPoliciesAllowed(backup, []string{dir}); err != nil {
 		t.Fatalf("RevertFirefoxPolicies(existing): %v", err)
 	}
 	restored, _ := os.ReadFile(target)
 	if string(restored) != orig {
 		t.Fatalf("expected exact original file restored, got %q", string(restored))
+	}
+}
+
+func TestRevertFirefoxPoliciesRejectsTamperedTargetPath(t *testing.T) {
+	dir := t.TempDir()
+	evil := filepath.Join(dir, "evil.txt")
+	if err := os.WriteFile(evil, []byte("keep-me"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	backup := filepath.Join(dir, "firefox-policies-backup.json")
+	raw, _ := json.Marshal(FirefoxPolicyBackup{
+		Version:    1,
+		TargetPath: evil,
+		Existed:    false,
+	})
+	if err := os.WriteFile(backup, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RevertFirefoxPolicies(backup); err == nil {
+		t.Fatal("expected RevertFirefoxPolicies to reject arbitrary target_path outside Firefox dir")
+	}
+	if _, err := os.Stat(evil); err != nil {
+		t.Fatalf("evil.txt must never be deleted: %v", err)
 	}
 }

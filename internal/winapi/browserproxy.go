@@ -292,8 +292,8 @@ func RevertBrowserPAC(reg StringRegistry, backupPath string) (int, error) {
 	return reverted, errors.Join(errs...)
 }
 
-// IsBrowserPACWired reports whether Chrome, Edge, or Brave currently points ProxySettings
-// at FiberSaver's loopback /proxy.pac endpoint.
+// IsBrowserPACWired reports whether all Chromium targets currently point ProxySettings
+// at FiberSaver's loopback /proxy.pac endpoint (aligned with IsBrowserDoHOff).
 func IsBrowserPACWired(reg StringRegistry) bool {
 	if reg == nil {
 		return false
@@ -301,16 +301,16 @@ func IsBrowserPACWired(reg StringRegistry) bool {
 	for _, t := range browserProxyTargets {
 		val, ok, err := reg.ReadString("HKLM", t.key, "ProxySettings")
 		if err != nil || !ok {
-			continue
+			return false
 		}
 		var parsed struct {
 			ProxyPacURL string `json:"ProxyPacUrl"`
 		}
-		if json.Unmarshal([]byte(val), &parsed) == nil && ValidateLoopbackPACURL(parsed.ProxyPacURL) == nil {
-			return true
+		if json.Unmarshal([]byte(val), &parsed) != nil || ValidateLoopbackPACURL(parsed.ProxyPacURL) != nil {
+			return false
 		}
 	}
-	return false
+	return true
 }
 
 // EnsureMissingBrowserPAC wires any unwired browser target (e.g. Brave added on

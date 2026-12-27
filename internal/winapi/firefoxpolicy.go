@@ -95,6 +95,49 @@ func ApplyFirefoxPolicies(targetPath, backupPath string) (bool, error) {
 // RevertFirefoxPolicies restores or deletes Firefox distribution/policies.json
 // from backupPath and removes the backup on success.
 func RevertFirefoxPolicies(backupPath string) (bool, error) {
+	return revertFirefoxPoliciesAllowed(backupPath, defaultFirefoxRoots())
+}
+
+func defaultFirefoxRoots() []string {
+	var roots []string
+	for _, env := range []string{"ProgramFiles", "ProgramFiles(x86)"} {
+		base := os.Getenv(env)
+		if base == "" && env == "ProgramFiles" {
+			base = `C:\Program Files`
+		} else if base == "" && env == "ProgramFiles(x86)" {
+			base = `C:\Program Files (x86)`
+		}
+		if base != "" {
+			roots = append(roots, filepath.Join(base, "Mozilla Firefox"))
+		}
+	}
+	return roots
+}
+
+func isAllowedFirefoxTarget(targetPath string, allowedRoots []string) bool {
+	if strings.TrimSpace(targetPath) == "" || !filepath.IsAbs(targetPath) {
+		return false
+	}
+	clean := filepath.Clean(targetPath)
+	if !strings.EqualFold(filepath.Base(clean), "policies.json") {
+		return false
+	}
+	if !strings.EqualFold(filepath.Base(filepath.Dir(clean)), "distribution") {
+		return false
+	}
+	if fi, err := os.Lstat(clean); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+		return false
+	}
+	for _, root := range allowedRoots {
+		want := filepath.Clean(filepath.Join(root, "distribution", "policies.json"))
+		if strings.EqualFold(clean, want) {
+			return true
+		}
+	}
+	return false
+}
+
+func revertFirefoxPoliciesAllowed(backupPath string, allowedRoots []string) (bool, error) {
 	raw, err := os.ReadFile(backupPath)
 	if errors.Is(err, os.ErrNotExist) {
 		return false, nil
@@ -109,12 +152,16 @@ func RevertFirefoxPolicies(backupPath string) (bool, error) {
 	if b.TargetPath == "" {
 		return false, fmt.Errorf("Firefox backup missing target_path")
 	}
+	if !isAllowedFirefoxTarget(b.TargetPath, allowedRoots) {
+		return false, fmt.Errorf("refusing to modify unexpected Firefox policies path %q", b.TargetPath)
+	}
+	cleanTarget := filepath.Clean(b.TargetPath)
 	if b.Existed {
-		if err := writeFileAtomic(b.TargetPath, []byte(b.PreviousJSON), 0o644); err != nil {
+		if err := writeFileAtomic(cleanTarget, []byte(b.PreviousJSON), 0o644); err != nil {
 			return false, err
 		}
 	} else {
-		if err := os.Remove(b.TargetPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		if err := os.Remove(cleanTarget); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return false, err
 		}
 	}

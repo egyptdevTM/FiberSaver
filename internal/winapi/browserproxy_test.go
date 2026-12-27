@@ -117,6 +117,10 @@ func TestEnsureMissingBrowserPACWiresBraveWithoutClobberingBackup(t *testing.T) 
 	reg.vals[chromeKey] = valJSON
 	reg.vals[edgeKey] = valJSON
 
+	if IsBrowserPACWired(reg) {
+		t.Fatal("expected IsBrowserPACWired=false while Brave is still unwired (aligned with IsBrowserDoHOff)")
+	}
+
 	backup := filepath.Join(t.TempDir(), "browser-proxy-backup.json")
 	if err := saveBrowserBackupAtomic(backup, BrowserProxyBackup{
 		Version: 1,
