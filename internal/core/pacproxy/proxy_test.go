@@ -47,6 +47,33 @@ func TestPACScriptAndAllowlist(t *testing.T) {
 	if srv.classifyHost("cdn.custom-video.example.org") != laneVideo {
 		t.Fatal("SetSuffixes did not activate newly learned video suffix")
 	}
+	srv.SetSuffixes([]string{"localhost", "127.0.0.1", "router.local", "bad..host.com", "good-video.example.org"})
+	if srv.classifyHost("localhost") != laneNone || srv.classifyHost("127.0.0.1") != laneNone || srv.classifyHost("router.local") != laneNone || srv.classifyHost("bad..host.com") != laneNone {
+		t.Fatal("SetSuffixes must reject unsafe/local/IP suffixes")
+	}
+	if srv.classifyHost("cdn.good-video.example.org") != laneVideo {
+		t.Fatal("SetSuffixes should still keep valid video suffix")
+	}
+	if _, err := New(Config{ListenAddr: "127.0.0.1:0", Suffixes: []string{"127.0.0.1", "localhost"}}); err == nil {
+		t.Fatal("New must fail when all suffixes are unsafe/local/IP (without allowTestNet)")
+	}
+}
+
+func TestRecordVideoWindowChunkUsesActiveCap(t *testing.T) {
+	srv, err := New(Config{ListenAddr: "127.0.0.1:0", CapMbps: 2.0, BaselineMbps: 8.0})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	// 3 MB delivered while at 25 Mbps (above 8 Mbps baseline) -> 0 raw saved.
+	srv.recordVideoWindowChunk(3_000_000, 25.0)
+	if got := srv.windowRawSaved.Load(); got != 0 {
+		t.Fatalf("expected 0 raw saved at 25 Mbps, got %d", got)
+	}
+	// 100 KB delivered at 2 Mbps (4x below 8 Mbps baseline) -> 300 KB raw saved.
+	srv.recordVideoWindowChunk(100_000, 2.0)
+	if got := srv.windowRawSaved.Load(); got != 300_000 {
+		t.Fatalf("expected 300000 raw saved for 100 KB at 2 Mbps, got %d", got)
+	}
 }
 
 func TestConnectTunnelRejectsNonVideoAndPacesLoopback(t *testing.T) {

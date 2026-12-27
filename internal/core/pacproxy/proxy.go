@@ -188,6 +188,7 @@ type Server struct {
 	rejected        atomic.Uint64
 	throttledSec    atomic.Bool
 	windowBytes     atomic.Uint64
+	windowRawSaved  atomic.Uint64
 	liveMbpsBits    atomic.Uint64 // float64 bits
 	boundAddr       atomic.Value  // string
 
@@ -228,7 +229,7 @@ func New(cfg Config) (*Server, error) {
 	norm := make([]string, 0, len(suffixes))
 	for _, s := range suffixes {
 		s = strings.ToLower(strings.Trim(strings.TrimSpace(s), "."))
-		if s != "" {
+		if s != "" && (cfg.allowTestNet || isSafeSuffix(s)) {
 			norm = append(norm, s)
 		}
 	}
@@ -321,7 +322,7 @@ func (s *Server) SetSuffixes(suffixes []string) {
 	norm := make([]string, 0, len(suffixes))
 	for _, raw := range suffixes {
 		d := strings.ToLower(strings.Trim(strings.TrimSpace(raw), "."))
-		if d != "" {
+		if d != "" && (s.cfg.allowTestNet || isSafeSuffix(d)) {
 			norm = append(norm, d)
 		}
 	}
@@ -432,26 +433,29 @@ func (s *Server) sampleLoop(ctx context.Context) {
 			return
 		case <-ticker.C:
 			bytesSec := s.windowBytes.Swap(0)
+			rawSaved := s.windowRawSaved.Swap(0)
 			wasThrottled := s.throttledSec.Swap(false)
 			liveMbps := (float64(bytesSec) * 8.0) / 1_000_000.0
 			s.liveMbpsBits.Store(math.Float64bits(liveMbps))
 			capMbps := s.CapMbps()
-			// Scale conservative estimated video savings proportionally to actual bytes
-			// delivered so sparse 64 KB bursts never inflate into a full second of saved HD.
-			if bytesSec > 0 && (wasThrottled || liveMbps >= capMbps*0.65) && s.cfg.BaselineMbps > capMbps {
+			// Scale chunk-time raw saved bytes by fillRatio so sparse 64 KB bursts
+			// never inflate and cap switches never retroactively re-price 4K bytes.
+			if bytesSec > 0 && rawSaved > 0 && (wasThrottled || liveMbps >= capMbps*0.65) {
 				capBytesPerSec := (capMbps * 1_000_000.0) / 8.0
-				fillRatio := float64(bytesSec) / capBytesPerSec
-				if fillRatio > 1.0 {
-					fillRatio = 1.0
+				fillRatio := 1.0
+				if capBytesPerSec > 0 {
+					fillRatio = float64(bytesSec) / capBytesPerSec
+					if fillRatio > 1.0 {
+						fillRatio = 1.0
+					}
 				}
-				rawAvoided := float64(bytesSec) * ((s.cfg.BaselineMbps / capMbps) - 1.0) * fillRatio
-				if math.IsNaN(rawAvoided) || math.IsInf(rawAvoided, 0) || rawAvoided < 0 {
-					rawAvoided = 0
-				} else if rawAvoided > float64(math.MaxUint64) {
-					rawAvoided = float64(math.MaxUint64)
+				avoided := float64(rawSaved) * fillRatio
+				if math.IsNaN(avoided) || math.IsInf(avoided, 0) || avoided < 0 {
+					avoided = 0
+				} else if avoided > float64(math.MaxUint64) {
+					avoided = float64(math.MaxUint64)
 				}
-				avoidedBytes := uint64(rawAvoided)
-				s.savedEst.Add(avoidedBytes)
+				s.savedEst.Add(uint64(avoided))
 			}
 		}
 	}
@@ -550,24 +554,27 @@ func (s *Server) handleConn(ctx context.Context, client net.Conn) {
 
 	tunnelCtx, cancelTunnel := context.WithCancel(ctx)
 	defer cancelTunnel()
-	var upHalfClosed atomic.Bool
+	var dlMu sync.Mutex
+	var upHalfClosed bool
 	upDone := make(chan error, 1)
 	downDone := make(chan error, 1)
 	// Upstream requests (client -> CDN) flow unthrottled so ABR switches remain snappy.
 	go func() {
 		_, err := io.Copy(upstream, br)
 		if err == nil {
-			upHalfClosed.Store(true)
+			dlMu.Lock()
+			upHalfClosed = true
 			if tc, ok := upstream.(*net.TCPConn); ok {
 				_ = tc.CloseWrite()
 			}
 			_ = upstream.SetReadDeadline(time.Now().Add(15 * time.Second))
+			dlMu.Unlock()
 		}
 		upDone <- err
 	}()
 	// Downstream media or bulk downloads are paced on separate clocks so updates never starve video.
 	go func() {
-		s.copyPaced(tunnelCtx, client, upstream, lane == laneBulk, &upHalfClosed)
+		s.copyPaced(tunnelCtx, client, upstream, lane == laneBulk, &dlMu, &upHalfClosed)
 		downDone <- nil
 	}()
 	select {
@@ -581,9 +588,6 @@ func (s *Server) handleConn(ctx context.Context, client net.Conn) {
 			cancelTunnel()
 			_ = client.Close()
 			_ = upstream.Close()
-		} else {
-			// Allow legitimate trailing downstream bytes to drain without leaking stalled sockets forever.
-			_ = upstream.SetReadDeadline(time.Now().Add(15 * time.Second))
 		}
 		<-downDone
 		cancelTunnel()
@@ -599,7 +603,7 @@ var copyBufPool = sync.Pool{
 	},
 }
 
-func (s *Server) copyPaced(ctx context.Context, dst io.Writer, src io.Reader, isBulk bool, upHalfClosed *atomic.Bool) {
+func (s *Server) copyPaced(ctx context.Context, dst io.Writer, src io.Reader, isBulk bool, dlMu *sync.Mutex, upHalfClosed *bool) {
 	bp := copyBufPool.Get().(*[]byte)
 	buf := *bp
 	defer copyBufPool.Put(bp)
@@ -615,12 +619,20 @@ func (s *Server) copyPaced(ctx context.Context, dst io.Writer, src io.Reader, is
 		if ctx.Err() != nil {
 			return
 		}
-		if isConn && (upHalfClosed == nil || !upHalfClosed.Load()) {
-			_ = srcConn.SetReadDeadline(time.Now().Add(180 * time.Second))
+		if isConn {
+			if dlMu != nil && upHalfClosed != nil {
+				dlMu.Lock()
+				if !*upHalfClosed {
+					_ = srcConn.SetReadDeadline(time.Now().Add(180 * time.Second))
+				}
+				dlMu.Unlock()
+			} else {
+				_ = srcConn.SetReadDeadline(time.Now().Add(180 * time.Second))
+			}
 		}
 		n, err := src.Read(buf)
 		if n > 0 {
-			wait := s.reserveWait(n, isBulk)
+			wait, activeCapMbps := s.reserveWait(n, isBulk)
 			if wait > 0 {
 				if !isBulk {
 					s.throttledSec.Store(true)
@@ -649,7 +661,7 @@ func (s *Server) copyPaced(ctx context.Context, dst io.Writer, src io.Reader, is
 					s.bulkPacedBytes.Add(uint64(wn))
 				} else {
 					s.pacedBytes.Add(uint64(wn))
-					s.windowBytes.Add(uint64(wn))
+					s.recordVideoWindowChunk(wn, activeCapMbps)
 				}
 			}
 			if wErr != nil {
@@ -662,7 +674,20 @@ func (s *Server) copyPaced(ctx context.Context, dst io.Writer, src io.Reader, is
 	}
 }
 
-func (s *Server) reserveWait(n int, isBulk bool) time.Duration {
+func (s *Server) recordVideoWindowChunk(wn int, activeCapMbps float64) {
+	s.windowBytes.Add(uint64(wn))
+	if activeCapMbps > 0 && s.cfg.BaselineMbps > activeCapMbps {
+		chunkRaw := float64(wn) * ((s.cfg.BaselineMbps / activeCapMbps) - 1.0)
+		if !math.IsNaN(chunkRaw) && !math.IsInf(chunkRaw, 0) && chunkRaw > 0 {
+			if chunkRaw > float64(math.MaxUint64) {
+				chunkRaw = float64(math.MaxUint64)
+			}
+			s.windowRawSaved.Add(uint64(chunkRaw))
+		}
+	}
+}
+
+func (s *Server) reserveWait(n int, isBulk bool) (time.Duration, float64) {
 	var mbps float64
 	var mu *sync.Mutex
 	var next *time.Time
@@ -677,7 +702,7 @@ func (s *Server) reserveWait(n int, isBulk bool) time.Duration {
 	}
 	bytesPerSec := (mbps * 1_000_000.0) / 8.0
 	if bytesPerSec <= 0 {
-		return 0
+		return 0, mbps
 	}
 	const maxDebt = 2 * time.Second
 	durF := float64(time.Second) * float64(n) / bytesPerSec
@@ -700,7 +725,7 @@ func (s *Server) reserveWait(n int, isBulk bool) time.Duration {
 	}
 	*next = next.Add(dur)
 	mu.Unlock()
-	return wait
+	return wait, mbps
 }
 
 type hostLane uint8
