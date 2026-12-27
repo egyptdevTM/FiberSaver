@@ -2,7 +2,9 @@
 
 > **English** | [العربية (مصر)](README.ar.md) | [How Savings & Math Work](docs/how_savings_work.md) | [فهرس التوثيق العربي](docs/ar/README.md)
 
-Stretch your home or mobile internet quota on Windows and Android (`v0.16.0`), plus **Linux Preview** (`v0.1.3`, Rust) and **Apple Preview** (`v0.1.3`, Swift, iOS/iPadOS/macOS). No extra drivers in default mode, no spying, no ads, and one click to pause for games or undo everything.
+> **Buildable Beta (`main`):** Unreleased `v0.16.0` / Previews `v0.1.3` on `main` are **Buildable Betas** intended for community developers building from source (provided **AS IS** without warranty or liability under [Apache-2.0](LICENSE) sections 7 and 8). For everyday use, download the latest tagged release (`v0.15.9` / Previews `v0.1.2`) from [GitHub Releases](https://github.com/egyptdevTM/FiberSaver/releases).
+
+Stretch your home or mobile internet quota on Windows and Android (`v0.16.0`, Buildable Beta), plus **Linux Preview** (`v0.1.3`, Rust, Buildable Beta) and **Apple Preview** (`v0.1.3`, Swift, iOS/iPadOS/macOS, Buildable Beta). No extra drivers in default mode, no spying, no ads, and one click to pause for games or undo everything.
 
 > بالعربي (مصر): برنامج مجاني وخفيف يساعدك تحافظ على باقة النت في البيت أو الموبايل: بيمنع الإعلانات والتتبع، بينظم جودة الفيديو (`480p` للبيت و `360p` للهوت سبوت) وتحديثات البرامج والألعاب عشان الباقة تكمل معاك، وفيه زرار **وقّف للعب** وترجيع كل حاجة زي ما كانت في ثانية.
 
