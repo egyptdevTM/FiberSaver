@@ -10,9 +10,13 @@
 استخدم DNS موثوق ومبيسجلش بياناتك (مثلاً AdGuard DNS: <bdi dir="ltr">`94.140.14.14`</bdi> و <bdi dir="ltr">`94.140.15.15`</bdi>، أو Quad9: <bdi dir="ltr">`9.9.9.9`</bdi> و <bdi dir="ltr">`149.112.112.112`</bdi> لمنع المواقع الضارة):
 
 1. افتح صفحة الراوتر (غالباً <bdi dir="ltr">`http://192.168.1.1`</bdi>) وسجّل دخول بالبيانات اللي على ظهر الراوتر.
-2. **WE Fiber / DSL (موديلات Huawei HG630 V2 و DG8045 و ZTE H168N و ZTE H188A):**
+2. **WE Fiber / DSL (موديلات Huawei HG630 V2 و DG8045 و ZTE H168N و ZTE H188A و ZTE F679L):**
    - ادخل على **Home Network > LAN > DHCP Server** (أو **Local Network > LAN > DHCP Server** على ZTE).
-   - غيّر **Primary DNS** و **Secondary DNS** من تلقائي إلى <bdi dir="ltr">`94.140.14.14`</bdi> و <bdi dir="ltr">`94.140.15.15`</bdi> (أو <bdi dir="ltr">`8.8.8.8`</bdi> و <bdi dir="ltr">`8.8.4.4`</bdi> لو موقع فتح غريب على WE).
+   - غيّر **Primary DNS** و **Secondary DNS** من تلقائي إلى <bdi dir="ltr">`94.140.14.14`</bdi> و <bdi dir="ltr">`94.140.15.15`</bdi> (أو <bdi dir="ltr">`9.9.9.9`</bdi> و <bdi dir="ltr">`149.112.112.112`</bdi> لمنع المواقع الضارة).
+   - **نصايح لموديل ZTE F679L (فايبر WE):**
+     - أقصى MTU للـ PPPoE على WE هو <bdi dir="ltr">`1492`</bdi> (ضبط <bdi dir="ltr">`1500`</bdi> بيفشل). لو مواقع HTTPS بتعلّق شغّل <bdi dir="ltr">`.\bin\FiberSaver.exe fix quic probe`</bdi>.
+     - افصل اسم شبكة 2.4 GHz عن 5 GHz (اقفل Band Steering) عشان الموبايلات متفضلش تنط بين الشبكتين.
+     - اقفل IPv6 / DHCPv6 لو خط WE عندك IPv4 بس، عشان الأجهزة متستناش تايم أوت على IPv6 مش شغال.
    - احفظ الإعدادات وافصل الواي فاي وشغّله على الموبايلات والتلفزيون.
 3. **Vodafone DSL (موديلات HG630 و HG531 و H108N):**
    - ادخل على **Basic > LAN > DHCP** (أو **Network > LAN > DHCP Server**).
@@ -32,7 +36,7 @@
 (أو خلّي `"lan_dns_enabled": true` و `"dns_listen_addr": "0.0.0.0:53"` جوه `C:\ProgramData\FiberSaver\config.json`.)
 - FiberSaver بيرفض **أي طلب** جاي من برة شبكة البيت الخاصة (`RFC 1918` أو link-local أو loopback فقط). عمره ما بيشتغل كـ DNS مفتوح للإنترنت.
 - من أول `v0.15.6`، اكتشاف IP الشبكة الداخلية بيتجاهل الكروت الوهمية و الـ VPN (`vEthernet` و `WSL` و `Docker` و `VMware` و `VirtualBox` و `Tailscale` و `WireGuard`)، وبيخلّي IPv6 المحلي (`[::1]:53`) شغال.
-- حط **Primary DNS** في الراوتر على IP الكمبيوتر المحلي (مثلاً <bdi dir="ltr">`192.168.1.10`</bdi>، موجود بزرار نسخ في لوحة التحكم) وحط **Secondary DNS** على <bdi dir="ltr">`8.8.8.8`</bdi> عشان البيت يفضل شغال لو الكمبيوتر نام أو اتقفل.
+- حط **Primary DNS** في الراوتر على IP الكمبيوتر المحلي (مثلاً <bdi dir="ltr">`192.168.1.10`</bdi>، موجود بزرار نسخ في لوحة التحكم). سيب **Secondary DNS** فاضي لو الراوتر بيسمح، أو استخدم بديل مانع للإعلانات (<bdi dir="ltr">`94.140.14.14`</bdi> أو <bdi dir="ltr">`9.9.9.9`</bdi>). متستخدمش <bdi dir="ltr">`8.8.8.8`</bdi> كـ Secondary DNS لأن ويندوز وأندرويد وآيفون بيبعتوا له طلبات حتى لو الأول شغال، وده بيعدّي حجب الإعلانات.
 - لإيقافه في أي وقت: <bdi dir="ltr">`.\bin\FiberSaver.exe config lan-dns off`</bdi> (بعد ما ترجّع إعداد الراوتر لتلقائي).
 
 ## إزاي ترجّع كل حاجة زي ما كانت؟

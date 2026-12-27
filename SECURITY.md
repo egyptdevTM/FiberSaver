@@ -6,7 +6,8 @@
 - No telemetry endpoints, no VPN routing, no TLS MITM decryption or custom root certificates, and no LAN ARP spoofing.
 - All user-mode WFP sessions use `FWPM_SESSION_FLAG_DYNAMIC` so rules vanish automatically on process exit or crash.
 - Outbound downloads (DoH, blocklists, and update manifests) and PAC `CONNECT` tunnels enforce `accounting.IsPublicSSRFTarget` (and equivalent public-IP checks on Android), blocking loopback, private LAN, link-local, multicast, CGNAT (`100.64.0.0/10`), NAT64 (`64:ff9b::/96`), 6to4 (`2002::/16`), documentation ranges (`192.0.2.0/24`, `198.51.100.0/24`, `203.0.113.0/24`), `0.0.0.0/8`, `240.0.0.0/4`, and `255.255.255.255` (including after redirects).
-- The embedded localhost dashboard strips URL tokens via `303 See Other` into an `HttpOnly; SameSite=Strict` cookie and enforces CSP `frame-ancestors 'none'; base-uri 'none'; form-action 'self'`.
+- The embedded Windows localhost dashboard delivers the 256-bit session token in the URL fragment (`/#t=<token>`, redirecting legacy `/?t=` via `303 See Other`) and authenticates `/api/*` solely via the `X-FiberSaver-Token` header (rejecting cookies and query strings on `/api/*`), with CSP `frame-ancestors 'none'; base-uri 'none'; form-action 'self'`.
+- Port-conflict detection (`internal/winapi/portconflict_windows.go`) is report-only and never terminates external processes or services.
 - Opt-in local dev logs (`-tags dev` only, excluded from release binaries) scrub token/secret keys and `ghp_`, `github_pat_`, and `Bearer ` strings automatically.
 - Updates use static `releases/latest/download/latest.json` (never `api.github.com`) and verify SHA-256, PE padding, and Authenticode before execution.
 

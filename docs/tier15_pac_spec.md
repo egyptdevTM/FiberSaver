@@ -35,5 +35,5 @@ With Windows 11 Memory Integrity (HVCI) enabled by default on modern systems, ke
 - Encrypted HTTPS payloads cannot be compressed or deduplicated in-flight without TLS MITM (intentionally out of scope).
 
 ## 3. Embedded Dashboard Decision
-- Embedded localhost HTTP/1.1 dashboard inside the single `FiberSaver.exe` binary (`embed.FS`, ephemeral loopback port, 256-bit random session token exchanged via `303 See Other` into an `HttpOnly; SameSite=Strict` cookie, CSP `frame-ancestors 'none'; base-uri 'none'; form-action 'self'`, strict `Host`/`Origin` checks, English + light Egyptian Arabic `dir="rtl"`, `prefers-color-scheme`, `prefers-reduced-motion`, full ARIA).
+- Embedded localhost HTTP/1.1 dashboard inside the single `FiberSaver.exe` binary (`embed.FS`, ephemeral loopback port, 256-bit random session token delivered in the URL fragment `/#t=<token>` with legacy `/?t=` `303 See Other` redirect and `X-FiberSaver-Token` header auth on `/api/*`, rejecting cookies and query strings, CSP `frame-ancestors 'none'; base-uri 'none'; form-action 'self'`, strict `Host`/`Origin` checks, English + light Egyptian Arabic `dir="rtl"`, `prefers-color-scheme`, `prefers-reduced-motion`, full ARIA).
 - Consumes 0 MB RAM when closed, requires zero Node.js/WebView2 build overhead, and keeps SignPath signing to a single inner executable.

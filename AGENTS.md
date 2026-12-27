@@ -59,8 +59,8 @@ For any non-trivial task, close with a proportional summary of:
 ## 8. FiberSaver Project Constraints (from `research.md`, Dec 2026)
 
 ### Stack & Version Pins
-- **Core / Service / CLI:** Go 1.27 (`go1.27.3`, Oct 2026), Green Tea GC default, `GOMEMLIMIT=24MiB`, pure-Go `golang.org/x/sys/windows` `LazyDLL`, zero `cgo` (no local MSVC or MinGW).
-- **UI (Two-Process Split):** Native Win32 system tray (`fibersaver-tray.exe`, 3 to 5 MB RAM) always on + on-demand Wails v3.0.0 dashboard (`fibersaver-ui.exe`, 0 MB when closed, reuses Win11 WebView2, supports English and Arabic RTL).
+- **Core / Service / CLI:** Go 1.27 (`go1.27.3`, Oct 2026), Green Tea GC default, `GOMEMLIMIT=20MiB` (service), pure-Go `golang.org/x/sys/windows` `LazyDLL`, zero `cgo` for release/dev builds (local WinLibs GCC exists solely for optional `-race` testing).
+- **UI (Single Unified Binary, Current Implementation):** Single `FiberSaver.exe` combining the elevated SCM service, native Win32 system tray (`CreateDIBSection`, 3 to 5 MB RAM), and on-demand embedded `embed.FS` localhost HTTP/1.1 dashboard (0 MB RAM when closed, zero WebView2/Electron overhead, English + 5 Arabic dialects RTL). Planned future target: split out an `asInvoker` consent wizard so interactive UI does not run elevated.
 - **Packaging & Distribution:** Inno Setup 7.1.1 (never name the installer `setup.exe`), Winget via Komac v2.17.2, Scoop custom bucket, Chocolatey. License: Apache-2.0 (or MIT) for host app; OSI-approved, no commercial dual-licensing.
 
 ### Hexagonal Layout & Win32 Contracts
