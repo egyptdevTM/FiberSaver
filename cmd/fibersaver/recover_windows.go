@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"strings"
 
@@ -68,17 +69,18 @@ func resetAdapterDHCP(ctx context.Context, alias string, dryRun bool) error {
 		return nil
 	}
 	netsh := system32Exe("netsh.exe")
-	var errs []error
 	out4, err4 := exec.CommandContext(ctx, netsh, "interface", "ipv4", "set", "dnsservers", "name="+alias, "source=dhcp").CombinedOutput()
-	if err4 != nil {
-		errs = append(errs, fmt.Errorf("reset IPv4 DNS on %q: %s (%w)", alias, strings.TrimSpace(string(out4)), err4))
-	}
 	out6, err6 := exec.CommandContext(ctx, netsh, "interface", "ipv6", "set", "dnsservers", "name="+alias, "source=dhcp").CombinedOutput()
-	if err6 != nil {
-		errs = append(errs, fmt.Errorf("reset IPv6 DNS on %q: %s (%w)", alias, strings.TrimSpace(string(out6)), err6))
+	if err4 != nil {
+		errV4 := fmt.Errorf("reset IPv4 DNS on %q: %s (%w)", alias, strings.TrimSpace(string(out4)), err4)
+		if err6 != nil {
+			return errors.Join(errV4, fmt.Errorf("reset IPv6 DNS on %q: %s (%w)", alias, strings.TrimSpace(string(out6)), err6))
+		}
+		return errV4
 	}
-	if len(errs) > 0 {
-		return errors.Join(errs...)
+	if err6 != nil {
+		// IPv4-only adapters (common on ISP links without IPv6) fail the IPv6 netsh command.
+		fmt.Fprintf(os.Stderr, "warning: reset IPv6 DNS on %q failed after IPv4 succeeded: %s (%v)\n", alias, strings.TrimSpace(string(out6)), err6)
 	}
 	fmt.Printf("dns: restored DHCP on %q\n", alias)
 	return nil
