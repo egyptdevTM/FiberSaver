@@ -1,7 +1,7 @@
 import Foundation
 
 public enum FiberSaverMeta {
-    public static let version = "0.1.2"
+    public static let version = "0.1.3"
     public static let appGroupID = "group.dev.egyptdev.fibersaver"
     public static let tunnelBundleID = "dev.egyptdev.fibersaver.apple.tunnel"
     public static let defaultBlocklistPreset = "hagezi-pro-plus"

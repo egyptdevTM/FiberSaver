@@ -8,7 +8,7 @@ Usage:
   python scripts/check_repo.py
   python scripts/check_repo.py --staged
   python scripts/check_repo.py --expected-version 0.16.0
-  python scripts/check_repo.py --expected-preview-version 0.1.2
+  python scripts/check_repo.py --expected-preview-version 0.1.3
   python scripts/check_repo.py --release-notes notes.md
   python scripts/check_repo.py --check-live-releases
 """
