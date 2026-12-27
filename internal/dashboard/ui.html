@@ -915,12 +915,31 @@ try {
 let copyTimer = null;
 let pollSeq = 0;
 function normNum(s) {
-  return String(s || "")
+  let t = String(s || "")
     .trim()
     .replace(/[\u0660-\u0669]/g, ch => String(ch.charCodeAt(0) - 0x0660))
     .replace(/[\u06F0-\u06F9]/g, ch => String(ch.charCodeAt(0) - 0x06F0))
-    .replace(/[,\u066B]/g, ".")
-    .replace(/[\u066C\s]/g, "");
+    .replace(/\u066B/g, ".")
+    .replace(/[\u066C\s\u00A0\u202F]/g, "");
+  if (!t) return "";
+  const hasComma = t.indexOf(",") >= 0;
+  const hasDot = t.indexOf(".") >= 0;
+  if (hasComma && hasDot) {
+    if (t.lastIndexOf(",") > t.lastIndexOf(".")) {
+      t = t.replace(/\./g, "").replace(",", ".");
+    } else {
+      t = t.replace(/,/g, "");
+    }
+  } else if (hasComma) {
+    if (/^\d{1,3}(,\d{3})+$/.test(t)) {
+      t = t.replace(/,/g, "");
+    } else if (t.indexOf(",") === t.lastIndexOf(",")) {
+      t = t.replace(",", ".");
+    } else {
+      return "";
+    }
+  }
+  return /^\d+(\.\d+)?$/.test(t) ? t : "";
 }
 const bcp47 = l => l === "ar-eg" ? "ar-EG" : l === "ar-msa" ? "ar" : l === "ar-gulf" ? "ar-SA" : l === "ar-lev" ? "ar-LB" : l === "ar-mag" ? "ar-MA" : "en";
 function applyLang() {

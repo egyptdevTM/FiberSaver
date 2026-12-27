@@ -2,8 +2,10 @@ package dashboard
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/cookiejar"
+	"os/exec"
 	"strings"
 	"testing"
 
@@ -225,5 +227,63 @@ func TestDashboardAuthAndHostGuard(t *testing.T) {
 	_ = res.Body.Close()
 	if res.StatusCode != http.StatusOK || gotCmd != "set_lan_dns" || !gotVal {
 		t.Fatalf("POST /api/toggle set_lan_dns = (%d, %q, %v), want (200, set_lan_dns, true)", res.StatusCode, gotCmd, gotVal)
+	}
+}
+
+func TestNormNumThousandsAndDecimals(t *testing.T) {
+	nodePath, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not installed")
+	}
+	html := string(uiHTML)
+	start := strings.Index(html, "function normNum(s) {")
+	if start < 0 {
+		t.Fatal("normNum not found in uiHTML")
+	}
+	end := strings.Index(html[start:], "\n}")
+	if end < 0 {
+		t.Fatal("normNum closing brace not found in uiHTML")
+	}
+	fnSrc := html[start : start+end+2]
+	script := fnSrc + `
+const cases = [
+  ["1,000", "1000"],
+  ["12,500", "12500"],
+  ["1,234,567", "1234567"],
+  ["1,5", "1.5"],
+  ["150,25", "150.25"],
+  ["1,500.75", "1500.75"],
+  ["1.500,75", "1500.75"],
+  ["1.500", "1.500"],
+  ["\u0661\u066C\u0660\u0660\u0660", "1000"],
+  ["\u0661\u0665\u0660\u066B\u0665", "150.5"],
+  ["\u06F1,\u06F0\u06F0\u06F0", "1000"],
+  ["1 000", "1000"],
+  ["1,2,3", ""],
+  ["12abc", ""],
+  ["", ""],
+  ["0", "0"],
+];
+const failed = [];
+for (const [inp, want] of cases) {
+  const got = normNum(inp);
+  if (got !== want) failed.push({ inp, got, want });
+}
+process.stdout.write(JSON.stringify(failed));
+`
+	out, err := exec.Command(nodePath, "-e", script).Output()
+	if err != nil {
+		t.Fatalf("node execution failed: %v", err)
+	}
+	var failed []struct {
+		Inp  string `json:"inp"`
+		Got  string `json:"got"`
+		Want string `json:"want"`
+	}
+	if err := json.Unmarshal(out, &failed); err != nil {
+		t.Fatalf("decode node output %q: %v", out, err)
+	}
+	if len(failed) > 0 {
+		t.Fatalf("normNum mismatches: %+v", failed)
 	}
 }

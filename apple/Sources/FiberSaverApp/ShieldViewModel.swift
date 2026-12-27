@@ -245,15 +245,33 @@ final class ShieldViewModel: ObservableObject {
                 out.append(Character(UnicodeScalar(0x30 + (v - 0x0660))!))
             } else if v >= 0x06F0 && v <= 0x06F9 {
                 out.append(Character(UnicodeScalar(0x30 + (v - 0x06F0))!))
-            } else if ch == "," || ch == "\u{066B}" {
+            } else if ch == "\u{066B}" {
                 out.append(".")
-            } else if ch == "\u{066C}" || ch == " " {
+            } else if ch == "\u{066C}" || ch.isWhitespace {
                 continue
             } else {
                 out.append(ch)
             }
         }
-        return out
+        guard !out.isEmpty else { return "" }
+        let hasComma = out.contains(",")
+        let hasDot = out.contains(".")
+        if hasComma && hasDot {
+            if let lastC = out.lastIndex(of: ","), let lastD = out.lastIndex(of: "."), lastC > lastD {
+                out = out.replacingOccurrences(of: ".", with: "").replacingOccurrences(of: ",", with: ".")
+            } else {
+                out = out.replacingOccurrences(of: ",", with: "")
+            }
+        } else if hasComma {
+            if out.range(of: #"^\d{1,3}(,\d{3})+$"#, options: .regularExpression) != nil {
+                out = out.replacingOccurrences(of: ",", with: "")
+            } else if out.filter({ $0 == "," }).count == 1 {
+                out = out.replacingOccurrences(of: ",", with: ".")
+            } else {
+                return ""
+            }
+        }
+        return out.range(of: #"^\d+(\.\d+)?$"#, options: .regularExpression) != nil ? out : ""
     }
 
     func applyQuotaInputs() {
