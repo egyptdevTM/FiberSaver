@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/netip"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -245,7 +246,7 @@ func TestProxyRetriesTCPOnTruncatedUDP(t *testing.T) {
 		_, _ = udpPC.WriteTo(resp, addr)
 	}()
 
-	var tcpHit bool
+	var tcpHit atomic.Bool
 	go func() {
 		c, aErr := tcpLn.Accept()
 		if aErr != nil {
@@ -260,7 +261,7 @@ func TestProxyRetriesTCPOnTruncatedUDP(t *testing.T) {
 		if _, err := io.ReadFull(c, req); err != nil {
 			return
 		}
-		tcpHit = true
+		tcpHit.Store(true)
 		resp := make([]byte, len(req))
 		copy(resp, req)
 		resp[2] = 0x80 // QR=1, TC=0
@@ -280,7 +281,7 @@ func TestProxyRetriesTCPOnTruncatedUDP(t *testing.T) {
 	}
 	q := buildQuery(0x9876, "dnssec.example.com", qtypeA)
 	resp := p.ProcessQuery(context.Background(), q)
-	if !tcpHit {
+	if !tcpHit.Load() {
 		t.Fatal("expected TCP retry when UDP upstream set TC=1")
 	}
 	if len(resp) < dnsHeaderLen || (resp[2]&0x02) != 0 {
