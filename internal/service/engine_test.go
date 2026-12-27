@@ -2,18 +2,23 @@ package service
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"net"
 	"net/netip"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/egyptdevTM/FiberSaver/internal/core/accounting"
+	"github.com/egyptdevTM/FiberSaver/internal/core/burst"
 	"github.com/egyptdevTM/FiberSaver/internal/core/config"
 	"github.com/egyptdevTM/FiberSaver/internal/core/dnsfilter"
 	"github.com/egyptdevTM/FiberSaver/internal/core/dnsproxy"
 	"github.com/egyptdevTM/FiberSaver/internal/core/pacproxy"
+	"github.com/egyptdevTM/FiberSaver/internal/core/tier2"
 	"github.com/egyptdevTM/FiberSaver/internal/ipc"
 	"github.com/egyptdevTM/FiberSaver/internal/store/sqlite"
 	"github.com/egyptdevTM/FiberSaver/internal/winapi"
@@ -580,5 +585,56 @@ func TestStartDNSClearsPointersOnExitForWatchdog(t *testing.T) {
 	eng.mu.Unlock()
 	if dnsPtr != nil || cancelFn != nil || doneCh != nil || active {
 		t.Fatalf("expected DNS state cleared on exit so watchdog can restart, got dns=%v cancel=%v done=%v active=%v", dnsPtr != nil, cancelFn != nil, doneCh != nil, active)
+	}
+}
+
+func TestTier2CacheAndBurstAlertClearedOnPause(t *testing.T) {
+	dir := t.TempDir()
+	dllPath := filepath.Join(dir, "WinDivert.dll")
+	payload := []byte("mock-windivert-dll-bytes")
+	if err := os.WriteFile(dllPath, payload, 0o600); err != nil {
+		t.Fatalf("write mock dll: %v", err)
+	}
+	sum := sha256.Sum256(payload)
+	hexSum := hex.EncodeToString(sum[:])
+
+	cfg := config.Default(dir)
+	cfg.Tier2OptIn = true
+	cfg.Tier2DLLPath = dllPath
+	cfg.Tier2ExpectedSHA256 = hexSum
+	eng := NewEngine(cfg, nil, nil, nil, nil, time.Minute, false)
+
+	in := tier2.GateInput{
+		OptIn:          true,
+		DLLPath:        dllPath,
+		ExpectedSHA256: hexSum,
+		RateMbps:       2.0,
+		MTU:            1492,
+	}
+	d1 := eng.cachedTier2Decision(in)
+	if !d1.Allowed {
+		t.Fatalf("expected initial decision Allowed=true, got %+v", d1)
+	}
+	d2 := eng.cachedTier2Decision(in)
+	if d2 != d1 || eng.tier2EvalCount.Load() != 1 {
+		t.Fatalf("expected cache hit (evals=1), got evals=%d d2=%+v", eng.tier2EvalCount.Load(), d2)
+	}
+	// Modify file content/size -> cache must invalidate immediately and fail closed.
+	if err := os.WriteFile(dllPath, append(payload, []byte("-tampered")...), 0o600); err != nil {
+		t.Fatalf("rewrite dll: %v", err)
+	}
+	d3 := eng.cachedTier2Decision(in)
+	if d3.Allowed || eng.tier2EvalCount.Load() != 2 {
+		t.Fatalf("expected cache invalidation on file change (Allowed=false, evals=2), got evals=%d d3=%+v", eng.tier2EvalCount.Load(), d3)
+	}
+
+	// Pause for Games must clear any frozen burstAlert immediately.
+	eng.mu.Lock()
+	eng.burstAlert = &burst.Alert{AppName: "steam.exe", BytesInWindow: 1_200_000_000, WindowSeconds: 60}
+	eng.mu.Unlock()
+	pauseOn := true
+	resp := eng.HandleIPCWithAuth(ipc.Request{Cmd: "pause_games", Value: &pauseOn}, true)
+	if !resp.OK || resp.Status == nil || resp.Status.BurstAlert != nil {
+		t.Fatalf("expected burstAlert cleared on pause_games=true, got %+v", resp.Status)
 	}
 }

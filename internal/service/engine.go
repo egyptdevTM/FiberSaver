@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/egyptdevTM/FiberSaver/internal/core/accounting"
@@ -150,6 +151,12 @@ type Engine struct {
 	cachedSugHostsAt  time.Time
 	prevDNSEnabled    *bool
 	prevDNSListen     string
+
+	tier2CacheMu    sync.Mutex
+	tier2CacheValid bool
+	tier2CacheKey   tier2CacheKey
+	tier2CacheDec   tier2.Decision
+	tier2EvalCount  atomic.Int64
 
 	pidMu        sync.Mutex
 	pidEpoch     uint64
@@ -626,6 +633,9 @@ func (e *Engine) handleIPCWithAuth(req ipc.Request, callerAdmin bool) ipc.Respon
 		e.mu.Lock()
 		e.pauseForGames = *req.Value
 		pausedNow := e.pauseForGames
+		if pausedNow {
+			e.burstAlert = nil
+		}
 		dnsSrv := e.dns
 		studyOn := e.cfg.StudyMode
 		pacSrv := e.pac
@@ -1844,8 +1854,9 @@ func (e *Engine) statusPayload() ipc.StatusPayload {
 		e.cachedShieldsAt = now
 		e.mu.Unlock()
 	}
-	// Evaluate Tier 2 gate (disk Lstat/SHA-256 read) outside e.mu so polls never stall engine locks.
-	t2Dec := tier2.Evaluate(t2In)
+	// Cache Tier 2 gate checks by input fields and file size/mtime so 2s status polls
+	// never re-read and SHA-256 hash up to 16 MB on every poll.
+	t2Dec := e.cachedTier2Decision(t2In)
 
 	var dnsQueries, dnsBlocked, dnsCacheHits uint64
 	if dnsSrv != nil {
@@ -2384,6 +2395,10 @@ func (e *Engine) takeSnapshot(ctx context.Context) {
 			e.topAppBytes = maxB
 			e.mu.Unlock()
 		}
+	} else if paused {
+		e.mu.Lock()
+		e.burstAlert = nil
+		e.mu.Unlock()
 	}
 
 	// Detect active VPN/WARP tunnel adapter (read-only telemetry for coexistence audits).
@@ -2561,7 +2576,7 @@ func (e *Engine) takeSnapshot(ctx context.Context) {
 		}
 		var ms runtime.MemStats
 		runtime.ReadMemStats(&ms)
-		t2Dec := tier2.Evaluate(tier2.GateInput{
+		t2Dec := e.cachedTier2Decision(tier2.GateInput{
 			OptIn:           t2OptIn,
 			HVCIEnabled:     hvciNow,
 			AntiCheatActive: acNow,
@@ -3046,4 +3061,53 @@ func activePolicyShields(reg winapi.Registry) []string {
 		out = append(out, "Spotlight Off")
 	}
 	return out
+}
+
+type tier2CacheKey struct {
+	OptIn           bool
+	HVCIEnabled     bool
+	AntiCheat       string
+	DLLPath         string
+	ExpectedSHA256  string
+	RateMbps        float64
+	MTU             int
+	StatOK          bool
+	FileSize        int64
+	ModTimeUnixNano int64
+}
+
+func (e *Engine) cachedTier2Decision(in tier2.GateInput) tier2.Decision {
+	key := tier2CacheKey{
+		OptIn:          in.OptIn,
+		HVCIEnabled:    in.HVCIEnabled,
+		AntiCheat:      strings.Join(in.AntiCheatActive, "\x00"),
+		DLLPath:        in.DLLPath,
+		ExpectedSHA256: in.ExpectedSHA256,
+		RateMbps:       in.RateMbps,
+		MTU:            in.MTU,
+	}
+	if in.OptIn && strings.TrimSpace(in.DLLPath) != "" {
+		if fi, err := os.Lstat(in.DLLPath); err == nil {
+			key.StatOK = true
+			key.FileSize = fi.Size()
+			key.ModTimeUnixNano = fi.ModTime().UnixNano()
+		}
+	}
+	e.tier2CacheMu.Lock()
+	if e.tier2CacheValid && e.tier2CacheKey == key {
+		dec := e.tier2CacheDec
+		e.tier2CacheMu.Unlock()
+		return dec
+	}
+	e.tier2CacheMu.Unlock()
+
+	e.tier2EvalCount.Add(1)
+	dec := tier2.Evaluate(in)
+
+	e.tier2CacheMu.Lock()
+	e.tier2CacheKey = key
+	e.tier2CacheDec = dec
+	e.tier2CacheValid = true
+	e.tier2CacheMu.Unlock()
+	return dec
 }
