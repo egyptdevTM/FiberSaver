@@ -313,7 +313,7 @@ func (s *Store) ResetUsage(ctx context.Context) error {
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit reset: %w", err)
 	}
-	return s.Checkpoint(ctx)
+	return s.CheckpointTruncate(ctx)
 }
 
 // GetMeta returns a key value from meta, with found=false when missing.

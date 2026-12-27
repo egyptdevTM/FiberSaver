@@ -2,6 +2,7 @@ package sqlite
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -84,7 +85,8 @@ func TestStoreRejectsNegativeBytes(t *testing.T) {
 
 func TestStoreResetUsage(t *testing.T) {
 	ctx := context.Background()
-	st, err := Open(ctx, filepath.Join(t.TempDir(), "reset.db"))
+	dbPath := filepath.Join(t.TempDir(), "reset.db")
+	st, err := Open(ctx, dbPath)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -113,6 +115,9 @@ func TestStoreResetUsage(t *testing.T) {
 	}
 	if v, ok, _ := st.GetMeta(ctx, "keep_me"); !ok || v != "yes" {
 		t.Fatalf("unrelated meta should stay intact, got (%q, %v)", v, ok)
+	}
+	if info, sErr := os.Stat(dbPath + "-wal"); sErr == nil && info.Size() != 0 {
+		t.Fatalf("expected WAL truncated to 0 bytes after ResetUsage, got %d", info.Size())
 	}
 }
 

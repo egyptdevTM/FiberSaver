@@ -10,6 +10,7 @@ CREATE TABLE IF NOT EXISTS usage_5m (
     pid         INTEGER NOT NULL,
     rx_bytes    INTEGER NOT NULL CHECK (rx_bytes >= 0),
     tx_bytes    INTEGER NOT NULL CHECK (tx_bytes >= 0),
+    app_name    TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (bucket_unix, pid)
 );
 
