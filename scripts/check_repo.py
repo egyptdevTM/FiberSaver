@@ -583,6 +583,7 @@ def check_apple_project(root: Path, errors: list[str]) -> None:
 
 def check_docs_localization(root: Path, errors: list[str]) -> None:
     en_docs = [
+        "CODE_SIGNING_POLICY.md",
         "DESIGN_SYSTEM.md",
         "how_savings_work.md",
         "release_signing.md",

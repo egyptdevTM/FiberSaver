@@ -14,6 +14,7 @@
 | **[نظام التصميم Fiber Prism](DESIGN_SYSTEM.md)** | الهوية البصرية، الألوان، قواعد الحركة (60fps)، RTL، وقائمة المراجعة | [DESIGN_SYSTEM.md](../DESIGN_SYSTEM.md) |
 | **[مواصفات تنظيم الفيديو Tier 1.5](tier15_pac_spec.md)** | تفاصيل تقنية لـ `/proxy.pac` و `CONNECT` والمسارات المنفصلة للويندوز وأندرويد ولينكس وآبل | [tier15_pac_spec.md](../tier15_pac_spec.md) |
 | **[التوقيع الرقمي والتوزيع و Tier 2](release_signing.md)** | قواعد SignPath وتوقيع أندرويد ومديري الحزم وشروط تشغيل WinDivert الاختياري | [release_signing.md](../release_signing.md) |
+| **[سياسة التوقيع الرقمي للكود](CODE_SIGNING_POLICY.md)** | سياسة SignPath Foundation العامة والأدوار و MFA وقائمة التقديم | [CODE_SIGNING_POLICY.md](../CODE_SIGNING_POLICY.md) |
 | **[عقود Win32 و C-ABI](win32_contracts.md)** | ملخص بالعربي للـ structs والتحقق الثابت مع رابط الجدول الرسمي الكامل | [win32_contracts.md](../win32_contracts.md) |
 | **[إشعارات الطرف الثالث والتراخيص](THIRD_PARTY_NOTICES.md)** | Apache-2.0 و WinDivert (LGPLv3) واعتماديات لينكس وآبل | [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md) |
 

@@ -3,6 +3,7 @@
 > [العربية (مصر)](ar/release_signing.md) | **English**
 
 ## 1. Windows Code Signing (SignPath Foundation)
+See [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md) for the public SignPath Foundation policy, team roles, MFA requirement, and application checklist.
 - Sign every inner EXE (`FiberSaver.exe`, recovery helpers) **before** packaging inside Inno Setup 7.
 - Apply an RFC 3161 SHA-256 timestamp and run `signtool verify /pa /all` as a hard CI gate.
 - Build release artifacts with `CGO_ENABLED=0 -trimpath` and zero UPX/packers (dev-only `scripts/build-dev.ps1` with `-tags dev` is never shipped; `CGO_ENABLED=1` is used only for `go test -race`). Publish Sigstore SLSA Level 3 provenance alongside `SHA256SUMS.txt` and static `latest.json` (never poll `api.github.com` from the updater).

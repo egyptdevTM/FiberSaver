@@ -5,6 +5,7 @@
 > **العربية (مصر)** | [English](../release_signing.md)
 
 ## 1. توقيع نسخ ويندوز (SignPath Foundation)
+راجع [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md) للسياسة العامة والأدوار ومتطلبات MFA وقائمة التقديم على SignPath Foundation.
 - توقيع كل ملف تنفيذي داخلي (`FiberSaver.exe` وأدوات الاسترجاع) **قبل** تجميعه جوه مثبّت Inno Setup 7.
 - إضافة ختم وقت `RFC 3161 SHA-256` وتشغيل `signtool verify /pa /all` كشرط أساسي في CI.
 - بناء نسخ الإصدار باستخدام `CGO_ENABLED=0 -trimpath` ومن غير أي ضاغطات (`UPX`). نسخة التطوير (`scripts/build-dev.ps1` بعلامة `-tags dev`) مش بتتنزل أبداً مع الإصدارات. مع نشر شهادة مصدر SLSA Level 3 و `SHA256SUMS.txt` و `latest.json` الثابت.
