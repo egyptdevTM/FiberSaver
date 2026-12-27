@@ -3,80 +3,42 @@
 package winapi
 
 import (
-	"context"
 	"encoding/binary"
 	"os"
-	"os/exec"
-	"time"
+	"runtime"
+	"sort"
 	"unsafe"
-
-	"golang.org/x/sys/windows"
 )
 
 var procGetExtendedUdpTable = iphlpapiOwner.NewProc("GetExtendedUdpTable")
 
 const udpTableOwnerPID uint32 = 1
 
-// ClearLocalPortConflicts stops known non-system external DNS/proxy processes
-// holding the requested local port (e.g., 53 or 18881). Critical Windows system
-// processes (System, svchost.exe, lsass.exe, etc.) and FiberSaver itself are never terminated.
+// ClearLocalPortConflicts reports known non-system external DNS/proxy processes
+// holding the requested local port (e.g., 53 or 18881) without force-killing
+// them. FiberSaver never calls TerminateProcess or stops other services
+// silently without explicit user consent.
 func ClearLocalPortConflicts(port uint16, includeUDP bool) []string {
 	selfPID := uint32(os.Getpid())
-	// Fast path: spawn zero sc.exe subprocesses when the port is already free.
 	pids := listeningPIDsOnPort(port, includeUDP)
 	if len(pids) == 0 {
 		return nil
 	}
-	var stopped []string
-
-	if port == 53 {
-		for _, svc := range []string{"AcrylicDNSProxySvc", "dnscrypt-proxy", "AdGuardHome", "unbound"} {
-			stopServiceIfRunning(svc)
-		}
-		pids = listeningPIDsOnPort(port, includeUDP)
-	}
-
+	seen := make(map[string]struct{}, len(pids))
+	var conflicts []string
 	for pid := range pids {
 		name := ProcessName(pid)
 		if !IsSafeConflictTarget(pid, selfPID, name) {
 			continue
 		}
-		if terminatePID(pid) {
-			stopped = append(stopped, name)
+		if _, dup := seen[name]; dup {
+			continue
 		}
+		seen[name] = struct{}{}
+		conflicts = append(conflicts, name)
 	}
-	return stopped
-}
-
-func stopServiceIfRunning(name string) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	scPath := system32Tool("sc.exe")
-	out, err := exec.CommandContext(ctx, scPath, "query", name).Output()
-	if err != nil || isSCStateStopped(string(out)) {
-		return
-	}
-	_ = exec.CommandContext(ctx, scPath, "stop", name).Run()
-	deadline := time.Now().Add(4 * time.Second)
-	for time.Now().Before(deadline) {
-		if ctx.Err() != nil {
-			return
-		}
-		qOut, _ := exec.CommandContext(ctx, scPath, "query", name).Output()
-		if isSCStateStopped(string(qOut)) {
-			return
-		}
-		time.Sleep(200 * time.Millisecond)
-	}
-}
-
-func terminatePID(pid uint32) bool {
-	h, err := windows.OpenProcess(windows.PROCESS_TERMINATE, false, pid)
-	if err != nil {
-		return false
-	}
-	defer func() { _ = windows.CloseHandle(h) }()
-	return windows.TerminateProcess(h, 1) == nil
+	sort.Strings(conflicts)
+	return conflicts
 }
 
 func listeningPIDsOnPort(port uint16, includeUDP bool) map[uint32]struct{} {
@@ -125,12 +87,15 @@ func listeningPIDsOnPort(port uint16, includeUDP bool) map[uint32]struct{} {
 func collectUDPPIDs(family uint32, rowSize, portOff, pidOff int, wantPort uint32, out map[uint32]struct{}) {
 	var size uint32
 	_, _, _ = procGetExtendedUdpTable.Call(0, uintptr(unsafe.Pointer(&size)), 0, uintptr(family), uintptr(udpTableOwnerPID), 0)
+	runtime.KeepAlive(&size)
 	if size == 0 {
 		return
 	}
 	buf := make([]byte, size+1024)
 	size = uint32(len(buf))
 	r2, _, _ := procGetExtendedUdpTable.Call(uintptr(unsafe.Pointer(&buf[0])), uintptr(unsafe.Pointer(&size)), 0, uintptr(family), uintptr(udpTableOwnerPID), 0)
+	runtime.KeepAlive(buf)
+	runtime.KeepAlive(&size)
 	if r2 != 0 || len(buf) < 4 {
 		return
 	}
