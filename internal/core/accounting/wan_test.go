@@ -27,6 +27,8 @@ func TestIsWANAddress(t *testing.T) {
 		{"ipv6 loopback", "::1", false},
 		{"ipv6 ula", "fd00::1", false},
 		{"ipv6 link-local", "fe80::1", false},
+		{"ipv6 site-local zoned", "fec0::1%eth0", false},
+		{"ipv6 compat zoned", "::127.0.0.1%eth0", false},
 		{"ipv6 multicast", "ff02::1", false},
 		{"ipv6 public", "2606:4700:4700::1111", true},
 	}
@@ -191,7 +193,10 @@ func TestIsPublicSSRFTarget(t *testing.T) {
 		{"198.51.100.1", false},
 		{"203.0.113.1", false},
 		{"64:ff9b::127.0.0.1", false},
+		{"64:ff9b::127.0.0.1%eth0", false},
 		{"2002:c0a8:0101::", false},
+		{"2002:c0a8:0101::%eth0", false},
+		{"2001:db8::1%eth0", false},
 		{"::1", false},
 	}
 	for _, tc := range tests {

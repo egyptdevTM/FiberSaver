@@ -42,7 +42,7 @@ func IsWANAddress(addr netip.Addr) bool {
 	if !addr.IsValid() {
 		return false
 	}
-	unmapped := addr.Unmap()
+	unmapped := addr.Unmap().WithZone("")
 	if unmapped.IsUnspecified() ||
 		unmapped.IsLoopback() ||
 		unmapped.IsPrivate() ||
@@ -70,7 +70,7 @@ func IsPublicSSRFTarget(addr netip.Addr) bool {
 	if !IsWANAddress(addr) {
 		return false
 	}
-	unmapped := addr.Unmap()
+	unmapped := addr.Unmap().WithZone("")
 	if unmapped.Is4() {
 		if prefixCGNAT.Contains(unmapped) ||
 			prefixIETFProto.Contains(unmapped) ||
@@ -166,7 +166,7 @@ func (r *Reconciler) Record(ev PacketEvent) bool {
 	if !ev.Remote.IsValid() {
 		return false
 	}
-	unmapped := ev.Remote.Unmap()
+	unmapped := ev.Remote.Unmap().WithZone("")
 	if unmapped.IsLoopback() || unmapped.IsUnspecified() {
 		return false
 	}
