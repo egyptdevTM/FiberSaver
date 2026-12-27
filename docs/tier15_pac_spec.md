@@ -2,7 +2,7 @@
 
 > [العربية (مصر)](ar/tier15_pac_spec.md) | **English**
 
-Status: Implemented in `v0.7` through `v0.15.9`.
+Status: Implemented in `v0.7` through `v0.16.0`.
 
 ## 1. Problem Statement
 With Windows 11 Memory Integrity (HVCI) enabled by default on modern systems, kernel-mode `WinDivert64.sys` cannot load (`ERROR_INVALID_IMAGE_HASH`). Video streaming and silent OS/launcher downloads account for the majority of residential fiber consumption (e.g., 150 GB, 250 GB, and 500 GB monthly caps), so a driverless pacing layer is required alongside Tier 1 policies, DNS filtering, and WFP enforcement.

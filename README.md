@@ -2,7 +2,7 @@
 
 > **English** | [العربية (مصر)](README.ar.md) | [How Savings & Math Work](docs/how_savings_work.md) | [فهرس التوثيق العربي](docs/ar/README.md)
 
-Stretch your home or mobile internet quota on Windows and Android (`v0.15.9`), plus **Linux Preview** (`v0.1.2`, Rust) and **Apple Preview** (`v0.1.2`, Swift, iOS/iPadOS/macOS). No extra drivers in default mode, no spying, no ads, and one click to pause for games or undo everything.
+Stretch your home or mobile internet quota on Windows and Android (`v0.16.0`), plus **Linux Preview** (`v0.1.2`, Rust) and **Apple Preview** (`v0.1.2`, Swift, iOS/iPadOS/macOS). No extra drivers in default mode, no spying, no ads, and one click to pause for games or undo everything.
 
 > بالعربي (مصر): برنامج مجاني وخفيف يساعدك تحافظ على باقة النت في البيت أو الموبايل: بيمنع الإعلانات والتتبع، بينظم جودة الفيديو (`480p` للبيت و `360p` للهوت سبوت) وتحديثات البرامج والألعاب عشان الباقة تكمل معاك، وفيه زرار **وقّف للعب** وترجيع كل حاجة زي ما كانت في ثانية.
 
@@ -16,7 +16,7 @@ Stretch your home or mobile internet quota on Windows and Android (`v0.15.9`), p
 7. Want to undo everything? Right-click the tray icon and choose **Revert Policies** or **Uninstall Service**.
 
 ## Android App (Kotlin, No Root)
-Build the native Kotlin Android APK (`dev.egyptdev.fibersaver` `0.15.9`, `versionCode 159`) on Google Colab using [FiberSaver_Android_Build.ipynb](FiberSaver_Android_Build.ipynb), or grab the latest APK from [GitHub Releases](https://github.com/egyptdevTM/FiberSaver/releases). Includes:
+Build the native Kotlin Android APK (`dev.egyptdev.fibersaver` `0.16.0`, `versionCode 160`) on Google Colab using [FiberSaver_Android_Build.ipynb](FiberSaver_Android_Build.ipynb), or grab the latest APK from [GitHub Releases](https://github.com/egyptdevTM/FiberSaver/releases). Includes:
 - English and light Egyptian Arabic RTL (`values-ar`) with Android 15 edge-to-edge (`WindowCompat` + `WindowInsetsControllerCompat`) and IME keyboard insets
 - **Family Mode (`FamilyGuard`):** Sync your WE/Vodafone GB total on a canonical combined scope (unaffected by `TOP APPS` filters) to track how much other home Wi-Fi devices burn, auto-tightens video to `360p` under `5 GB/day` left (including `0 GB/day`), sorts clock-skewed snapshots safely, and shows a collapsible **Family Wi-Fi & Router** checklist with one-tap **Open Router** (`http://192.168.1.1`)
 - **Per-network usage clarity:** Separate **All / Wi-Fi / Mobile** `TOP APPS` filter, `TAG_NONE` duplicate-row guard, `24h:` and `W ... / M ...` breakdown per app row, background `usageExec` reads, and in-memory UID label caching

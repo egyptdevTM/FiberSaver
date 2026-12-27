@@ -37,7 +37,7 @@ import (
 )
 
 const (
-	Version             = "0.15.9"
+	Version             = "0.16.0"
 	metaLastNICCounters = "last_nic_counters"
 	metaSavingsCycle    = "savings_cycle_v1"
 	metaFamilySnapshots = "family_isp_snapshots_v1"
