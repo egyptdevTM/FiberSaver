@@ -9,6 +9,46 @@ $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 $BinDir = Join-Path $RepoRoot "bin"
 $TargetExe = Join-Path $BinDir "FiberSaver.exe"
 $StageExe = Join-Path $BinDir ".FiberSaver-stage.exe"
+$PrevExe = Join-Path $BinDir "FiberSaver.prev.exe"
+
+$origCgoSet = Test-Path Env:CGO_ENABLED
+$origCgo = $env:CGO_ENABLED
+$origGoCacheSet = Test-Path Env:GOCACHE
+$origGoCache = $env:GOCACHE
+$hadTray = $false
+$stoppedSvc = $false
+$startedSvc = $false
+$launchedTrayProc = $null
+$backedUp = $false
+$swapped = $false
+$restored = $false
+
+function Test-IsTrayCommandLine {
+    param(
+        [string]$CommandLine,
+        [string]$ExpectedExe
+    )
+    if ([string]::IsNullOrWhiteSpace($CommandLine) -or [string]::IsNullOrWhiteSpace($ExpectedExe)) {
+        return $false
+    }
+    $trimmed = $CommandLine.Trim()
+    $argsPart = $null
+    if ($trimmed.StartsWith('"')) {
+        $endQuote = $trimmed.IndexOf('"', 1)
+        if ($endQuote -lt 0) { return $false }
+        $exePart = $trimmed.Substring(1, $endQuote - 1)
+        if ($exePart -ine $ExpectedExe) { return $false }
+        $argsPart = $trimmed.Substring($endQuote + 1).Trim()
+    } elseif ($trimmed.Length -ge $ExpectedExe.Length -and $trimmed.Substring(0, $ExpectedExe.Length) -ieq $ExpectedExe) {
+        if ($trimmed.Length -gt $ExpectedExe.Length -and -not [char]::IsWhiteSpace($trimmed[$ExpectedExe.Length])) {
+            return $false
+        }
+        $argsPart = $trimmed.Substring($ExpectedExe.Length).Trim()
+    } else {
+        return $false
+    }
+    return ([string]::IsNullOrEmpty($argsPart) -or ($argsPart -match '^--?(show|pipe|no-auto)\b'))
+}
 
 Push-Location $RepoRoot
 try {
@@ -24,10 +64,9 @@ try {
     $trayProcs = Get-CimInstance Win32_Process -Filter "Name='FiberSaver.exe'" -ErrorAction SilentlyContinue |
         Where-Object {
             $_.ExecutablePath -and ($_.ExecutablePath -ieq $TargetExe) -and
-            $_.CommandLine -notmatch '--?(service|console|recover|uninstall)\b'
+            (Test-IsTrayCommandLine -CommandLine $_.CommandLine -ExpectedExe $TargetExe)
         }
     $hadTray = [bool]($trayProcs)
-    $stoppedSvc = $false
     foreach ($p in $trayProcs) {
         Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue
     }
@@ -41,15 +80,31 @@ try {
     }
     Start-Sleep -Milliseconds 500
 
-    Write-Host "=== [3/5] Clean stale bin/ files and install staged EXE ==="
-    foreach ($pat in @("FiberSaver.exe~", "FiberSaver.prev.exe", "*.tmp", "*.bak")) {
+    Write-Host "=== [3/5] Back up current EXE and install staged EXE ==="
+    foreach ($pat in @("FiberSaver.exe~", "*.tmp", "*.bak")) {
         Get-ChildItem -Path $BinDir -Filter $pat -ErrorAction SilentlyContinue |
             Remove-Item -Force -ErrorAction SilentlyContinue
     }
-    $swapped = $false
+    if (Test-Path $PrevExe) {
+        Remove-Item -Path $PrevExe -Force -ErrorAction Stop
+    }
+    if (Test-Path $TargetExe) {
+        for ($i = 0; $i -lt 10; $i++) {
+            try {
+                Move-Item -Path $TargetExe -Destination $PrevExe -Force -ErrorAction Stop
+                $backedUp = $true
+                break
+            } catch {
+                Start-Sleep -Milliseconds 500
+            }
+        }
+        if (-not $backedUp) {
+            throw "Could not back up $TargetExe to $PrevExe (file still locked)"
+        }
+    }
     for ($i = 0; $i -lt 10; $i++) {
         try {
-            Move-Item -Path $StageExe -Destination $TargetExe -Force
+            Move-Item -Path $StageExe -Destination $TargetExe -Force -ErrorAction Stop
             $swapped = $true
             break
         } catch {
@@ -66,12 +121,13 @@ try {
         if ($svc) {
             Start-Service -Name FiberSaver -ErrorAction Stop
             $svc.WaitForStatus("Running", [TimeSpan]::FromSeconds(15))
+            $startedSvc = $true
         }
     }
 
     Write-Host "=== [5/5] Relaunch tray if previously running ==="
     if ($hadTray -and -not $NoTray) {
-        Start-Process -FilePath $TargetExe -WorkingDirectory $RepoRoot
+        $launchedTrayProc = Start-Process -FilePath $TargetExe -WorkingDirectory $RepoRoot -PassThru
     }
 
     if (-not $SkipService -and -not $SkipHealthCheck) {
@@ -115,18 +171,55 @@ try {
         }
     }
 
+    if ($backedUp -and (Test-Path $PrevExe)) {
+        Remove-Item -Path $PrevExe -Force -ErrorAction SilentlyContinue
+    }
+
     Write-Host "=== REBUILD OK ==="
     Get-ChildItem -Path $BinDir | Select-Object Name, Length, LastWriteTime
 } catch {
-    if ($stoppedSvc -and -not $SkipService -and (Test-Path $TargetExe)) {
-        Write-Warning "Rebuild failed; attempting to restart previous FiberSaver service..."
+    if ($backedUp -and (Test-Path $PrevExe)) {
+        if ($launchedTrayProc -and -not $launchedTrayProc.HasExited) {
+            Stop-Process -Id $launchedTrayProc.Id -Force -ErrorAction SilentlyContinue
+            $launchedTrayProc = $null
+        }
+        if ($startedSvc -and -not $SkipService) {
+            $svc = Get-Service -Name FiberSaver -ErrorAction SilentlyContinue
+            if ($svc -and $svc.Status -ne "Stopped") {
+                Stop-Service -Name FiberSaver -Force -ErrorAction SilentlyContinue
+                try { $svc.WaitForStatus("Stopped", [TimeSpan]::FromSeconds(15)) } catch {}
+            }
+            $startedSvc = $false
+        }
+        Start-Sleep -Milliseconds 500
+        $restored = $false
+        for ($i = 0; $i -lt 10; $i++) {
+            try {
+                Move-Item -Path $PrevExe -Destination $TargetExe -Force -ErrorAction Stop
+                $restored = $true
+                break
+            } catch {
+                Start-Sleep -Milliseconds 500
+            }
+        }
+        if ($restored) {
+            Write-Warning "Rebuild failed; rolled back $TargetExe from $PrevExe."
+        } else {
+            Write-Warning "Rebuild failed; could not restore $PrevExe over $TargetExe (backup preserved at $PrevExe)."
+        }
+    }
+    $canRestart = (-not $swapped) -or $restored
+    if ($canRestart -and $stoppedSvc -and -not $SkipService -and (Test-Path $TargetExe)) {
+        Write-Warning "Attempting to restart FiberSaver service..."
         Start-Service -Name FiberSaver -ErrorAction SilentlyContinue
     }
-    if ($hadTray -and -not $NoTray -and (Test-Path $TargetExe)) {
+    if ($canRestart -and $hadTray -and -not $NoTray -and (Test-Path $TargetExe)) {
         Start-Process -FilePath $TargetExe -WorkingDirectory $RepoRoot -ErrorAction SilentlyContinue
     }
     throw
 } finally {
     if (Test-Path $StageExe) { Remove-Item -Path $StageExe -Force -ErrorAction SilentlyContinue }
+    if ($origCgoSet) { $env:CGO_ENABLED = $origCgo } else { Remove-Item Env:CGO_ENABLED -ErrorAction SilentlyContinue }
+    if ($origGoCacheSet) { $env:GOCACHE = $origGoCache } else { Remove-Item Env:GOCACHE -ErrorAction SilentlyContinue }
     Pop-Location
 }
