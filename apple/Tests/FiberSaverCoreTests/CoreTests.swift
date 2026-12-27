@@ -177,6 +177,17 @@ final class CoreTests: XCTestCase {
             hourlyBrake: true
         )
         XCTAssertEqual(cap, 100.0)
+
+        let manualCap = Budget.effectiveVideoCap(
+            configuredMbps: 12.0,
+            autoQuality: false,
+            pauseForGames: false,
+            isCellularOrHotspot: true,
+            plan: nil,
+            strictFamilyBudget: true,
+            hourlyBrake: true
+        )
+        XCTAssertEqual(manualCap, 12.0)
     }
 
     func testHourlyDropsIdleSleepBaseline() {

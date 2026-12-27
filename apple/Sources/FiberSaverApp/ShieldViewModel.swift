@@ -212,6 +212,7 @@ final class ShieldViewModel: ObservableObject {
     func setQuality(_ preset: QualityPreset) {
         config.pauseForGames = false
         config.videoCapMbps = preset.mbps
+        config.autoQuality = false
         persistAndPushConfig()
     }
 
