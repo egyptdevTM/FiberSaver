@@ -32,6 +32,8 @@ public final class PacProxyServer: @unchecked Sendable {
     private var customHosts: [String]
     private var videoPacedBytes: Int64 = 0
     private var bulkPacedBytes: Int64 = 0
+    private var videoNextAvail: TimeInterval = 0
+    private var bulkNextAvail: TimeInterval = 0
 
     private static let maxHeaderBytes = 16 * 1024
     private static let maxHeaderLines = 64
@@ -323,7 +325,25 @@ public final class PacProxyServer: @unchecked Sendable {
                             self.videoPacedBytes += Int64(data.count)
                         }
                         let bytesPerSec = (capMbps * 1_000_000.0) / 8.0
-                        delayMs = min(120.0, (Double(data.count) / bytesPerSec) * 1000.0)
+                        if bytesPerSec > 0 {
+                            let now = ProcessInfo.processInfo.systemUptime
+                            let maxDebt: TimeInterval = 2.0
+                            var next = isBulk ? self.bulkNextAvail : self.videoNextAvail
+                            if next < now { next = now }
+                            var wait = next - now
+                            if wait > maxDebt {
+                                wait = maxDebt
+                                next = now + maxDebt
+                            }
+                            let dur = min(maxDebt, Double(data.count) / bytesPerSec)
+                            next += dur
+                            if isBulk {
+                                self.bulkNextAvail = next
+                            } else {
+                                self.videoNextAvail = next
+                            }
+                            delayMs = wait * 1000.0
+                        }
                     }
                     self.stateLock.unlock()
                 }

@@ -168,38 +168,41 @@ public final class PacketTunnelProvider: NEPacketTunnelProvider {
     }
 
     public override func handleAppMessage(_ messageData: Data, completionHandler: ((Data?) -> Void)?) {
-        if let updated = try? JSONDecoder().decode(FiberSaverConfig.self, from: messageData) {
-            let prev = currentConfig()
-            var next = updated
-            next.sanitize()
-            setConfig(next)
-            let effectiveVideo = Budget.effectiveVideoCap(
-                configuredMbps: next.videoCapMbps,
-                autoQuality: next.autoQuality,
-                pauseForGames: next.pauseForGames,
-                isCellularOrHotspot: false,
-                plan: nil,
-                strictFamilyBudget: false,
-                hourlyBrake: false
-            )
-            let effectiveBulk = next.pauseForGames ? 100.0 : next.bulkCapMbps
-            stateLock.lock()
-            let p = pacServer
-            stateLock.unlock()
-            p?.updateCaps(videoMbps: effectiveVideo, bulkMbps: effectiveBulk, customHosts: next.customVideoDomains)
-            if next.dnsEnabled && prev.blocklistPreset != next.blocklistPreset {
-                let cfgURL = FiberSaverConfig.defaultConfigURL()
-                let listURL = cfgURL.deletingLastPathComponent().appendingPathComponent("blocklist.txt")
-                let metaURL = cfgURL.deletingLastPathComponent().appendingPathComponent("blocklist-meta.json")
-                let preset = next.blocklistPreset
-                Task { [weak self] in
-                    guard let self, !self.checkStopping() else { return }
-                    if let res = try? await DnsFilter.fetchAndCache(preset: preset, destURL: listURL, metaURL: metaURL),
-                       res.updated, !self.checkStopping()
-                    {
-                        let count = self.dnsFilter.loadFile(at: listURL)
-                        if count > 0 { self.dnsCache.clear() }
-                    }
+        guard let updated = try? JSONDecoder().decode(FiberSaverConfig.self, from: messageData) else {
+            let errAck = Data("{\"ok\":false,\"error\":\"invalid config\"}".utf8)
+            completionHandler?(errAck)
+            return
+        }
+        let prev = currentConfig()
+        var next = updated
+        next.sanitize()
+        setConfig(next)
+        let effectiveVideo = Budget.effectiveVideoCap(
+            configuredMbps: next.videoCapMbps,
+            autoQuality: next.autoQuality,
+            pauseForGames: next.pauseForGames,
+            isCellularOrHotspot: false,
+            plan: nil,
+            strictFamilyBudget: false,
+            hourlyBrake: false
+        )
+        let effectiveBulk = next.pauseForGames ? 100.0 : next.bulkCapMbps
+        stateLock.lock()
+        let p = pacServer
+        stateLock.unlock()
+        p?.updateCaps(videoMbps: effectiveVideo, bulkMbps: effectiveBulk, customHosts: next.customVideoDomains)
+        if next.dnsEnabled && prev.blocklistPreset != next.blocklistPreset {
+            let cfgURL = FiberSaverConfig.defaultConfigURL()
+            let listURL = cfgURL.deletingLastPathComponent().appendingPathComponent("blocklist.txt")
+            let metaURL = cfgURL.deletingLastPathComponent().appendingPathComponent("blocklist-meta.json")
+            let preset = next.blocklistPreset
+            Task { [weak self] in
+                guard let self, !self.checkStopping() else { return }
+                if let res = try? await DnsFilter.fetchAndCache(preset: preset, destURL: listURL, metaURL: metaURL),
+                   res.updated, !self.checkStopping()
+                {
+                    let count = self.dnsFilter.loadFile(at: listURL)
+                    if count > 0 { self.dnsCache.clear() }
                 }
             }
         }
