@@ -133,47 +133,79 @@ func runFixQUICApply(args []string) int {
 		return 1
 	}
 
-	// Validate -mtu and -adapter BEFORE mutating registry policies so bad flags leave zero partial state.
+	// Validate -mtu, -adapter, and auto-probe target BEFORE mutating registry policies
+	// so any bad flag, unreachable host, or adapter error leaves zero partial state.
 	var targetMTU int
-	if *applyMTU && !strings.EqualFold(strings.TrimSpace(*mtuVal), "auto") {
-		parsed, pErr := strconv.Atoi(strings.TrimSpace(*mtuVal))
-		if pErr != nil {
-			fmt.Fprintf(os.Stderr, "error: invalid -mtu %q (use auto or 1280..1500)\n", *mtuVal)
-			return 2
-		}
-		if vErr := winapi.ValidateMTU(parsed); vErr != nil {
-			fmt.Fprintf(os.Stderr, "error: %v\n", vErr)
-			return 2
-		}
-		targetMTU = parsed
-	}
-
-	if *applyMTU {
-		if explicitAlias := strings.TrimSpace(*adapter); explicitAlias != "" {
-			checkCtx, checkCancel := context.WithTimeout(context.Background(), 5*time.Second)
-			subs, sErr := winapi.ListSubinterfaceMTUs(checkCtx)
-			checkCancel()
-			if sErr == nil {
-				found := false
-				for _, s := range subs {
-					if strings.EqualFold(s.Name, explicitAlias) {
-						found = true
-						break
-					}
-				}
-				if !found {
-					fmt.Fprintf(os.Stderr, "error: adapter %q not found\n", explicitAlias)
-					return 2
-				}
-			}
-		}
-	}
-
+	alias := strings.TrimSpace(*adapter)
 	reg, _, counters, err := openPlatform()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "error: %v\n", err)
 		return 1
 	}
+
+	if *applyMTU {
+		if strings.EqualFold(strings.TrimSpace(*mtuVal), "auto") {
+			probeCtx, probeCancel := context.WithTimeout(context.Background(), 25*time.Second)
+			detected, pErr := winapi.ProbePathMTU(probeCtx, *host)
+			probeCancel()
+			if pErr != nil {
+				fmt.Fprintf(os.Stderr, "mtu: probe failed: %v (specify explicit -mtu 1492 if on PPPoE fiber)\n", pErr)
+				return 1
+			}
+			targetMTU = detected
+			fmt.Printf("mtu: probed path MTU = %d\n", targetMTU)
+		} else {
+			parsed, pErr := strconv.Atoi(strings.TrimSpace(*mtuVal))
+			if pErr != nil {
+				fmt.Fprintf(os.Stderr, "error: invalid -mtu %q (use auto or 1280..1500)\n", *mtuVal)
+				return 2
+			}
+			if vErr := winapi.ValidateMTU(parsed); vErr != nil {
+				fmt.Fprintf(os.Stderr, "error: %v\n", vErr)
+				return 2
+			}
+			targetMTU = parsed
+		}
+
+		checkCtx, checkCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		if alias != "" {
+			subs, sErr := winapi.ListSubinterfaceMTUs(checkCtx)
+			checkCancel()
+			if sErr != nil {
+				fmt.Fprintf(os.Stderr, "error: list adapters for %q validation: %v\n", alias, sErr)
+				return 1
+			}
+			found := false
+			for _, s := range subs {
+				if strings.EqualFold(s.Name, alias) {
+					found = true
+					break
+				}
+			}
+			if !found {
+				fmt.Fprintf(os.Stderr, "error: adapter %q not found\n", alias)
+				return 2
+			}
+		} else {
+			infos, iErr := counters.ListAdapterInfo(checkCtx)
+			checkCancel()
+			if iErr != nil {
+				fmt.Fprintf(os.Stderr, "error listing adapters: %v\n", iErr)
+				return 1
+			}
+			for _, a := range infos {
+				if a.Hardware && a.Up && a.MediaKind != "loopback" && a.MediaKind != "tunnel" {
+					alias = a.Alias
+					break
+				}
+			}
+			if alias == "" {
+				fmt.Fprintln(os.Stderr, "error: no active hardware adapter found (pass -adapter \"<alias>\")")
+				return 1
+			}
+		}
+	}
+
 	eng, err := policy.NewEngine(reg)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "error: %v\n", err)
@@ -200,43 +232,13 @@ func runFixQUICApply(args []string) int {
 		return 0
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
-	defer cancel()
-
-	if strings.EqualFold(strings.TrimSpace(*mtuVal), "auto") {
-		detected, pErr := winapi.ProbePathMTU(ctx, *host)
-		if pErr != nil {
-			fmt.Fprintf(os.Stderr, "mtu: probe failed: %v (specify explicit -mtu 1492 if on PPPoE fiber)\n", pErr)
-			return 1
-		}
-		targetMTU = detected
-		fmt.Printf("mtu: probed path MTU = %d\n", targetMTU)
-	}
-
-	alias := strings.TrimSpace(*adapter)
-	if alias == "" {
-		infos, iErr := counters.ListAdapterInfo(ctx)
-		if iErr != nil {
-			fmt.Fprintf(os.Stderr, "error listing adapters: %v\n", iErr)
-			return 1
-		}
-		for _, a := range infos {
-			if a.Hardware && a.Up && a.MediaKind != "loopback" && a.MediaKind != "tunnel" {
-				alias = a.Alias
-				break
-			}
-		}
-		if alias == "" {
-			fmt.Fprintln(os.Stderr, "error: no active hardware adapter found (pass -adapter \"<alias>\")")
-			return 1
-		}
-	}
-
 	mtuBackup := filepath.Join(*dataDir, "backups", "mtu-backup.json")
 	if *dryRun {
 		fmt.Printf("dry-run: would set %q IPv4 MTU to %d (backup at %s)\n", alias, targetMTU, mtuBackup)
 		return 0
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancel()
 	prevMTU, mErr := winapi.BackupAndApplyMTU(ctx, alias, targetMTU, mtuBackup)
 	if mErr != nil {
 		fmt.Fprintf(os.Stderr, "error applying MTU: %v\n", mErr)
@@ -295,7 +297,7 @@ func runFixQUICRevert(args []string) int {
 	return 0
 }
 
-// revertQUICPoliciesOnly restores only chrome_quic_allowed and edge_quic_allowed
+// revertQUICPoliciesOnly restores only QUIC and Firefox DoH policies
 // from policy-backup.json without disturbing the user's other bandwidth policies.
 func revertQUICPoliciesOnly(backupPath string, dryRun bool) error {
 	b, err := policy.LoadBackup(backupPath)
