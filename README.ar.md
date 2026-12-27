@@ -15,7 +15,7 @@
 6. عايز تلغي كل التغييرات في أي وقت؟ كليك يمين على الأيقونة جنب الساعة واختار **Revert Policies** أو **Uninstall Service**.
 
 ## تطبيق أندرويد (`0.15.9`، بدون روت)
-حمّل `FiberSaver-Android-0.15.9-debug.apk` من [إصدارات GitHub](https://github.com/egyptdevTM/FiberSaver/releases)، أو ابنيه من Google Colab باستخدام [FiberSaver_Android_Build.ipynb](FiberSaver_Android_Build.ipynb).
+حمّل `FiberSaver-Android-0.15.9.apk` من [إصدارات GitHub](https://github.com/egyptdevTM/FiberSaver/releases)، أو ابنيه من Google Colab باستخدام [FiberSaver_Android_Build.ipynb](FiberSaver_Android_Build.ipynb).
 - تصميم **Fiber Prism** الجديد بأرقام ثابتة ونقطة حالة حية وتوافق كامل مع الوضع الفاتح والداكن و RTL المصري.
 - **وضع البيت (`FamilyGuard`):** زامن رقم My WE أو Ana Vodafone عشان تعرف باقي أجهزة البيت سحبت كام، وتخفيض تلقائي لـ `360p` لو الباقي أقل من `5 GB/day`.
 - منع إعلانات محلي (`hagezi-pro-plus`) + DoH مشفّر (`https://8.8.8.8/dns-query`) + تنظيم فيديو محلي لأندرويد 10+ وزر Quick Settings.
