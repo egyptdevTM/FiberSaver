@@ -1600,6 +1600,9 @@ done:
 		e.mu.Lock()
 		if e.dns == dnsSrv {
 			e.dnsActive = false
+			e.dns = nil
+			e.dnsCancel = nil
+			e.dnsDone = nil
 		}
 		e.mu.Unlock()
 	}()

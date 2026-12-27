@@ -546,3 +546,39 @@ func TestFamilyGuardSyncStrictBudgetAndLanDNSAuth(t *testing.T) {
 		t.Fatalf("expected strict-budget cap <= 1.0 Mbps, got %.2f", got)
 	}
 }
+
+func TestStartDNSClearsPointersOnExitForWatchdog(t *testing.T) {
+	cfg := config.Default(t.TempDir())
+	eng := NewEngine(cfg, nil, nil, nil, nil, time.Minute, false)
+	dp, err := dnsproxy.New(dnsproxy.Config{
+		ListenAddr: "127.0.0.1:0",
+		Upstreams:  []string{"1.1.1.1:53"},
+	}, dnsfilter.New(false), dnsfilter.NewDomainCache())
+	if err != nil {
+		t.Fatalf("dnsproxy.New: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	if err := eng.startDNS(ctx, dp); err != nil {
+		cancel()
+		t.Fatalf("startDNS: %v", err)
+	}
+	eng.mu.Lock()
+	done := eng.dnsDone
+	eng.mu.Unlock()
+	if done == nil {
+		cancel()
+		t.Fatal("expected dnsDone to be set while running")
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for DNS exit goroutine")
+	}
+	eng.mu.Lock()
+	dnsPtr, cancelFn, doneCh, active := eng.dns, eng.dnsCancel, eng.dnsDone, eng.dnsActive
+	eng.mu.Unlock()
+	if dnsPtr != nil || cancelFn != nil || doneCh != nil || active {
+		t.Fatalf("expected DNS state cleared on exit so watchdog can restart, got dns=%v cancel=%v done=%v active=%v", dnsPtr != nil, cancelFn != nil, doneCh != nil, active)
+	}
+}
