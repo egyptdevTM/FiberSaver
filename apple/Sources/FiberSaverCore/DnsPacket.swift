@@ -31,6 +31,11 @@ public enum DnsPacket {
         return (bytes[3] & 0x10) != 0
     }
 
+    public static func isTruncated(_ bytes: [UInt8]) -> Bool {
+        guard bytes.count >= 12 else { return false }
+        return (bytes[2] & 0x02) != 0
+    }
+
     public static func parseName(_ bytes: [UInt8], start: Int) -> (name: String, nextOffset: Int)? {
         var idx = start
         var labels: [String] = []
@@ -50,7 +55,8 @@ public enum DnsPacket {
                 jumps += 1
                 if jumps > 10 { return nil }
                 let ptr = ((len & 0x3F) << 8) | Int(bytes[idx + 1])
-                guard ptr < bytes.count else { return nil }
+                // RFC 1035: compression pointers must target prior names past the 12-byte header.
+                guard ptr >= 12 && ptr < idx else { return nil }
                 if !jumped {
                     endOffset = idx + 2
                     jumped = true
@@ -181,6 +187,41 @@ public enum DnsPacket {
         var copy = packet
         copy[0] = UInt8((id >> 8) & 0xFF)
         copy[1] = UInt8(id & 0xFF)
+        return copy
+    }
+
+    /// Rewrites TTLs across answer and authority records (skipping OPT type 41 pseudo-RRs).
+    public static func rewriteTTLs(_ packet: [UInt8], maxTTL: UInt32) -> [UInt8] {
+        guard packet.count >= 12 else { return packet }
+        var copy = packet
+        let qd = Int(readU16(copy, at: 4))
+        let an = Int(readU16(copy, at: 6))
+        let ns = Int(readU16(copy, at: 8))
+        var offset = 12
+        for _ in 0..<qd {
+            guard let parsed = parseName(copy, start: offset) else { return copy }
+            offset = parsed.nextOffset + 4
+            if offset > copy.count { return copy }
+        }
+        let rrCount = an + ns
+        for _ in 0..<rrCount {
+            guard let parsed = parseName(copy, start: offset) else { return copy }
+            offset = parsed.nextOffset
+            guard offset + 10 <= copy.count else { return copy }
+            let rrType = readU16(copy, at: offset)
+            let rawTTL = readU32(copy, at: offset + 4)
+            let rdLen = Int(readU16(copy, at: offset + 8))
+            if rrType != 41 {
+                let effective = (rawTTL & 0x8000_0000) != 0 ? 0 : min(rawTTL, maxTTL)
+                copy[offset + 4] = UInt8((effective >> 24) & 0xFF)
+                copy[offset + 5] = UInt8((effective >> 16) & 0xFF)
+                copy[offset + 6] = UInt8((effective >> 8) & 0xFF)
+                copy[offset + 7] = UInt8(effective & 0xFF)
+            }
+            offset += 10
+            guard offset + rdLen <= copy.count else { return copy }
+            offset += rdLen
+        }
         return copy
     }
 

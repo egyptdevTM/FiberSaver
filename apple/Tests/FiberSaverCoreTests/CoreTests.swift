@@ -112,6 +112,37 @@ final class CoreTests: XCTestCase {
                 XCTAssertEqual(DnsPacket.readU16(hit, at: 0), 0x9999)
             }
         }
+
+        // Compression pointers targeting header (< 12) or forward (>= cur) must fail.
+        var headerPtr = [UInt8](repeating: 0, count: 14)
+        headerPtr[12] = 0xC0
+        headerPtr[13] = 0x00
+        XCTAssertNil(DnsPacket.parseName(headerPtr, start: 12))
+        var fwdPtr = [UInt8](repeating: 0, count: 16)
+        fwdPtr[12] = 0xC0
+        fwdPtr[13] = 0x0E
+        fwdPtr[14] = 0x00
+        XCTAssertNil(DnsPacket.parseName(fwdPtr, start: 12))
+
+        // TC=1 truncated responses must not be cached, and cache hits decrement TTL.
+        let tcQuery = makeDnsQuery(id: 0x7777, domain: "trunc.example.com")
+        var tcResp = makeDnsResponse(for: tcQuery, ttl: 120)
+        tcResp[2] |= 0x02
+        if let qTc = DnsPacket.parseQuery(tcQuery) {
+            cache.store(query: qTc, response: tcResp)
+            XCTAssertNil(cache.lookup(query: qTc))
+        }
+        let ttlQuery = makeDnsQuery(id: 0x8888, domain: "ttl.example.com")
+        let ttlResp = makeDnsResponse(for: ttlQuery, ttl: 120)
+        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+        if let qTtl = DnsPacket.parseQuery(ttlQuery) {
+            cache.store(query: qTtl, response: ttlResp, now: t0)
+            if let hitLater = cache.lookup(query: qTtl, now: t0.addingTimeInterval(30)) {
+                XCTAssertLessThanOrEqual(DnsPacket.extractMinAnswerTTL(hitLater), 90)
+            } else {
+                XCTFail("expected cache hit before TTL expiry")
+            }
+        }
     }
 
     func testPacScriptHasHttpsGuardAndDenyList() {

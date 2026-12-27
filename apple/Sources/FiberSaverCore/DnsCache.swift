@@ -31,12 +31,14 @@ public final class DnsCache: @unchecked Sendable {
             return nil
         }
         entries[key] = Entry(packet: entry.packet, expiresAt: entry.expiresAt, lastAccess: now)
-        return DnsPacket.rewriteTransactionID(entry.packet, id: query.id)
+        let rem = max(1, UInt32(entry.expiresAt.timeIntervalSince(now)))
+        let withID = DnsPacket.rewriteTransactionID(entry.packet, id: query.id)
+        return DnsPacket.rewriteTTLs(withID, maxTTL: rem)
     }
 
     public func store(query: DnsQuery, response: [UInt8], now: Date = Date()) {
-        // Exclude CD=1 responses and mismatched echoed questions from the shared cache.
-        if query.checkingDisabled || DnsPacket.isCheckingDisabled(response) { return }
+        // Exclude CD=1, TC=1 (truncated), and mismatched echoed questions from the shared cache.
+        if query.checkingDisabled || DnsPacket.isCheckingDisabled(response) || DnsPacket.isTruncated(response) { return }
         guard DnsPacket.responseMatchesQuestion(response, name: query.name, qtype: query.qtype) else {
             return
         }
