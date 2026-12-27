@@ -144,6 +144,29 @@ class ValidateProseHygieneTests(unittest.TestCase):
             self.assertFalse(any("duplicate Swift function" in e for e in errors), f"false dup: {errors}")
             self.assertTrue(any("unmatched" in e or "imbalanced" in e for e in errors), f"expected brace error: {errors}")
 
+    def test_check_live_releases_flags_empty_body(self) -> None:
+        import io
+        import json
+        from unittest import mock
+
+        payload = json.dumps([
+            {"tag_name": "v0.15.9", "id": 1, "body": "   \n"},
+            {"tag_name": "v0.15.8", "id": 2, "body": "## FiberSaver v0.15.8\nOK.\n"},
+        ]).encode("utf-8")
+
+        class _FakeResp(io.BytesIO):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+        errors: list[str] = []
+        with mock.patch("check_repo.urllib.request.urlopen", return_value=_FakeResp(payload)):
+            count = check_repo.check_live_releases(Path(__file__).resolve().parents[1], "o/r", errors)
+        self.assertEqual(count, 2)
+        self.assertEqual(errors, ["empty release notes: release:v0.15.9"])
+
     def test_check_swift_core_runs_clean_on_repo(self) -> None:
         errors: list[str] = []
         check_repo.check_swift_core(Path(__file__).resolve().parents[1], errors)

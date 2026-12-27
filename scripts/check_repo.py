@@ -311,6 +311,9 @@ def check_live_releases(root: Path, repo_slug: str, errors: list[str]) -> int:
     for rel in sorted(releases, key=lambda r: r.get("tag_name", "")):
         tag = rel.get("tag_name") or str(rel.get("id", "unknown"))
         body = rel.get("body") or ""
+        if not body.strip():
+            errors.append(f"empty release notes: release:{tag}")
+            continue
         validate_prose_hygiene(f"release:{tag}", body, errors, check_backticks=True)
     return len(releases)
 
@@ -814,7 +817,10 @@ def main() -> int:
                 except UnicodeDecodeError:
                     errors.append(f"invalid UTF-8 in release-notes file: {rn_path}")
                 else:
-                    validate_prose_hygiene(rn_path.name, rn_text, errors, check_backticks=True)
+                    if not rn_text.strip():
+                        errors.append(f"empty release notes: {rn_path.name}")
+                    else:
+                        validate_prose_hygiene(rn_path.name, rn_text, errors, check_backticks=True)
             modes.append(f"release-notes ({rn_path.name})")
         if args.check_live_releases:
             count = check_live_releases(root, args.repo, errors)
