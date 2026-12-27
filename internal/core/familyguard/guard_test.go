@@ -120,3 +120,42 @@ func TestStrictBudgetAtZeroAndSkipsVirtualAdaptersAndClockSkew(t *testing.T) {
 		t.Fatalf("PickLANIPv4 = %q, want 10.0.0.15 (skip virtual 192.168.x.x)", got)
 	}
 }
+
+func TestAppendSnapshotSortsByUnixSecBeforeTrimming(t *testing.T) {
+	var snaps []Snapshot
+	for i := 1; i <= MaxSnapshots; i++ {
+		snaps = AppendSnapshot(snaps, Snapshot{UnixSec: int64(i * 3600), CycleKey: "2026-12-01", ISPBytes: int64(i) * 1e9, PCBytes: 1e8})
+	}
+	// Insert an out-of-order older snapshot; newest snapshot must never be evicted,
+	// and result must remain sorted ascending by UnixSec.
+	snaps = AppendSnapshot(snaps, Snapshot{UnixSec: 1800, CycleKey: "2026-12-01", ISPBytes: 5e8, PCBytes: 1e8})
+	if len(snaps) != MaxSnapshots {
+		t.Fatalf("len(snaps) = %d, want %d", len(snaps), MaxSnapshots)
+	}
+	for i := 1; i < len(snaps); i++ {
+		if snaps[i].UnixSec < snaps[i-1].UnixSec {
+			t.Fatalf("snaps not sorted at index %d: %+v", i, snaps)
+		}
+	}
+	if snaps[len(snaps)-1].UnixSec != int64(MaxSnapshots*3600) {
+		t.Fatalf("newest snapshot lost: last=%+v", snaps[len(snaps)-1])
+	}
+}
+
+func TestEvaluateWithCapProportionalStrictBudget(t *testing.T) {
+	// Fresh 100 GB / 30-day bundle: 3.33 GB/day allowance is 100% normal pace, NOT strict budget.
+	rep100Ok := EvaluateWithCap(nil, "2026-12-01", 1_000_000_000, 0, 3_300_000_000, 100_000_000_000, 30)
+	if rep100Ok.StrictBudget {
+		t.Fatalf("fresh 100 GB plan (3.30 GB/day left) should not force StrictBudget: %+v", rep100Ok)
+	}
+	// Same 100 GB / 30-day bundle dropped below 80% pace (2.67 GB/day) -> StrictBudget true.
+	rep100Tight := EvaluateWithCap(nil, "2026-12-01", 20_000_000_000, 0, 2_500_000_000, 100_000_000_000, 30)
+	if !rep100Tight.StrictBudget {
+		t.Fatalf("tight 100 GB plan (2.50 GB/day left) should enable StrictBudget: %+v", rep100Tight)
+	}
+	// 250 GB / 30-day bundle (baseline 8.33 GB/day, 80% = 6.67 GB/day): 6.0 GB/day -> StrictBudget true.
+	rep250Tight := EvaluateWithCap(nil, "2026-12-01", 70_000_000_000, 0, 6_000_000_000, 250_000_000_000, 30)
+	if !rep250Tight.StrictBudget {
+		t.Fatalf("tight 250 GB plan (6.0 GB/day left) should enable StrictBudget: %+v", rep250Tight)
+	}
+}

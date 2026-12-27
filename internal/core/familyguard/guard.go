@@ -63,6 +63,9 @@ func AppendSnapshot(snaps []Snapshot, s Snapshot) []Snapshot {
 		}
 	}
 	out = append(out, s)
+	sort.SliceStable(out, func(i, j int) bool {
+		return out[i].UnixSec < out[j].UnixSec
+	})
 	if len(out) > MaxSnapshots {
 		out = out[len(out)-MaxSnapshots:]
 	}
@@ -90,8 +93,27 @@ func EncodeSnapshots(snaps []Snapshot) (string, error) {
 	return string(b), nil
 }
 
+// StrictDailyThreshold returns the daily allowance below which StrictBudget engages:
+// 80% of capBytes/totalDays when capBytes > 0, falling back to SafeHomeDailyBytes otherwise.
+func StrictDailyThreshold(capBytes int64, totalDays int) int64 {
+	if capBytes <= 0 {
+		return SafeHomeDailyBytes
+	}
+	if totalDays <= 0 {
+		totalDays = 30
+	}
+	baseline := capBytes / int64(totalDays)
+	return (baseline * 4) / 5
+}
+
 // Evaluate produces an honest whole-house burn report without inflating or guessing bytes.
+// Callers that know the active cycle cap and length should prefer EvaluateWithCap.
 func Evaluate(snaps []Snapshot, cycleKey string, pcBytes, offsetBytes, dailyAllowanceBytes int64) Report {
+	return EvaluateWithCap(snaps, cycleKey, pcBytes, offsetBytes, dailyAllowanceBytes, 0, 0)
+}
+
+// EvaluateWithCap matches Evaluate while deriving StrictBudget proportionally from the plan cap.
+func EvaluateWithCap(snaps []Snapshot, cycleKey string, pcBytes, offsetBytes, dailyAllowanceBytes, capBytes int64, totalDays int) Report {
 	if pcBytes < 0 {
 		pcBytes = 0
 	}
@@ -109,9 +131,10 @@ func Evaluate(snaps []Snapshot, cycleKey string, pcBytes, offsetBytes, dailyAllo
 	r.OtherDevicesBytes = otherTotal
 	r.OtherDevicesSharePct = sharePct
 	r.RouterURL = "http://192.168.1.1"
+	strictLimit := StrictDailyThreshold(capBytes, totalDays)
 	if dailyAllowanceBytes >= 0 {
 		r.DailyAllowanceGB = float64(dailyAllowanceBytes) / 1_000_000_000.0
-		if effectiveTotal > 0 && dailyAllowanceBytes < SafeHomeDailyBytes {
+		if effectiveTotal > 0 && dailyAllowanceBytes < strictLimit {
 			r.StrictBudget = true
 		}
 	}

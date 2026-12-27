@@ -1896,7 +1896,8 @@ func (e *Engine) statusPayload() ipc.StatusPayload {
 	e.mu.Lock()
 	snapsCopy := append([]familyguard.Snapshot(nil), e.familySnaps...)
 	e.mu.Unlock()
-	famRep := familyguard.Evaluate(snapsCopy, cycleKey, used+peerBytes, activeOffset, dailyAllow)
+	cycleDays := int(win.End.Sub(win.Start).Hours() / 24)
+	famRep := familyguard.EvaluateWithCap(snapsCopy, cycleKey, used+peerBytes, activeOffset, dailyAllow, capBytes, cycleDays)
 	famRep.LANDNSActive = lanDNS && dnsOn
 	if famRep.LANDNSActive || famRep.AlertLevel != "" || famRep.StrictBudget {
 		if !lanIPFresh {
@@ -2701,8 +2702,9 @@ func (e *Engine) computeEffectiveVideoCap(now time.Time, deviceUsed int64) float
 		if cfg.AutoQuality {
 			if plan, pErr := budget.Evaluate(effUsed, capBytes, now, cfg.RenewalDay); pErr == nil {
 				level := plan.Level
-				// Tighten smoothly when remaining household budget falls under 5 GB/day.
-				if effUsed > 0 && plan.DailyAllowanceBytes < familyguard.SafeHomeDailyBytes && level == budget.LevelSafe {
+				// Tighten smoothly when remaining household budget falls below 80% of normal daily pace.
+				cycleDays := int(win.End.Sub(win.Start).Hours() / 24)
+				if effUsed > 0 && plan.DailyAllowanceBytes < familyguard.StrictDailyThreshold(capBytes, cycleDays) && level == budget.LevelSafe {
 					level = budget.LevelSlowDown
 				}
 				if step := budget.StepDownCap(tierVideoCap, level); step < targetCap {
