@@ -482,16 +482,18 @@ func runConfig(args []string) int {
 		}
 		useLive := isSamePath(*file, defaultConfigPath())
 		if useLive {
-			ipcCtx, ipcCancel := context.WithTimeout(context.Background(), 2*time.Second)
-			resp, ipcErr := ipc.Call(ipcCtx, ipc.DefaultPipeName, ipc.Request{Cmd: "set_cap_gb", CapGB: *capGB})
+			capCtx, capCancel := context.WithTimeout(context.Background(), 2*time.Second)
+			resp, ipcErr := ipc.Call(capCtx, ipc.DefaultPipeName, ipc.Request{Cmd: "set_cap_gb", CapGB: *capGB})
+			capCancel()
 			if ipcErr == nil && !resp.OK {
-				ipcCancel()
 				fmt.Fprintf(os.Stderr, "error: %s\n", resp.Error)
 				return 1
 			}
 			if ipcErr == nil && resp.OK && *renewalDay != 0 {
-				rResp, rErr := ipc.Call(ipcCtx, ipc.DefaultPipeName, ipc.Request{Cmd: "set_renewal_day", RenewalDay: *renewalDay})
-				ipcCancel()
+				// Independent deadline so a slow set_cap_gb never starves set_renewal_day.
+				renCtx, renCancel := context.WithTimeout(context.Background(), 2*time.Second)
+				rResp, rErr := ipc.Call(renCtx, ipc.DefaultPipeName, ipc.Request{Cmd: "set_renewal_day", RenewalDay: *renewalDay})
+				renCancel()
 				if rErr == nil && rResp.OK {
 					fmt.Printf("ok (live): cap set to %.1f GB renewal_day=%d\n", *capGB, *renewalDay)
 					return 0
@@ -503,7 +505,6 @@ func runConfig(args []string) int {
 				fmt.Fprintf(os.Stderr, "error updating live renewal_day (cap was updated to %.1f GB): %s\n", *capGB, msg)
 				return 1
 			}
-			ipcCancel()
 			if ipcErr == nil && resp.OK {
 				fmt.Printf("ok (live): cap set to %.1f GB\n", *capGB)
 				return 0
