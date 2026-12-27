@@ -2,6 +2,8 @@
 
 package winapi
 
+import "fmt"
+
 const (
 	defenderRTPKey  = `SOFTWARE\Microsoft\Windows Defender\Real-Time Protection`
 	defenderFeatKey = `SOFTWARE\Microsoft\Windows Defender\Features`
@@ -20,14 +22,22 @@ func ReadDefenderStatus(reg Registry) DefenderStatus {
 	if reg == nil {
 		return DefenderStatus{Warning: "registry unavailable"}
 	}
-	st := DefenderStatus{RealTimeEnabled: true}
-	if v, err := reg.ReadDWORD("HKLM", defenderRTPKey, "DisableRealtimeMonitoring"); err == nil && v.Exists && v.Value != 0 {
+	st := DefenderStatus{}
+	v, err := reg.ReadDWORD("HKLM", defenderRTPKey, "DisableRealtimeMonitoring")
+	switch {
+	case err != nil:
+		st.RealTimeEnabled = false
+		st.Warning = fmt.Sprintf("Microsoft Defender status unavailable: %v", err)
+	case v.Exists && v.Value != 0:
 		st.RealTimeEnabled = false
 		st.Warning = "Microsoft Defender Real-Time Protection is disabled"
+	default:
+		// Missing DisableRealtimeMonitoring with err == nil is the default enabled state on Windows.
+		st.RealTimeEnabled = true
 	}
-	if v, err := reg.ReadDWORD("HKLM", defenderFeatKey, "TamperProtection"); err == nil && v.Exists {
+	if tv, tErr := reg.ReadDWORD("HKLM", defenderFeatKey, "TamperProtection"); tErr == nil && tv.Exists {
 		// Values 1 or 5 indicate Tamper Protection enabled on Windows 11.
-		st.TamperProtection = v.Value == 1 || v.Value == 5
+		st.TamperProtection = tv.Value == 1 || tv.Value == 5
 	}
 	return st
 }
