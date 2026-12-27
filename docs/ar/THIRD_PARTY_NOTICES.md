@@ -25,13 +25,13 @@
 - `github.com/ncruces/go-strftime` `v1.1.0` (MIT)
 - `github.com/remyoudompheng/bigfft` `v0.0.0-20230129092748-24d4a6f8daec` (BSD-3-Clause)
 
-## اعتماديات نسخة لينكس (`fibersaver` `v0.1.1`، Rust)
+## اعتماديات نسخة لينكس (`fibersaver` `v0.1.2`، Rust)
 - `rusqlite` `0.32` (MIT) مع SQLite المدمج (`libsqlite3-sys` `0.30`، ملكية عامة)
 - `rustls` `0.23` (Apache-2.0 / ISC / MIT) مع `ring` `0.17` (ISC / BoringSSL / إشعارات OpenSSL بدون اعتمادية OpenSSL وقت التشغيل)
 - `webpki-roots` `0.26` (MPL-2.0 / CDLA-Permissive-2.0)
 - `serde` / `serde_json` `1.0` (MIT / Apache-2.0)
 
-## نسخة آبل (`FiberSaverApple` `v0.1.1`، Swift)
+## نسخة آبل (`FiberSaverApple` `v0.1.2`، Swift)
 - **صفر مكتبات طرف ثالث.** مبنية بالكامل بمكتبات آبل الأساسية فقط (`Foundation`, `SQLite3`, `Network`, `NetworkExtension`, `SwiftUI`).
 
 </div>
