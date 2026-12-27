@@ -8,6 +8,8 @@ import (
 	"os"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/windows"
 )
 
 func TestNamedPipeRoundTrip(t *testing.T) {
@@ -58,6 +60,64 @@ func TestNamedPipeRoundTrip(t *testing.T) {
 			t.Fatalf("Serve exit error: %v", err)
 		}
 	case <-time.After(3 * time.Second):
+		t.Fatal("Serve did not exit cleanly after cancel")
+	}
+}
+
+func TestIdleClientTimesOutAndServerExitsOnCancel(t *testing.T) {
+	origTimeout := serverIOTimeout
+	serverIOTimeout = 250 * time.Millisecond
+	defer func() { serverIOTimeout = origTimeout }()
+
+	pipeName := fmt.Sprintf(`\\.\pipe\FiberSaverIdle-%d-%d`, os.Getpid(), time.Now().UnixNano())
+	srv, err := NewServer(pipeName, func(req Request) Response {
+		return Response{OK: true, Status: &StatusPayload{Version: "ok"}}
+	})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	ready := make(chan struct{})
+	errCh := make(chan error, 1)
+	go func() { errCh <- srv.Serve(ctx, ready) }()
+	<-ready
+
+	namePtr, err := windows.UTF16PtrFromString(pipeName)
+	if err != nil {
+		t.Fatalf("UTF16PtrFromString: %v", err)
+	}
+	// Saturate all pipeMaxInstances with silent idle clients that never write a request.
+	var conns []windows.Handle
+	defer func() {
+		for _, h := range conns {
+			_ = windows.CloseHandle(h)
+		}
+	}()
+	for i := 0; i < pipeMaxInstances; i++ {
+		h, oErr := openPipeWithRetry(namePtr, 1000)
+		if oErr != nil {
+			t.Fatalf("open idle client %d: %v", i, oErr)
+		}
+		conns = append(conns, h)
+	}
+
+	// Wait past serverIOTimeout so idle clients are evicted and slots reopen.
+	time.Sleep(600 * time.Millisecond)
+
+	callCtx, callCancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+	defer callCancel()
+	resp, cErr := Call(callCtx, pipeName, Request{Cmd: "status"})
+	if cErr != nil || !resp.OK {
+		t.Fatalf("expected live call to succeed after idle clients evicted, got resp=%+v err=%v", resp, cErr)
+	}
+
+	cancel()
+	select {
+	case sErr := <-errCh:
+		if sErr != nil {
+			t.Fatalf("Serve exit error: %v", sErr)
+		}
+	case <-time.After(2 * time.Second):
 		t.Fatal("Serve did not exit cleanly after cancel")
 	}
 }
