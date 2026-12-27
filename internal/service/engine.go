@@ -859,6 +859,8 @@ func (e *Engine) handleIPCWithAuth(req ipc.Request, callerAdmin bool) ipc.Respon
 		e.mu.Lock()
 		cfgCopy := e.cfg
 		cfgCopy.PACCapMbps = req.Mbps
+		// Explicit manual quality selection exits Auto Quality so hotspot/budget clamps do not snap it back.
+		cfgCopy.AutoQuality = false
 		dataDir := cfgCopy.DataDir
 		e.mu.Unlock()
 		if err := config.Save(filepath.Join(dataDir, "config.json"), cfgCopy); err != nil {
@@ -2704,27 +2706,28 @@ func (e *Engine) computeEffectiveVideoCap(now time.Time, deviceUsed int64) float
 	if baseCap <= 0 {
 		baseCap = budget.CapMbps480p
 	}
-	tierVideoCap, _ := autocover.AutoTightenTargets(netTier, baseCap, cfg.HourlyCapGB)
-	// Max Saver keeps smooth 480p on home fiber and tightens gently to 360p on hotspots (240p only on hourly brake / save_hard).
-	if cfg.Profile == "max-saver" && netTier == autocover.TierHotspotOrMobile && tierVideoCap > budget.CapMbps360p {
-		tierVideoCap = budget.CapMbps360p
-	}
-	targetCap := tierVideoCap
+	targetCap := baseCap
+	if cfg.AutoQuality {
+		tierVideoCap, _ := autocover.AutoTightenTargets(netTier, baseCap, cfg.HourlyCapGB)
+		// Max Saver keeps smooth 480p on home fiber and tightens gently to 360p on hotspots (240p only on hourly brake / save_hard).
+		if cfg.Profile == "max-saver" && netTier == autocover.TierHotspotOrMobile && tierVideoCap > budget.CapMbps360p {
+			tierVideoCap = budget.CapMbps360p
+		}
+		targetCap = tierVideoCap
 
-	capBytes := cfg.CapBytes()
-	if capBytes > 0 {
-		win, _ := ledger.MonthlyCycle(now, cfg.RenewalDay)
-		cycleKey := win.Start.Format("2006-01-02")
-		activeOff := int64(0)
-		if cfg.HouseholdOffsetCycle == cycleKey {
-			activeOff = cfg.HouseholdOffsetBytes
-		}
-		var peerBytes int64
-		if e.syncAgg != nil {
-			peerBytes, _ = e.syncAgg.Summary(e.resolvedDeviceID(cfg.DeviceID))
-		}
-		effUsed := budget.EffectiveUsed(deviceUsed+peerBytes, activeOff)
-		if cfg.AutoQuality {
+		capBytes := cfg.CapBytes()
+		if capBytes > 0 {
+			win, _ := ledger.MonthlyCycle(now, cfg.RenewalDay)
+			cycleKey := win.Start.Format("2006-01-02")
+			activeOff := int64(0)
+			if cfg.HouseholdOffsetCycle == cycleKey {
+				activeOff = cfg.HouseholdOffsetBytes
+			}
+			var peerBytes int64
+			if e.syncAgg != nil {
+				peerBytes, _ = e.syncAgg.Summary(e.resolvedDeviceID(cfg.DeviceID))
+			}
+			effUsed := budget.EffectiveUsed(deviceUsed+peerBytes, activeOff)
 			if plan, pErr := budget.Evaluate(effUsed, capBytes, now, cfg.RenewalDay); pErr == nil {
 				level := plan.Level
 				// Tighten smoothly when remaining household budget falls below 80% of normal daily pace.
@@ -2735,13 +2738,6 @@ func (e *Engine) computeEffectiveVideoCap(now time.Time, deviceUsed int64) float
 				if step := budget.StepDownCap(tierVideoCap, level); step < targetCap {
 					targetCap = step
 				}
-			}
-		} else {
-			pct := (float64(effUsed) / float64(capBytes)) * 100.0
-			if pct >= 90.0 && targetCap > 2.0 {
-				targetCap = 2.0
-			} else if pct >= 75.0 && targetCap > 2.5 {
-				targetCap = 2.5
 			}
 		}
 	}

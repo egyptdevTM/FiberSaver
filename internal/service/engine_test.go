@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/egyptdevTM/FiberSaver/internal/core/accounting"
+	"github.com/egyptdevTM/FiberSaver/internal/core/autocover"
 	"github.com/egyptdevTM/FiberSaver/internal/core/burst"
 	"github.com/egyptdevTM/FiberSaver/internal/core/config"
 	"github.com/egyptdevTM/FiberSaver/internal/core/dnsfilter"
@@ -678,5 +679,56 @@ func TestEngineRunWaitsForBackgroundMTUProbe(t *testing.T) {
 	case <-finished:
 	default:
 		t.Fatal("Engine.Run returned before background task finished")
+	}
+}
+
+func TestManualVideoQualitySelectionRespectedOnHotspotAndHighUsage(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	dir := t.TempDir()
+	cfg := config.Default(dir)
+	cfg.Profile = "we-home"
+	cfg.PACEnabled = true
+	cfg.PACCapMbps = 2.0
+	cfg.AutoQuality = true
+	cfg.CapGB = 100
+	cfg.RenewalDay = 1
+	cfg.HouseholdOffsetCycle = "2026-12-01"
+	cfg.HouseholdOffsetBytes = 92_000_000_000 // 92% used
+
+	eng := NewEngine(cfg, nil, nil, nil, nil, time.Hour, false)
+	pacSrv, err := pacproxy.New(pacproxy.Config{ListenAddr: "127.0.0.1:0", CapMbps: 1.0})
+	if err != nil {
+		t.Fatalf("pacproxy.New: %v", err)
+	}
+	if err := eng.startPAC(ctx, pacSrv); err != nil {
+		t.Fatalf("startPAC: %v", err)
+	}
+
+	eng.mu.Lock()
+	eng.networkTier = autocover.TierHotspotOrMobile
+	eng.mu.Unlock()
+
+	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+
+	// With AutoQuality ON, hotspot (1.0 Mbps) + 92% used (save_hard) steps down to 240p (0.5 Mbps).
+	if got := eng.computeEffectiveVideoCap(now, 0); got != 0.5 {
+		t.Fatalf("AutoQuality=true on hotspot at 92%% used: got %.1f Mbps, want 0.5", got)
+	}
+
+	// Explicit quality selection turns AutoQuality OFF and takes effect immediately on hotspot + 92% usage.
+	resp := eng.HandleIPCWithAuth(ipc.Request{Cmd: "set_pac_cap", Mbps: 12.0}, true)
+	if !resp.OK || resp.Status == nil {
+		t.Fatalf("set_pac_cap(12.0) failed: %+v", resp)
+	}
+	if resp.Status.AutoQuality {
+		t.Fatal("expected set_pac_cap to switch AutoQuality off for manual selection")
+	}
+	if resp.Status.Savings.VideoCapMbps != 12.0 {
+		t.Fatalf("expected live VideoCapMbps=12.0 on hotspot, got %.1f", resp.Status.Savings.VideoCapMbps)
+	}
+	if got := eng.computeEffectiveVideoCap(now, 0); got != 12.0 {
+		t.Fatalf("AutoQuality=false on hotspot at 92%% usage: got %.1f Mbps, want 12.0", got)
 	}
 }
