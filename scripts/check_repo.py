@@ -27,7 +27,8 @@ from pathlib import Path
 
 CTRL_CHAR_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 BARE_CR_RE = re.compile(r"\r(?!\n)")
-TAB_ALPHA_RE = re.compile(r"\t[A-Za-z]")
+TAB_ALPHA_RE = re.compile(r"(?<=\S)\t[A-Za-z]")
+KEYFRAMES_LAYOUT_PROP_RE = re.compile(r"(?<![-\w])(width|height|top|left|right|bottom|margin|padding)\s*:")
 # High-signal fragments left behind when inline shell/Python strings unescape
 # \a, \b, \f, \r, \t, or \v in backticked release notes or docs (e.g. v0.15.4).
 MANGLED_ESCAPE_RE = re.compile(
@@ -44,11 +45,18 @@ SKIP_DIRS = {".git", "bin", "dist", ".build", "build", "DerivedData", "node_modu
 FORBIDDEN_STAGED_RE = re.compile(
     r"(^|/)\.env(\.|$)"
     r"|\.(apk|exe|dll|sys|deb|ipa|tar\.gz|app\.zip|log|jks|keystore|p12|pem|key)$"
-    r"|^(bin|dist)/",
+    r"|(^|/)(bin|dist)/",
     re.IGNORECASE,
 )
 SECRET_RE = re.compile(
-    r"^\+.*(ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z\-_]{35})"
+    r"^\+.*("
+    r"gh[pousr]_[A-Za-z0-9]{20,}"
+    r"|github_pat_[A-Za-z0-9_]{20,}"
+    r"|AKIA[0-9A-Z]{16}"
+    r"|AIza[0-9A-Za-z\-_]{35}"
+    r"|-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----"
+    r"|api\.codemagic\.io/hooks/[A-Za-z0-9]+"
+    r")"
 )
 
 
@@ -63,10 +71,18 @@ def strip_swift_strings_and_comments(src: str) -> str:
                 i += 1
             continue
         if c == "/" and nxt == "*":
+            depth = 1
             i += 2
-            while i + 1 < n and not (src[i] == "*" and src[i + 1] == "/"):
+            while i < n and depth > 0:
+                if i + 1 < n and src[i] == "/" and src[i + 1] == "*":
+                    depth += 1
+                    i += 2
+                    continue
+                if i + 1 < n and src[i] == "*" and src[i + 1] == "/":
+                    depth -= 1
+                    i += 2
+                    continue
                 i += 1
-            i += 2
             continue
         if c == "#" and i + 1 < n:
             j = i
@@ -107,7 +123,7 @@ def strip_swift_strings_and_comments(src: str) -> str:
     return "".join(out)
 
 
-def check_staged(root: Path, errors: list[str]) -> list[Path]:
+def check_staged_with_blobs(root: Path, errors: list[str]) -> tuple[list[Path], dict[str, bytes]]:
     res = subprocess.run(
         ["git", "diff", "--cached", "--name-only", "--diff-filter=ACMR"],
         cwd=root,
@@ -116,7 +132,7 @@ def check_staged(root: Path, errors: list[str]) -> list[Path]:
         check=False,
     )
     if res.returncode != 0:
-        return []
+        return [], {}
     staged = [line.strip() for line in res.stdout.splitlines() if line.strip()]
     for rel in staged:
         norm = rel.replace("\\", "/")
@@ -139,10 +155,27 @@ def check_staged(root: Path, errors: list[str]) -> list[Path]:
                 break
 
     paths: list[Path] = []
+    blobs: dict[str, bytes] = {}
     for rel in staged:
-        p = root / rel
+        norm = rel.replace("\\", "/")
+        show = subprocess.run(
+            ["git", "show", f":{norm}"],
+            cwd=root,
+            capture_output=True,
+            check=False,
+        )
+        if show.returncode == 0:
+            blobs[norm] = show.stdout
+            paths.append(root / norm)
+            continue
+        p = root / norm
         if p.is_file():
             paths.append(p)
+    return paths, blobs
+
+
+def check_staged(root: Path, errors: list[str]) -> list[Path]:
+    paths, _ = check_staged_with_blobs(root, errors)
     return paths
 
 
@@ -198,17 +231,26 @@ def validate_prose_hygiene(label: str, text: str, errors: list[str], *, check_ba
                 errors.append(f"odd inline backtick count in {label}")
 
 
-def check_text_hygiene(root: Path, files: list[Path], errors: list[str]) -> None:
+def check_text_hygiene(
+    root: Path,
+    files: list[Path],
+    errors: list[str],
+    *,
+    content_map: dict[str, bytes] | None = None,
+) -> None:
     for p in files:
         if any(part in SKIP_DIRS for part in p.parts):
             continue
         if p.suffix.lower() not in TEXT_EXTS:
             continue
-        try:
-            raw = p.read_bytes()
-        except OSError:
-            continue
         rel = p.relative_to(root).as_posix()
+        if content_map is not None and rel in content_map:
+            raw = content_map[rel]
+        else:
+            try:
+                raw = p.read_bytes()
+            except OSError:
+                continue
         try:
             text = raw.decode("utf-8")
         except UnicodeDecodeError:
@@ -273,11 +315,17 @@ def check_live_releases(root: Path, repo_slug: str, errors: list[str]) -> int:
     return len(releases)
 
 
-def check_notebooks(root: Path, errors: list[str]) -> None:
+def check_notebooks(
+    root: Path,
+    errors: list[str],
+    *,
+    content_map: dict[str, bytes] | None = None,
+) -> None:
     for p in sorted(root.glob("*.ipynb")):
         rel = p.name
         try:
-            nb = json.loads(p.read_text(encoding="utf-8"))
+            raw = content_map[rel].decode("utf-8") if (content_map is not None and rel in content_map) else p.read_text(encoding="utf-8")
+            nb = json.loads(raw)
         except Exception as exc:
             errors.append(f"invalid notebook JSON ({rel}): {exc}")
             continue
@@ -286,11 +334,22 @@ def check_notebooks(root: Path, errors: list[str]) -> None:
             errors.append(f"notebook missing cells list: {rel}")
 
 
+def _read_manifest_version(path: Path) -> str | None:
+    root_el = ET.fromstring(path.read_text(encoding="utf-8"))
+    for el in root_el.iter():
+        tag = el.tag.rsplit("}", 1)[-1]
+        if tag == "assemblyIdentity":
+            ver = el.attrib.get("version", "")
+            m = re.match(r"^(\d+\.\d+\.\d+)\.\d+$", ver)
+            if m:
+                return m.group(1)
+    return None
+
+
 def check_version_parity(root: Path, expected: str | None, errors: list[str]) -> str | None:
     found: dict[str, str] = {}
     patterns = [
         ("internal/service/engine.go", r'Version\s*=\s*"(\d+\.\d+\.\d+)"'),
-        ("cmd/fibersaver/FiberSaver.manifest", r'name="[^"]*FiberSaver[^"]*"[^>]*version="(\d+\.\d+\.\d+)\.\d+"|version="(\d+\.\d+\.\d+)\.\d+"[^>]*name="[^"]*FiberSaver'),
         ("packaging/FiberSaver.iss", r'#define\s+MyAppVersion\s+"(\d+\.\d+\.\d+)"'),
         ("internal/core/listfetch/fetch.go", r'FiberSaver/(\d+\.\d+\.\d+)'),
     ]
@@ -301,29 +360,38 @@ def check_version_parity(root: Path, expected: str | None, errors: list[str]) ->
         txt = p.read_text(encoding="utf-8")
         m = re.search(pat, txt)
         if not m:
-            # Fallback specifically for FiberSaver.manifest where version sits before/after attributes.
-            if rel.endswith(".manifest"):
-                m2 = re.search(r'<assemblyIdentity\b[^>]*\bversion="(\d+\.\d+\.\d+)\.\d+"', txt)
-                if m2:
-                    found[rel] = m2.group(1)
-                    continue
             errors.append(f"version pattern not found in {rel}")
             continue
-        ver = next((g for g in m.groups() if g), "")
-        found[rel] = ver
+        found[rel] = m.group(1)
+
+    manifest = root / "cmd/fibersaver/FiberSaver.manifest"
+    if manifest.is_file():
+        try:
+            ver = _read_manifest_version(manifest)
+        except Exception as exc:
+            errors.append(f"invalid manifest XML (cmd/fibersaver/FiberSaver.manifest): {exc}")
+        else:
+            if ver:
+                found["cmd/fibersaver/FiberSaver.manifest"] = ver
+            else:
+                errors.append("version pattern not found in cmd/fibersaver/FiberSaver.manifest")
 
     android_nb = root / "FiberSaver_Android_Build.ipynb"
     if android_nb.is_file():
-        nb = json.loads(android_nb.read_text(encoding="utf-8"))
-        src = "\n".join("".join(c.get("source", [])) for c in nb.get("cells", []))
-        names = sorted(set(re.findall(r'versionName\s*=\s*"(\d+\.\d+\.\d+)"', src)))
-        codes = sorted(set(re.findall(r"versionCode\s*=\s*(\d+)", src)))
-        if len(names) != 1:
-            errors.append(f"Android notebook versionName drift: {names}")
+        try:
+            nb = json.loads(android_nb.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            errors.append(f"invalid Android notebook JSON (FiberSaver_Android_Build.ipynb): {exc}")
         else:
-            found["FiberSaver_Android_Build.ipynb"] = names[0]
-        if len(codes) != 1:
-            errors.append(f"Android notebook versionCode drift: {codes}")
+            src = "\n".join("".join(c.get("source", [])) for c in nb.get("cells", []))
+            names = sorted(set(re.findall(r'versionName\s*=\s*"(\d+\.\d+\.\d+)"', src)))
+            codes = sorted(set(re.findall(r"versionCode\s*=\s*(\d+)", src)))
+            if len(names) != 1:
+                errors.append(f"Android notebook versionName drift: {names}")
+            else:
+                found["FiberSaver_Android_Build.ipynb"] = names[0]
+            if len(codes) != 1:
+                errors.append(f"Android notebook versionCode drift: {codes}")
 
     unique = sorted(set(found.values()))
     if len(unique) > 1:
@@ -353,19 +421,23 @@ def check_preview_version_parity(root: Path, expected_preview: str | None, error
 
     linux_nb = root / "FiberSaver_Linux_Rust_Build.ipynb"
     if linux_nb.is_file():
-        nb = json.loads(linux_nb.read_text(encoding="utf-8"))
-        src = "\n".join("".join(c.get("source", [])) for c in nb.get("cells", []))
-        cargo_m = re.search(r'^version\s*=\s*"(\d+\.\d+\.\d+)"', src, re.MULTILINE)
-        ua_m = re.search(r'User-Agent:\s*FiberSaver-Linux/(\d+\.\d+\.\d+)', src)
-        deb_m = re.search(r'^Version:\s*(\d+\.\d+\.\d+)', src, re.MULTILINE)
-        if cargo_m:
-            found["FiberSaver_Linux_Rust_Build.ipynb:cargo"] = cargo_m.group(1)
-        if ua_m:
-            found["FiberSaver_Linux_Rust_Build.ipynb:ua"] = ua_m.group(1)
-        if deb_m:
-            found["FiberSaver_Linux_Rust_Build.ipynb:deb"] = deb_m.group(1)
-        if not (cargo_m and ua_m and deb_m):
-            errors.append("missing version pin in FiberSaver_Linux_Rust_Build.ipynb (cargo/ua/deb)")
+        try:
+            nb = json.loads(linux_nb.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            errors.append(f"invalid Linux notebook JSON (FiberSaver_Linux_Rust_Build.ipynb): {exc}")
+        else:
+            src = "\n".join("".join(c.get("source", [])) for c in nb.get("cells", []))
+            cargo_m = re.search(r'^version\s*=\s*"(\d+\.\d+\.\d+)"', src, re.MULTILINE)
+            ua_m = re.search(r'User-Agent:\s*FiberSaver-Linux/(\d+\.\d+\.\d+)', src)
+            deb_m = re.search(r'^Version:\s*(\d+\.\d+\.\d+)', src, re.MULTILINE)
+            if cargo_m:
+                found["FiberSaver_Linux_Rust_Build.ipynb:cargo"] = cargo_m.group(1)
+            if ua_m:
+                found["FiberSaver_Linux_Rust_Build.ipynb:ua"] = ua_m.group(1)
+            if deb_m:
+                found["FiberSaver_Linux_Rust_Build.ipynb:deb"] = deb_m.group(1)
+            if not (cargo_m and ua_m and deb_m):
+                errors.append("missing version pin in FiberSaver_Linux_Rust_Build.ipynb (cargo/ua/deb)")
 
     unique = sorted(set(found.values()))
     if len(unique) > 1:
@@ -387,6 +459,21 @@ def check_xml_files(root: Path, errors: list[str]) -> None:
             errors.append(f"invalid XML ({p.relative_to(root).as_posix()}): {exc}")
 
 
+def _check_balanced_delims(stripped: str, rel: str, errors: list[str]) -> None:
+    for op, cl in [("{", "}"), ("(", ")"), ("[", "]")]:
+        depth = 0
+        for ch in stripped:
+            if ch == op:
+                depth += 1
+            elif ch == cl:
+                depth -= 1
+                if depth < 0:
+                    errors.append(f"unmatched '{cl}' in {rel}")
+                    break
+        if depth != 0:
+            errors.append(f"imbalanced '{op}{cl}' ({depth}) in {rel}")
+
+
 def check_swift_core(root: Path, errors: list[str]) -> None:
     core_dir = root / "apple/Sources/FiberSaverCore"
     if not core_dir.is_dir():
@@ -394,24 +481,26 @@ def check_swift_core(root: Path, errors: list[str]) -> None:
 
     # Collect public structs and whether each defines a public init.
     struct_has_init: dict[str, bool] = {}
+    func_decl_re = re.compile(r"\b(static\s+)?func\s+(\w+)\s*\(([^)]*)\)")
     for p in sorted(core_dir.rglob("*.swift")):
+        rel = p.relative_to(root).as_posix()
         src = p.read_text(encoding="utf-8")
         stripped = strip_swift_strings_and_comments(src)
-        for op, cl in [("{", "}"), ("(", ")"), ("[", "]")]:
-            depth = 0
-            for ch in stripped:
-                if ch == op:
-                    depth += 1
-                elif ch == cl:
-                    depth -= 1
-                    if depth < 0:
-                        errors.append(f"unmatched '{cl}' in {p.relative_to(root).as_posix()}")
-                        break
-            if depth != 0:
-                errors.append(f"imbalanced '{op}{cl}' ({depth}) in {p.relative_to(root).as_posix()}")
-        # Guard against duplicate func signatures in the same Swift file (e.g. accidental redeclaration).
-        seen_sigs: set[str] = set()
-        for fm in re.finditer(r"\b(static\s+)?func\s+(\w+)\s*\(([^)]*)\)", stripped):
+        _check_balanced_delims(stripped, rel, errors)
+        # Guard against duplicate func signatures within the same brace scope.
+        seen_sigs: set[tuple[int, str]] = set()
+        next_scope = 1
+        scope_stack = [0]
+        pos = 0
+        for fm in func_decl_re.finditer(stripped):
+            for ch in stripped[pos : fm.start()]:
+                if ch == "{":
+                    scope_stack.append(next_scope)
+                    next_scope += 1
+                elif ch == "}" and len(scope_stack) > 1:
+                    scope_stack.pop()
+            pos = fm.start()
+            cur_scope = scope_stack[-1]
             is_static = "static " if fm.group(1) else ""
             fname = fm.group(2)
             raw_params = fm.group(3).strip()
@@ -422,9 +511,10 @@ def check_swift_core(root: Path, errors: list[str]) -> None:
                     if part:
                         labels.append(part.split()[0])
             sig = f"{is_static}{fname}({':'.join(labels)}{':' if labels else ''})"
-            if sig in seen_sigs:
-                errors.append(f"duplicate Swift function declaration '{sig}' in {p.relative_to(root).as_posix()}")
-            seen_sigs.add(sig)
+            key = (cur_scope, sig)
+            if key in seen_sigs:
+                errors.append(f"duplicate Swift function declaration '{sig}' in {rel}")
+            seen_sigs.add(key)
         for m in re.finditer(r"public\s+struct\s+(\w+)[^{]*\{", stripped):
             name = m.group(1)
             brace_start = m.end() - 1
@@ -451,15 +541,13 @@ def check_swift_core(root: Path, errors: list[str]) -> None:
         if not d.is_dir():
             continue
         for p in sorted(d.rglob("*.swift")):
+            rel = p.relative_to(root).as_posix()
             src = strip_swift_strings_and_comments(p.read_text(encoding="utf-8"))
-            for op, cl in [("{", "}"), ("(", ")"), ("[", "]")]:
-                if src.count(op) != src.count(cl):
-                    errors.append(f"imbalanced '{op}{cl}' in {p.relative_to(root).as_posix()}")
+            _check_balanced_delims(src, rel, errors)
             for name, has_init in struct_has_init.items():
                 if not has_init and re.search(rf"\b{name}\s*\(", src):
                     errors.append(
-                        f"external target constructs FiberSaverCore.{name} without public init: "
-                        f"{p.relative_to(root).as_posix()}"
+                        f"external target constructs FiberSaverCore.{name} without public init: {rel}"
                     )
 
 
@@ -571,7 +659,6 @@ def check_ui_craft(root: Path, errors: list[str]) -> None:
             if req not in txt:
                 errors.append(f"internal/dashboard/ui.html missing {label}")
         # Compositor-only @keyframes guard: forbid animating layout properties.
-        layout_prop_re = re.compile(r"(?<![-\w])(width|height|top|left|right|bottom|margin|padding)\s*:")
         for m in re.finditer(r"@keyframes\s+([A-Za-z0-9_-]+)\s*\{", txt):
             kname = m.group(1)
             start = m.end() - 1
@@ -586,7 +673,7 @@ def check_ui_craft(root: Path, errors: list[str]) -> None:
                         end = i
                         break
             block = txt[start:end]
-            lm = layout_prop_re.search(block)
+            lm = KEYFRAMES_LAYOUT_PROP_RE.search(block)
             if lm:
                 errors.append(
                     f"internal/dashboard/ui.html @keyframes {kname} animates layout property '{lm.group(1)}' "
@@ -622,75 +709,84 @@ def check_ui_craft(root: Path, errors: list[str]) -> None:
 
     linux_nb = root / "FiberSaver_Linux_Rust_Build.ipynb"
     if linux_nb.is_file():
-        lnb = json.loads(linux_nb.read_text(encoding="utf-8"))
-        lsrc = "\n".join("".join(c.get("source", [])) for c in lnb.get("cells", []))
-        for req, label in [
-            ("prism-watermark", "Fiber Prism watermark brand signature"),
-            ("radial-gradient(", "optical dot-lattice / glow signature"),
-            ("repeating-linear-gradient(", "Fiber-Stream optical tick rail"),
-            ("barFlow", "Fiber-Stream barFlow motion keyframe"),
-            ("cubic-bezier(0.22, 1, 0.36, 1)", "design system settle easing curve"),
-            ("prefers-reduced-motion", "prefers-reduced-motion guard"),
-            ("prefers-color-scheme", "prefers-color-scheme dark mode support"),
-            ("tabular-nums", "tabular-nums numeric alignment"),
-            ("statusDot", "live state-driven statusDot element"),
-            ('dir="rtl"', "RTL Arabic layout support"),
-            ("ar-eg", "Egyptian Arabic dialect"),
-            ("ar-msa", "Modern Standard Arabic dialect"),
-            ("ar-gulf", "Gulf Arabic dialect"),
-            ("ar-lev", "Levantine Arabic dialect"),
-            ("ar-mag", "Maghrebi Arabic dialect"),
-        ]:
-            if req not in lsrc:
-                errors.append(f"FiberSaver_Linux_Rust_Build.ipynb missing {label}")
-        layout_prop_re = re.compile(r"(?<![-\w])(width|height|top|left|right|bottom|margin|padding)\s*:")
-        for m in re.finditer(r"@keyframes\s+([A-Za-z0-9_-]+)\s*\{", lsrc):
-            kname = m.group(1)
-            start = m.end() - 1
-            depth = 0
-            end = start
-            for i in range(start, len(lsrc)):
-                if lsrc[i] == "{":
-                    depth += 1
-                elif lsrc[i] == "}":
-                    depth -= 1
-                    if depth == 0:
-                        end = i
-                        break
-            lm = layout_prop_re.search(lsrc[start:end])
-            if lm:
-                errors.append(
-                    f"FiberSaver_Linux_Rust_Build.ipynb @keyframes {kname} animates layout property '{lm.group(1)}' "
-                    "(use transform/opacity only for 60fps frames)"
-                )
+        try:
+            lnb = json.loads(linux_nb.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            errors.append(f"invalid Linux notebook JSON (FiberSaver_Linux_Rust_Build.ipynb): {exc}")
+            lnb = None
+        lsrc = "\n".join("".join(c.get("source", [])) for c in lnb.get("cells", [])) if lnb else ""
+        if lnb:
+            for req, label in [
+                ("prism-watermark", "Fiber Prism watermark brand signature"),
+                ("radial-gradient(", "optical dot-lattice / glow signature"),
+                ("repeating-linear-gradient(", "Fiber-Stream optical tick rail"),
+                ("barFlow", "Fiber-Stream barFlow motion keyframe"),
+                ("cubic-bezier(0.22, 1, 0.36, 1)", "design system settle easing curve"),
+                ("prefers-reduced-motion", "prefers-reduced-motion guard"),
+                ("prefers-color-scheme", "prefers-color-scheme dark mode support"),
+                ("tabular-nums", "tabular-nums numeric alignment"),
+                ("statusDot", "live state-driven statusDot element"),
+                ('dir="rtl"', "RTL Arabic layout support"),
+                ("ar-eg", "Egyptian Arabic dialect"),
+                ("ar-msa", "Modern Standard Arabic dialect"),
+                ("ar-gulf", "Gulf Arabic dialect"),
+                ("ar-lev", "Levantine Arabic dialect"),
+                ("ar-mag", "Maghrebi Arabic dialect"),
+            ]:
+                if req not in lsrc:
+                    errors.append(f"FiberSaver_Linux_Rust_Build.ipynb missing {label}")
+            for m in re.finditer(r"@keyframes\s+([A-Za-z0-9_-]+)\s*\{", lsrc):
+                kname = m.group(1)
+                start = m.end() - 1
+                depth = 0
+                end = start
+                for i in range(start, len(lsrc)):
+                    if lsrc[i] == "{":
+                        depth += 1
+                    elif lsrc[i] == "}":
+                        depth -= 1
+                        if depth == 0:
+                            end = i
+                            break
+                lm = KEYFRAMES_LAYOUT_PROP_RE.search(lsrc[start:end])
+                if lm:
+                    errors.append(
+                        f"FiberSaver_Linux_Rust_Build.ipynb @keyframes {kname} animates layout property '{lm.group(1)}' "
+                        "(use transform/opacity only for 60fps frames)"
+                    )
 
     android_nb = root / "FiberSaver_Android_Build.ipynb"
     if android_nb.is_file():
-        anb = json.loads(android_nb.read_text(encoding="utf-8"))
-        asrc = "\n".join("".join(c.get("source", [])) for c in anb.get("cells", []))
-        for req, label in [
-            ("ic_fiber_prism", "Fiber Prism emblem drawable"),
-            ("ic_prism_watermark", "Fiber Prism hero watermark drawable"),
-            ("ic_fiber_diamond", "diamond kicker marker drawable"),
-            ("bg_fiber_trace_edge", "fiber-trace top hairline drawable"),
-            ("bg_fiber_rail_track", "Fiber-Stream progress rail track"),
-            ("buildOpticalLatticeDrawable", "optical dot-lattice canvas"),
-            ("viewStatusDot", "live state-driven status dot"),
-            ('android:fontFeatureSettings="tnum"', "tabular numeral alignment"),
-            ("areAnimatorsEnabled()", "reduced-motion animator guard"),
-            ("#14B8A6", "brand teal #14B8A6 token"),
-            ("#0F766E", "brand teal #0F766E token"),
-            ("values-ar/strings.xml", "Android MSA strings"),
-            ("values-ar-rEG/strings.xml", "Android Egyptian strings"),
-            ("values-ar-rSA/strings.xml", "Android Gulf strings"),
-            ("values-ar-rJO/strings.xml", "Android Levantine strings"),
-            ("values-ar-rMA/strings.xml", "Android Maghrebi strings"),
-            ("btnLang", "Android dialect picker button"),
-            ("btn1440p", "Android 2K/1440p quality button"),
-            ("btn2160p", "Android 4K/2160p quality button"),
-        ]:
-            if req not in asrc:
-                errors.append(f"FiberSaver_Android_Build.ipynb missing {label}")
+        try:
+            anb = json.loads(android_nb.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            errors.append(f"invalid Android notebook JSON (FiberSaver_Android_Build.ipynb): {exc}")
+            anb = None
+        asrc = "\n".join("".join(c.get("source", [])) for c in anb.get("cells", [])) if anb else ""
+        if anb:
+            for req, label in [
+                ("ic_fiber_prism", "Fiber Prism emblem drawable"),
+                ("ic_prism_watermark", "Fiber Prism hero watermark drawable"),
+                ("ic_fiber_diamond", "diamond kicker marker drawable"),
+                ("bg_fiber_trace_edge", "fiber-trace top hairline drawable"),
+                ("bg_fiber_rail_track", "Fiber-Stream progress rail track"),
+                ("buildOpticalLatticeDrawable", "optical dot-lattice canvas"),
+                ("viewStatusDot", "live state-driven status dot"),
+                ('android:fontFeatureSettings="tnum"', "tabular numeral alignment"),
+                ("areAnimatorsEnabled()", "reduced-motion animator guard"),
+                ("#14B8A6", "brand teal #14B8A6 token"),
+                ("#0F766E", "brand teal #0F766E token"),
+                ("values-ar/strings.xml", "Android MSA strings"),
+                ("values-ar-rEG/strings.xml", "Android Egyptian strings"),
+                ("values-ar-rSA/strings.xml", "Android Gulf strings"),
+                ("values-ar-rJO/strings.xml", "Android Levantine strings"),
+                ("values-ar-rMA/strings.xml", "Android Maghrebi strings"),
+                ("btnLang", "Android dialect picker button"),
+                ("btn1440p", "Android 2K/1440p quality button"),
+                ("btn2160p", "Android 4K/2160p quality button"),
+            ]:
+                if req not in asrc:
+                    errors.append(f"FiberSaver_Android_Build.ipynb missing {label}")
 
 
 def main() -> int:
@@ -725,10 +821,10 @@ def main() -> int:
             modes.append(f"live-releases ({count} checked)")
         mode = ", ".join(modes)
     elif args.staged:
-        staged_files = check_staged(root, errors)
-        check_text_hygiene(root, staged_files, errors)
+        staged_files, staged_blobs = check_staged_with_blobs(root, errors)
+        check_text_hygiene(root, staged_files, errors, content_map=staged_blobs)
         if any(p.suffix == ".ipynb" for p in staged_files):
-            check_notebooks(root, errors)
+            check_notebooks(root, errors, content_map=staged_blobs)
         if any(p.relative_to(root).as_posix().startswith("apple/") or p.name == "codemagic.yaml" for p in staged_files):
             check_xml_files(root, errors)
             check_swift_core(root, errors)
@@ -762,6 +858,10 @@ def main() -> int:
         mode = f"staged ({len(staged_files)} files)"
     else:
         all_files = tracked_files(root)
+        for p in all_files:
+            rel = p.relative_to(root).as_posix()
+            if FORBIDDEN_STAGED_RE.search(rel):
+                errors.append(f"forbidden tracked file: {rel}")
         check_text_hygiene(root, all_files, errors)
         check_notebooks(root, errors)
         ver = check_version_parity(root, args.expected_version, errors)
