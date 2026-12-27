@@ -69,3 +69,34 @@ func TestParsePayloadRejectsTruncatedAndIgnoresOtherIDs(t *testing.T) {
 		t.Fatal("expected error for truncated IPv6 payload")
 	}
 }
+
+func TestToPacketEventUsesDirectionOnCGNAT(t *testing.T) {
+	// On a CGNAT adapter (100.64.5.10), Recv from a local LAN peer (192.168.1.5)
+	// must pick SrcAddr (192.168.1.5) as Remote, NOT local DstAddr (100.64.5.10).
+	recv := ParsedEvent{
+		EventID: EventTCPv4Recv,
+		PID:     777,
+		Size:    1400,
+		DstAddr: netip.MustParseAddr("100.64.5.10"),
+		SrcAddr: netip.MustParseAddr("192.168.1.5"),
+		IsSend:  false,
+	}
+	evRecv := recv.ToPacketEvent(time.Now().UTC())
+	if evRecv.Remote != netip.MustParseAddr("192.168.1.5") {
+		t.Fatalf("Recv on CGNAT picked wrong remote: %v, want 192.168.1.5", evRecv.Remote)
+	}
+
+	// Send to a local LAN peer from a CGNAT adapter must pick DstAddr (192.168.1.5).
+	send := ParsedEvent{
+		EventID: EventTCPv4Send,
+		PID:     777,
+		Size:    800,
+		DstAddr: netip.MustParseAddr("192.168.1.5"),
+		SrcAddr: netip.MustParseAddr("100.64.5.10"),
+		IsSend:  true,
+	}
+	evSend := send.ToPacketEvent(time.Now().UTC())
+	if evSend.Remote != netip.MustParseAddr("192.168.1.5") {
+		t.Fatalf("Send on CGNAT picked wrong remote: %v, want 192.168.1.5", evSend.Remote)
+	}
+}

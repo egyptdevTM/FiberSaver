@@ -84,11 +84,11 @@ func ParsePayload(eventID uint16, userData []byte) (ParsedEvent, bool, error) {
 	}, true, nil
 }
 
-// ToPacketEvent converts a ParsedEvent into an accounting.PacketEvent, picking
-// the WAN peer address cleanly across send/receive layouts.
+// ToPacketEvent converts a ParsedEvent into an accounting.PacketEvent, selecting
+// Remote strictly by packet direction so CGNAT local addresses never mask LAN peers.
 func (p ParsedEvent) ToPacketEvent(ts time.Time) accounting.PacketEvent {
 	remote := p.DstAddr
-	if !accounting.IsWANAddress(remote) && accounting.IsWANAddress(p.SrcAddr) {
+	if !p.IsSend {
 		remote = p.SrcAddr
 	}
 	ev := accounting.PacketEvent{
