@@ -12,6 +12,7 @@ import (
 	"runtime/debug"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/sys/windows/svc"
@@ -119,7 +120,12 @@ func runServiceLoop(ctx context.Context, cfg config.Config, pipeName string, int
 		eng.SetHVCI(hvci)
 	}
 	eng.SetDefender(winapi.ReadDefenderStatus(reg))
-	eng.SetDNSFactory(buildConfiguredDNSProxy)
+	loopCtx, loopCancel := context.WithCancel(ctx)
+	var fetchWG sync.WaitGroup
+
+	eng.SetDNSFactory(func(c config.Config) (*dnsproxy.Proxy, error) {
+		return buildConfiguredDNSProxy(loopCtx, &fetchWG, c)
+	})
 	eng.SetPACFactory(func(c config.Config) (*pacproxy.Server, error) {
 		clearPortFromAddr(c.PACListenAddr, false)
 		return pacproxy.New(pacproxy.Config{
@@ -129,7 +135,7 @@ func runServiceLoop(ctx context.Context, cfg config.Config, pipeName string, int
 		})
 	})
 	if cfg.DNSEnabled {
-		if dnsSrv, dErr := buildConfiguredDNSProxy(cfg); dErr != nil {
+		if dnsSrv, dErr := buildConfiguredDNSProxy(loopCtx, &fetchWG, cfg); dErr != nil {
 			eng.SetError(fmt.Sprintf("DNS proxy init failed: %v", dErr))
 		} else {
 			eng.SetDNSProxy(dnsSrv)
@@ -150,10 +156,11 @@ func runServiceLoop(ctx context.Context, cfg config.Config, pipeName string, int
 
 	srv, err := ipc.NewPrivilegedServer(pipeName, eng.HandleIPCWithAuth)
 	if err != nil {
+		loopCancel()
+		fetchWG.Wait()
 		return err
 	}
 
-	loopCtx, loopCancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -163,6 +170,7 @@ func runServiceLoop(ctx context.Context, cfg config.Config, pipeName string, int
 	err = srv.Serve(ctx, nil)
 	loopCancel()
 	<-done
+	fetchWG.Wait()
 	return err
 }
 
@@ -301,7 +309,7 @@ func ensureServiceRunning(dataDir string) (string, error) {
 	return "started", nil
 }
 
-func buildConfiguredDNSProxy(cfg config.Config) (*dnsproxy.Proxy, error) {
+func buildConfiguredDNSProxy(parentCtx context.Context, bgWG *sync.WaitGroup, cfg config.Config) (*dnsproxy.Proxy, error) {
 	flt := dnsfilter.New(true)
 	listPath := cfg.BlocklistPath()
 	var fetchURL string
@@ -350,11 +358,13 @@ func buildConfiguredDNSProxy(cfg config.Config) (*dnsproxy.Proxy, error) {
 	if err != nil {
 		return nil, err
 	}
-	if fetchURL != "" {
+	if fetchURL != "" && parentCtx.Err() == nil {
+		bgWG.Add(1)
 		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+			defer bgWG.Done()
+			ctx, cancel := context.WithTimeout(parentCtx, 25*time.Second)
 			defer cancel()
-			if _, fErr := listfetch.New(20 * time.Second).Fetch(ctx, fetchURL, listPath); fErr == nil {
+			if _, fErr := listfetch.New(20 * time.Second).Fetch(ctx, fetchURL, listPath); fErr == nil && parentCtx.Err() == nil {
 				if rfh, oErr := os.Open(listPath); oErr == nil {
 					if _, _, lErr := flt.LoadAdblock(rfh); lErr == nil {
 						proxy.ClearResponseCache()

@@ -163,6 +163,7 @@ type Engine struct {
 	pidNames     map[uint32]string
 	resolvePIDFn func(uint32) string
 	eventLog     func(level, component, event string, fields map[string]any)
+	bgWG         sync.WaitGroup
 }
 
 func NewEngine(
@@ -547,6 +548,7 @@ func (e *Engine) Run(ctx context.Context) {
 			shCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			e.takeSnapshot(shCtx)
 			cancel()
+			e.bgWG.Wait()
 			return
 		case <-ticker.C:
 			e.takeSnapshot(ctx)
@@ -2523,14 +2525,19 @@ func (e *Engine) takeSnapshot(ctx context.Context) {
 	// hardware link changes (e.g., switching from USB tether to WE fiber).
 	if cfgSnap.AutoFixQUICEnabled() {
 		e.mu.Lock()
-		shouldProbe := linkSig != "" && linkSig != e.lastAdapterSig && !e.mtuProbing && !e.pauseForGames && e.mtuProbe != nil
+		runAlive := ctx.Err() == nil && (e.runCtx == nil || e.runCtx.Err() == nil)
+		shouldProbe := runAlive && linkSig != "" && linkSig != e.lastAdapterSig && !e.mtuProbing && !e.pauseForGames && e.mtuProbe != nil
 		if shouldProbe {
 			e.lastAdapterSig = linkSig
 			e.mtuProbing = true
+			e.bgWG.Add(1)
 		}
 		e.mu.Unlock()
 		if shouldProbe {
-			go e.autoProbeAndHealMTU(ctx, activeAliases, cfgSnap)
+			go func() {
+				defer e.bgWG.Done()
+				e.autoProbeAndHealMTU(ctx, activeAliases, cfgSnap)
+			}()
 		}
 	}
 

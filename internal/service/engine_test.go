@@ -638,3 +638,45 @@ func TestTier2CacheAndBurstAlertClearedOnPause(t *testing.T) {
 		t.Fatalf("expected burstAlert cleared on pause_games=true, got %+v", resp.Status)
 	}
 }
+
+func TestEngineRunWaitsForBackgroundMTUProbe(t *testing.T) {
+	cfg := config.Default(t.TempDir())
+	eng := NewEngine(cfg, nil, nil, nil, nil, time.Hour, false)
+	started := make(chan struct{})
+	release := make(chan struct{})
+	finished := make(chan struct{})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	runDone := make(chan struct{})
+	go func() {
+		defer close(runDone)
+		eng.Run(ctx)
+	}()
+
+	eng.bgWG.Add(1)
+	go func() {
+		defer eng.bgWG.Done()
+		defer close(finished)
+		close(started)
+		<-release
+	}()
+	<-started
+
+	cancel()
+	select {
+	case <-runDone:
+		t.Fatal("Engine.Run returned while background task was still running")
+	case <-time.After(150 * time.Millisecond):
+	}
+	close(release)
+	select {
+	case <-runDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Engine.Run did not exit after background task completed")
+	}
+	select {
+	case <-finished:
+	default:
+		t.Fatal("Engine.Run returned before background task finished")
+	}
+}
