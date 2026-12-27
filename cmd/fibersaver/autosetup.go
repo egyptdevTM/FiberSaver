@@ -68,213 +68,10 @@ func runSetup(args []string) int {
 		cfg.RenewalDay = *renewalDay
 	}
 
-	var policyIDs []string
-	var preset string
-	switch prof {
-	case "basic":
-		policyIDs = []string{
-			"do_download_mode",
-			"store_auto_download",
-			"onedrive_metered_pause",
-			"chrome_network_prediction",
-			"edge_network_prediction",
-		}
-		preset = "hagezi-tif"
-		cfg.Profile = prof
-		cfg.PACEnabled = false
-		cfg.SocialVideo = false
-		cfg.StudyMode = false
-		cfg.CutoffEnabled = false
-	case "balanced":
-		policyIDs = []string{
-			"do_download_mode",
-			"store_auto_download",
-			"onedrive_metered_pause",
-			"chrome_network_prediction",
-			"edge_network_prediction",
-			"brave_network_prediction",
-			"chrome_quic_allowed",
-			"edge_quic_allowed",
-			"brave_quic_allowed",
-			"firefox_doh_disabled",
-			"do_max_bg_kbps",
-			"do_max_fg_kbps",
-		}
-		preset = "hagezi-pro"
-		cfg.Profile = prof
-		cfg.PACEnabled = true
-		cfg.PACListenAddr = pacproxy.DefaultListenAddr
-		cfg.PACCapMbps = 3.5 // 720p ABR preset
-		cfg.HourlyCapGB = 3.0
-		cfg.AutoQuality = false
-		cfg.SocialVideo = false
-		cfg.StudyMode = false
-		cfg.AutoMeterEthernet = true
-		cfg.CutoffEnabled = false
-	case "strict":
-		policyIDs = []string{
-			"do_download_mode",
-			"store_auto_download",
-			"onedrive_metered_pause",
-			"chrome_network_prediction",
-			"edge_network_prediction",
-			"brave_network_prediction",
-			"chrome_background_mode",
-			"edge_background_mode",
-			"brave_background_mode",
-			"edge_startup_boost",
-			"chrome_metrics_off",
-			"edge_metrics_off",
-			"chrome_quic_allowed",
-			"edge_quic_allowed",
-			"brave_quic_allowed",
-			"firefox_doh_disabled",
-			"do_max_bg_kbps",
-			"do_max_fg_kbps",
-			"bits_bandwidth_enable",
-			"bits_max_kbps",
-			"bits_max_off_kbps",
-			"win_search_highlights_off",
-			"windows_telemetry",
-		}
-		preset = "hagezi-pro-plus"
-		cfg.Profile = prof
-		cfg.IncludeOptionalPolicies = true
-		cfg.PACEnabled = true
-		cfg.PACListenAddr = pacproxy.DefaultListenAddr
-		cfg.PACCapMbps = pacproxy.CapMbps480p
-		cfg.HourlyCapGB = 2.0
-		cfg.AutoQuality = true
-		cfg.SocialVideo = false
-		cfg.StudyMode = false
-		cfg.AutoMeterEthernet = true
-		cfg.CutoffEnabled = false
-	case "max-saver":
-		policyIDs = []string{
-			"do_download_mode",
-			"store_auto_download",
-			"onedrive_metered_pause",
-			"chrome_network_prediction",
-			"edge_network_prediction",
-			"brave_network_prediction",
-			"chrome_background_mode",
-			"edge_background_mode",
-			"brave_background_mode",
-			"edge_startup_boost",
-			"chrome_metrics_off",
-			"edge_metrics_off",
-			"chrome_quic_allowed",
-			"edge_quic_allowed",
-			"brave_quic_allowed",
-			"firefox_doh_disabled",
-			"do_max_bg_kbps",
-			"do_max_fg_kbps",
-			"bits_bandwidth_enable",
-			"bits_max_kbps",
-			"bits_max_off_kbps",
-			"win_search_web_off",
-			"win_consumer_features_off",
-			"edge_sidebar_off",
-			"edge_ntp_content_off",
-			"edge_shopping_off",
-			"win_cloud_content_off",
-			"win_soft_landing_off",
-			"win_search_highlights_off",
-		}
-		preset = "hagezi-pro-plus"
-		cfg.Profile = prof
-		cfg.IncludeOptionalPolicies = true
-		cfg.PACEnabled = true
-		cfg.PACListenAddr = pacproxy.DefaultListenAddr
-		cfg.PACCapMbps = pacproxy.CapMbps480p // Smooth default; tightens to 360p on hotspot or when budget warns
-		cfg.HourlyCapGB = 3.0
-		cfg.SocialVideo = true
-		cfg.AutoQuality = true
-		cfg.StudyMode = false
-		cfg.AutoMeterEthernet = true
-		cfg.CutoffEnabled = false
-	case "we-home":
-		policyIDs = []string{
-			"do_download_mode",
-			"store_auto_download",
-			"onedrive_metered_pause",
-			"chrome_network_prediction",
-			"edge_network_prediction",
-			"brave_network_prediction",
-			"chrome_background_mode",
-			"edge_background_mode",
-			"chrome_quic_allowed",
-			"edge_quic_allowed",
-			"brave_quic_allowed",
-			"firefox_doh_disabled",
-			"do_max_bg_kbps",
-			"do_max_fg_kbps",
-		}
-		preset = "hagezi-pro"
-		cfg.Profile = prof
-		cfg.PACEnabled = true
-		cfg.PACListenAddr = pacproxy.DefaultListenAddr
-		cfg.PACCapMbps = pacproxy.CapMbps480p
-		cfg.HourlyCapGB = 3.0
-		cfg.AutoQuality = true
-		cfg.StudyMode = false
-		cfg.AutoMeterEthernet = true
-		cfg.CutoffEnabled = false
-	case "vodafone-hotspot":
-		policyIDs = []string{
-			"do_download_mode",
-			"store_auto_download",
-			"onedrive_metered_pause",
-			"chrome_network_prediction",
-			"edge_network_prediction",
-			"brave_network_prediction",
-			"chrome_background_mode",
-			"edge_background_mode",
-			"chrome_quic_allowed",
-			"edge_quic_allowed",
-			"brave_quic_allowed",
-			"firefox_doh_disabled",
-			"do_max_bg_kbps",
-			"do_max_fg_kbps",
-		}
-		preset = "hagezi-pro"
-		cfg.Profile = prof
-		cfg.PACEnabled = true
-		cfg.PACListenAddr = pacproxy.DefaultListenAddr
-		cfg.PACCapMbps = pacproxy.CapMbps360p
-		cfg.HourlyCapGB = 1.5
-		cfg.SocialVideo = true
-		cfg.AutoQuality = true
-		cfg.StudyMode = false
-		cfg.AutoMeterEthernet = true
-		cfg.CutoffEnabled = false
-	case "study":
-		policyIDs = []string{
-			"do_download_mode",
-			"store_auto_download",
-			"onedrive_metered_pause",
-			"chrome_network_prediction",
-			"edge_network_prediction",
-			"brave_network_prediction",
-			"chrome_background_mode",
-			"edge_background_mode",
-			"chrome_quic_allowed",
-			"edge_quic_allowed",
-			"brave_quic_allowed",
-			"firefox_doh_disabled",
-			"do_max_bg_kbps",
-			"do_max_fg_kbps",
-		}
-		preset = "hagezi-pro"
-		cfg.Profile = prof
-		cfg.PACEnabled = true
-		cfg.PACListenAddr = pacproxy.DefaultListenAddr
-		cfg.PACCapMbps = pacproxy.CapMbps240p
-		cfg.HourlyCapGB = 1.5
-		cfg.AutoQuality = false
-		cfg.StudyMode = true
-		cfg.AutoMeterEthernet = true
-		cfg.CutoffEnabled = false
+	policyIDs, preset, ok := applySetupProfile(&cfg, prof)
+	if !ok {
+		fmt.Fprintf(os.Stderr, "error: invalid -profile %q\n", *profile)
+		return 2
 	}
 	cfg.DNSBlocklistPreset = preset
 
@@ -500,4 +297,192 @@ func isIPv6UnavailableErr(err error) bool {
 	return strings.Contains(msg, "address family not supported") ||
 		strings.Contains(msg, "requested address is not valid") ||
 		strings.Contains(msg, "cannot assign requested address")
+}
+
+func applySetupProfile(cfg *config.Config, prof string) ([]string, string, bool) {
+	// Reset profile-scoped flags first so switching down from strict/max-saver never leaves sticky settings.
+	cfg.Profile = prof
+	cfg.IncludeOptionalPolicies = false
+	cfg.SocialVideo = false
+	cfg.StudyMode = false
+	cfg.CutoffEnabled = false
+
+	switch prof {
+	case "basic":
+		cfg.PACEnabled = false
+		return []string{
+			"do_download_mode",
+			"store_auto_download",
+			"onedrive_metered_pause",
+			"chrome_network_prediction",
+			"edge_network_prediction",
+		}, "hagezi-tif", true
+	case "balanced":
+		cfg.PACEnabled = true
+		cfg.PACListenAddr = pacproxy.DefaultListenAddr
+		cfg.PACCapMbps = 3.5 // 720p ABR preset
+		cfg.HourlyCapGB = 3.0
+		cfg.AutoQuality = false
+		cfg.AutoMeterEthernet = true
+		return []string{
+			"do_download_mode",
+			"store_auto_download",
+			"onedrive_metered_pause",
+			"chrome_network_prediction",
+			"edge_network_prediction",
+			"brave_network_prediction",
+			"chrome_quic_allowed",
+			"edge_quic_allowed",
+			"brave_quic_allowed",
+			"firefox_doh_disabled",
+			"do_max_bg_kbps",
+			"do_max_fg_kbps",
+		}, "hagezi-pro", true
+	case "strict":
+		cfg.IncludeOptionalPolicies = true
+		cfg.PACEnabled = true
+		cfg.PACListenAddr = pacproxy.DefaultListenAddr
+		cfg.PACCapMbps = pacproxy.CapMbps480p
+		cfg.HourlyCapGB = 2.0
+		cfg.AutoQuality = true
+		cfg.AutoMeterEthernet = true
+		return []string{
+			"do_download_mode",
+			"store_auto_download",
+			"onedrive_metered_pause",
+			"chrome_network_prediction",
+			"edge_network_prediction",
+			"brave_network_prediction",
+			"chrome_background_mode",
+			"edge_background_mode",
+			"brave_background_mode",
+			"edge_startup_boost",
+			"chrome_metrics_off",
+			"edge_metrics_off",
+			"chrome_quic_allowed",
+			"edge_quic_allowed",
+			"brave_quic_allowed",
+			"firefox_doh_disabled",
+			"do_max_bg_kbps",
+			"do_max_fg_kbps",
+			"bits_bandwidth_enable",
+			"bits_max_kbps",
+			"bits_max_off_kbps",
+			"win_search_highlights_off",
+			"windows_telemetry",
+		}, "hagezi-pro-plus", true
+	case "max-saver":
+		cfg.IncludeOptionalPolicies = true
+		cfg.PACEnabled = true
+		cfg.PACListenAddr = pacproxy.DefaultListenAddr
+		cfg.PACCapMbps = pacproxy.CapMbps480p
+		cfg.HourlyCapGB = 3.0
+		cfg.SocialVideo = true
+		cfg.AutoQuality = true
+		cfg.AutoMeterEthernet = true
+		return []string{
+			"do_download_mode",
+			"store_auto_download",
+			"onedrive_metered_pause",
+			"chrome_network_prediction",
+			"edge_network_prediction",
+			"brave_network_prediction",
+			"chrome_background_mode",
+			"edge_background_mode",
+			"brave_background_mode",
+			"edge_startup_boost",
+			"chrome_metrics_off",
+			"edge_metrics_off",
+			"chrome_quic_allowed",
+			"edge_quic_allowed",
+			"brave_quic_allowed",
+			"firefox_doh_disabled",
+			"do_max_bg_kbps",
+			"do_max_fg_kbps",
+			"bits_bandwidth_enable",
+			"bits_max_kbps",
+			"bits_max_off_kbps",
+			"win_search_web_off",
+			"win_consumer_features_off",
+			"edge_sidebar_off",
+			"edge_ntp_content_off",
+			"edge_shopping_off",
+			"win_cloud_content_off",
+			"win_soft_landing_off",
+			"win_search_highlights_off",
+		}, "hagezi-pro-plus", true
+	case "we-home":
+		cfg.PACEnabled = true
+		cfg.PACListenAddr = pacproxy.DefaultListenAddr
+		cfg.PACCapMbps = pacproxy.CapMbps480p
+		cfg.HourlyCapGB = 3.0
+		cfg.AutoQuality = true
+		cfg.AutoMeterEthernet = true
+		return []string{
+			"do_download_mode",
+			"store_auto_download",
+			"onedrive_metered_pause",
+			"chrome_network_prediction",
+			"edge_network_prediction",
+			"brave_network_prediction",
+			"chrome_background_mode",
+			"edge_background_mode",
+			"chrome_quic_allowed",
+			"edge_quic_allowed",
+			"brave_quic_allowed",
+			"firefox_doh_disabled",
+			"do_max_bg_kbps",
+			"do_max_fg_kbps",
+		}, "hagezi-pro", true
+	case "vodafone-hotspot":
+		cfg.PACEnabled = true
+		cfg.PACListenAddr = pacproxy.DefaultListenAddr
+		cfg.PACCapMbps = pacproxy.CapMbps360p
+		cfg.HourlyCapGB = 1.5
+		cfg.SocialVideo = true
+		cfg.AutoQuality = true
+		cfg.AutoMeterEthernet = true
+		return []string{
+			"do_download_mode",
+			"store_auto_download",
+			"onedrive_metered_pause",
+			"chrome_network_prediction",
+			"edge_network_prediction",
+			"brave_network_prediction",
+			"chrome_background_mode",
+			"edge_background_mode",
+			"chrome_quic_allowed",
+			"edge_quic_allowed",
+			"brave_quic_allowed",
+			"firefox_doh_disabled",
+			"do_max_bg_kbps",
+			"do_max_fg_kbps",
+		}, "hagezi-pro", true
+	case "study":
+		cfg.PACEnabled = true
+		cfg.PACListenAddr = pacproxy.DefaultListenAddr
+		cfg.PACCapMbps = pacproxy.CapMbps240p
+		cfg.HourlyCapGB = 1.5
+		cfg.AutoQuality = false
+		cfg.StudyMode = true
+		cfg.AutoMeterEthernet = true
+		return []string{
+			"do_download_mode",
+			"store_auto_download",
+			"onedrive_metered_pause",
+			"chrome_network_prediction",
+			"edge_network_prediction",
+			"brave_network_prediction",
+			"chrome_background_mode",
+			"edge_background_mode",
+			"chrome_quic_allowed",
+			"edge_quic_allowed",
+			"brave_quic_allowed",
+			"firefox_doh_disabled",
+			"do_max_bg_kbps",
+			"do_max_fg_kbps",
+		}, "hagezi-pro", true
+	default:
+		return nil, "", false
+	}
 }
