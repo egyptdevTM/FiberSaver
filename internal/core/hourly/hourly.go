@@ -7,10 +7,20 @@ import (
 )
 
 const (
-	Window            = 60 * time.Minute
-	DefaultCapGB      = 3.0
-	ReleaseHysteresis = 0.70 // Release brake only once rolling burn falls below 70% of cap.
+	Window               = 60 * time.Minute
+	DefaultCapGB         = 3.0
+	ReleaseHysteresis    = 0.70       // Release brake only once rolling burn falls below 70% of cap.
+	IdleRateBytesPerHour = 50_000_000 // 50 MB/hr: keepalive noise threshold for sleep-anchor reset.
 )
+
+func isIdleGap(prev, next sample) bool {
+	span := next.at.Sub(prev.at)
+	if span <= Window {
+		return false
+	}
+	delta := next.totalBytes - prev.totalBytes
+	return float64(delta)*(float64(Window)/float64(span)) <= IdleRateBytesPerHour
+}
 
 type sample struct {
 	at         time.Time
@@ -60,8 +70,8 @@ func (g *Guard) Record(now time.Time, cumulativeBytes int64, capGB float64, topA
 	if drop > 0 {
 		g.samples = append([]sample(nil), g.samples[drop:]...)
 	}
-	// After a long sleep with zero usage, anchor at wake-up so post-wake runaway bursts trip immediately.
-	for len(g.samples) >= 3 && g.samples[0].at.Before(cutoff) && g.samples[1].at.Sub(g.samples[0].at) > Window && g.samples[1].totalBytes == g.samples[0].totalBytes {
+	// After a long sleep with only low-rate keepalive traffic, anchor at wake-up so post-wake bursts trip immediately.
+	for len(g.samples) >= 3 && g.samples[0].at.Before(cutoff) && isIdleGap(g.samples[0], g.samples[1]) {
 		g.samples = append([]sample(nil), g.samples[1:]...)
 	}
 

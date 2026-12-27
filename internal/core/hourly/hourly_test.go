@@ -71,3 +71,28 @@ func TestGuardDropsIdleSleepBaselineOnPostWakeBurst(t *testing.T) {
 		t.Fatalf("expected post-wake 4 GB/5m burst to trip hourly brake immediately, got %+v", st)
 	}
 }
+
+func TestGuardDropsIdleSleepBaselineWithKeepalive(t *testing.T) {
+	g := NewGuard()
+	t0 := time.Date(2026, 12, 25, 0, 0, 0, 0, time.UTC)
+	_ = g.Record(t0, 1_000_000_000, 3.0, "")
+	// Wake 10h later with 10 KB keepalive noise, then burn 4 GB in 5 minutes.
+	_ = g.Record(t0.Add(10*time.Hour), 1_000_010_000, 3.0, "")
+	st := g.Record(t0.Add(10*time.Hour+5*time.Minute), 5_000_010_000, 3.0, "steam.exe")
+	if !st.BrakeActive {
+		t.Fatalf("expected post-wake 4 GB/5m burst after 10 KB keepalive to trip hourly brake, got %+v", st)
+	}
+}
+
+func TestGuardKeepsBaselineDuringActiveLongTransfer(t *testing.T) {
+	g := NewGuard()
+	t0 := time.Date(2026, 12, 25, 0, 0, 0, 0, time.UTC)
+	_ = g.Record(t0, 1_000_000_000, 3.0, "")
+	// Steady 2 GB/hr transfer over 2h (4 GB total, above idle threshold), then 1 GB in 5m.
+	_ = g.Record(t0.Add(2*time.Hour), 5_000_000_000, 3.0, "")
+	st := g.Record(t0.Add(2*time.Hour+5*time.Minute), 6_000_000_000, 3.0, "")
+	// Prorated across 2h05m: 5 GB / 2.083h = 2.4 GB/hr < 3.0 GB/hr cap.
+	if st.BrakeActive {
+		t.Fatalf("active 2 GB/hr transfer should not be treated as idle sleep gap, got %+v", st)
+	}
+}
