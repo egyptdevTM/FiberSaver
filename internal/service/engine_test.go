@@ -389,6 +389,8 @@ func TestEngineMaxSaverApproveHostAndSuggested(t *testing.T) {
 	now := time.Now().UTC()
 	dc.Put(netip.MustParseAddr("1.2.3.4"), "hls.autolearn.net", 5*time.Minute, now)
 	dc.Put(netip.MustParseAddr("1.2.3.5"), "login.mybank.com", 5*time.Minute, now)
+	dc.Put(netip.MustParseAddr("1.2.3.6"), "stream.api.example.com", 5*time.Minute, now)
+	dc.Put(netip.MustParseAddr("1.2.3.7"), "video.api.example.com", 5*time.Minute, now)
 	dp, err := dnsproxy.New(dnsproxy.Config{
 		ListenAddr: "127.0.0.1:0",
 		Upstreams:  []string{"1.1.1.1:53"},

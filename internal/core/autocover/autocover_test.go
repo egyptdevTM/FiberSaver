@@ -3,13 +3,15 @@ package autocover
 import "testing"
 
 func TestSafeVideoHostAllowsVideoAndBlocksSensitive(t *testing.T) {
-	yes := []string{"video.examplecdn.net", "cdn.video.examplecdn.net", "vod.egyptstream.com", "hls.mediahub.tv", "stream.example.com", "r1.googlevideo.com"}
+	yes := []string{"video.examplecdn.net", "cdn.video.examplecdn.net", "vod.egyptstream.com", "hls.mediahub.tv", "r1.googlevideo.com"}
 	for _, h := range yes {
 		if !SafeVideoHost(h) {
 			t.Fatalf("expected SafeVideoHost(%q)=true", h)
 		}
 	}
 	no := []string{
+		"stream.example.com",
+		"streams.api.example.com",
 		"blockstream.info",
 		"myvideo.com",
 		"fooddash.com",
@@ -25,6 +27,20 @@ func TestSafeVideoHostAllowsVideoAndBlocksSensitive(t *testing.T) {
 	for _, h := range no {
 		if SafeVideoHost(h) {
 			t.Fatalf("expected SafeVideoHost(%q)=false", h)
+		}
+	}
+}
+
+func TestHighConfidenceVideoHostExcludesBroadVideoLabel(t *testing.T) {
+	if HighConfidenceVideoHost("video.examplecdn.net") {
+		t.Fatal("broad video. label must not be silently auto-learned")
+	}
+	if HighConfidenceVideoHost("stream.example.com") {
+		t.Fatal("broad stream. label must not be silently auto-learned")
+	}
+	for _, h := range []string{"vod.egyptstream.com", "hls.mediahub.tv", "r1.googlevideo.com", "video.twimg.com"} {
+		if !HighConfidenceVideoHost(h) {
+			t.Fatalf("expected HighConfidenceVideoHost(%q)=true", h)
 		}
 	}
 }

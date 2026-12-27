@@ -5,9 +5,20 @@ import (
 	"strings"
 )
 
-// SafeVideoHost evaluates whether an unknown domain is a strong candidate for
-// fallback video-only pacing without ever touching banking, auth, gov, or game hosts.
+// SafeVideoHost evaluates whether an unknown domain is a safe candidate to suggest
+// for explicit user approval without ever touching banking, auth, gov, or game hosts.
 func SafeVideoHost(raw string) bool {
+	return matchVideoHost(raw, suggestVideoLabelTokens)
+}
+
+// HighConfidenceVideoHost is stricter than SafeVideoHost and is safe for silent
+// auto-learning: it excludes broad "video."/"stream."/"streams." labels so
+// non-video APIs, SSE streams, and call endpoints are never auto-throttled.
+func HighConfidenceVideoHost(raw string) bool {
+	return matchVideoHost(raw, autoLearnVideoLabelTokens)
+}
+
+func matchVideoHost(raw string, labelTokens []string) bool {
 	d := strings.ToLower(strings.Trim(strings.TrimSpace(raw), "."))
 	if len(d) < 6 || len(d) > 253 || !strings.Contains(d, ".") {
 		return false
@@ -41,8 +52,7 @@ func SafeVideoHost(raw string) bool {
 		strings.HasPrefix(d, "pay.") || strings.Contains(d, ".pay.") {
 		return false
 	}
-	// Match high-confidence DNS label boundaries so names like "blockstream.info" never false-match "stream.".
-	for _, tok := range videoLabelTokens {
+	for _, tok := range labelTokens {
 		if strings.HasPrefix(d, tok) || strings.Contains(d, "."+tok) {
 			return true
 		}
@@ -68,8 +78,12 @@ var neverPaceTokens = []string{
 	"windowsupdate", "microsoftonline", "appleid", "icloud",
 }
 
-var videoLabelTokens = []string{
-	"video.", "vod.", "hls.", "stream.", "streams.", "reels.", "shorts.", "vcdn.", "v-cdn.",
+var suggestVideoLabelTokens = []string{
+	"video.", "vod.", "hls.", "reels.", "shorts.", "vcdn.", "v-cdn.",
+}
+
+var autoLearnVideoLabelTokens = []string{
+	"vod.", "hls.", "reels.", "shorts.", "vcdn.", "v-cdn.",
 }
 
 var videoSubstringTokens = []string{

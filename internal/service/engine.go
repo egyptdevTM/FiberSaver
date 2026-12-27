@@ -2950,7 +2950,7 @@ func (e *Engine) autoLearnSafeVideoHosts(now time.Time, dnsSrv *dnsproxy.Proxy) 
 	existing := pacproxy.BuildSuffixes(cfgCopy.SocialVideo, cfgCopy.CustomVideoDomains)
 	e.mu.Unlock()
 
-	candidates := pickSuggestedVideoHosts(dnsSrv.CachedDomains(now), existing, maxAutoLearnedVideoHosts-len(cfgCopy.CustomVideoDomains))
+	candidates := filterVideoHosts(dnsSrv.CachedDomains(now), existing, maxAutoLearnedVideoHosts-len(cfgCopy.CustomVideoDomains), autocover.HighConfidenceVideoHost)
 	if len(candidates) == 0 {
 		return
 	}
@@ -2979,6 +2979,10 @@ func (e *Engine) autoLearnSafeVideoHosts(now time.Time, dnsSrv *dnsproxy.Proxy) 
 }
 
 func pickSuggestedVideoHosts(cached, existing []string, limit int) []string {
+	return filterVideoHosts(cached, existing, limit, autocover.SafeVideoHost)
+}
+
+func filterVideoHosts(cached, existing []string, limit int, matchFn func(string) bool) []string {
 	if limit <= 0 || len(cached) == 0 {
 		return nil
 	}
@@ -2986,7 +2990,7 @@ func pickSuggestedVideoHosts(cached, existing []string, limit int) []string {
 	var out []string
 	for _, raw := range cached {
 		d := strings.ToLower(strings.Trim(strings.TrimSpace(raw), "."))
-		if !autocover.SafeVideoHost(d) {
+		if !matchFn(d) {
 			continue
 		}
 		covered := false
