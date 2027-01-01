@@ -41,7 +41,7 @@ TEXT_EXTS = {
     ".json", ".swift", ".xml", ".plist", ".entitlements", ".manifest", ".txt",
     ".sh", ".ipynb", ".toml", ".rs", ".kt", ".kts",
 }
-SKIP_DIRS = {".git", "bin", "dist", ".build", "build", "DerivedData", "node_modules"}
+SKIP_DIRS = {".git", "bin", "dist", ".build", "build", "DerivedData", "node_modules", "target", ".gradle"}
 FORBIDDEN_STAGED_RE = re.compile(
     r"(^|/)\.env(\.|$)"
     r"|\.(apk|exe|dll|sys|deb|ipa|tar\.gz|app\.zip|log|jks|keystore|p12|pem|key)$"
@@ -422,25 +422,40 @@ def check_preview_version_parity(root: Path, expected_preview: str | None, error
         else:
             errors.append("MARKETING_VERSION pattern not found in apple/project.yml")
 
-    linux_nb = root / "FiberSaver_Linux_Rust_Build.ipynb"
-    if linux_nb.is_file():
-        try:
-            nb = json.loads(linux_nb.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as exc:
-            errors.append(f"invalid Linux notebook JSON (FiberSaver_Linux_Rust_Build.ipynb): {exc}")
+    linux_cargo = root / "linux/Cargo.toml"
+    linux_http = root / "linux/src/https_client.rs"
+    if linux_cargo.is_file():
+        cargo_m = re.search(r'^version\s*=\s*"(\d+\.\d+\.\d+)"', linux_cargo.read_text(encoding="utf-8"), re.MULTILINE)
+        if cargo_m:
+            found["linux/Cargo.toml"] = cargo_m.group(1)
         else:
-            src = "\n".join("".join(c.get("source", [])) for c in nb.get("cells", []))
-            cargo_m = re.search(r'^version\s*=\s*"(\d+\.\d+\.\d+)"', src, re.MULTILINE)
-            ua_m = re.search(r'User-Agent:\s*FiberSaver-Linux/(\d+\.\d+\.\d+)', src)
-            deb_m = re.search(r'^Version:\s*(\d+\.\d+\.\d+)', src, re.MULTILINE)
-            if cargo_m:
-                found["FiberSaver_Linux_Rust_Build.ipynb:cargo"] = cargo_m.group(1)
+            errors.append("missing version pin in linux/Cargo.toml")
+        if linux_http.is_file():
+            ua_m = re.search(r'User-Agent:\s*FiberSaver-Linux/(\d+\.\d+\.\d+)', linux_http.read_text(encoding="utf-8"))
             if ua_m:
-                found["FiberSaver_Linux_Rust_Build.ipynb:ua"] = ua_m.group(1)
-            if deb_m:
-                found["FiberSaver_Linux_Rust_Build.ipynb:deb"] = deb_m.group(1)
-            if not (cargo_m and ua_m and deb_m):
-                errors.append("missing version pin in FiberSaver_Linux_Rust_Build.ipynb (cargo/ua/deb)")
+                found["linux/src/https_client.rs:ua"] = ua_m.group(1)
+            else:
+                errors.append("missing User-Agent version pin in linux/src/https_client.rs")
+    else:
+        linux_nb = root / "FiberSaver_Linux_Rust_Build.ipynb"
+        if linux_nb.is_file():
+            try:
+                lnb = json.loads(linux_nb.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError) as exc:
+                errors.append(f"invalid Linux notebook JSON (FiberSaver_Linux_Rust_Build.ipynb): {exc}")
+            else:
+                src = "\n".join("".join(c.get("source", [])) for c in lnb.get("cells", []))
+                cargo_m = re.search(r'^version\s*=\s*"(\d+\.\d+\.\d+)"', src, re.MULTILINE)
+                ua_m = re.search(r'User-Agent:\s*FiberSaver-Linux/(\d+\.\d+\.\d+)', src)
+                deb_m = re.search(r'^Version:\s*(\d+\.\d+\.\d+)', src, re.MULTILINE)
+                if cargo_m:
+                    found["FiberSaver_Linux_Rust_Build.ipynb:cargo"] = cargo_m.group(1)
+                if ua_m:
+                    found["FiberSaver_Linux_Rust_Build.ipynb:ua"] = ua_m.group(1)
+                if deb_m:
+                    found["FiberSaver_Linux_Rust_Build.ipynb:deb"] = deb_m.group(1)
+                if not (cargo_m and ua_m and deb_m):
+                    errors.append("missing version pin in FiberSaver_Linux_Rust_Build.ipynb (cargo/ua/deb)")
 
     unique = sorted(set(found.values()))
     if len(unique) > 1:
@@ -711,53 +726,60 @@ def check_ui_craft(root: Path, errors: list[str]) -> None:
             if req not in combined:
                 errors.append(f"Apple app missing {label}")
 
+    linux_dash = root / "linux/src/dashboard.rs"
     linux_nb = root / "FiberSaver_Linux_Rust_Build.ipynb"
-    if linux_nb.is_file():
+    linux_label = ""
+    lsrc = ""
+    if linux_dash.is_file():
+        linux_label = "linux/src/dashboard.rs"
+        lsrc = linux_dash.read_text(encoding="utf-8")
+    elif linux_nb.is_file():
+        linux_label = "FiberSaver_Linux_Rust_Build.ipynb"
         try:
             lnb = json.loads(linux_nb.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError) as exc:
             errors.append(f"invalid Linux notebook JSON (FiberSaver_Linux_Rust_Build.ipynb): {exc}")
             lnb = None
         lsrc = "\n".join("".join(c.get("source", [])) for c in lnb.get("cells", [])) if lnb else ""
-        if lnb:
-            for req, label in [
-                ("prism-watermark", "Fiber Prism watermark brand signature"),
-                ("radial-gradient(", "optical dot-lattice / glow signature"),
-                ("repeating-linear-gradient(", "Fiber-Stream optical tick rail"),
-                ("barFlow", "Fiber-Stream barFlow motion keyframe"),
-                ("cubic-bezier(0.22, 1, 0.36, 1)", "design system settle easing curve"),
-                ("prefers-reduced-motion", "prefers-reduced-motion guard"),
-                ("prefers-color-scheme", "prefers-color-scheme dark mode support"),
-                ("tabular-nums", "tabular-nums numeric alignment"),
-                ("statusDot", "live state-driven statusDot element"),
-                ('dir="rtl"', "RTL Arabic layout support"),
-                ("ar-eg", "Egyptian Arabic dialect"),
-                ("ar-msa", "Modern Standard Arabic dialect"),
-                ("ar-gulf", "Gulf Arabic dialect"),
-                ("ar-lev", "Levantine Arabic dialect"),
-                ("ar-mag", "Maghrebi Arabic dialect"),
-            ]:
-                if req not in lsrc:
-                    errors.append(f"FiberSaver_Linux_Rust_Build.ipynb missing {label}")
-            for m in re.finditer(r"@keyframes\s+([A-Za-z0-9_-]+)\s*\{", lsrc):
-                kname = m.group(1)
-                start = m.end() - 1
-                depth = 0
-                end = start
-                for i in range(start, len(lsrc)):
-                    if lsrc[i] == "{":
-                        depth += 1
-                    elif lsrc[i] == "}":
-                        depth -= 1
-                        if depth == 0:
-                            end = i
-                            break
-                lm = KEYFRAMES_LAYOUT_PROP_RE.search(lsrc[start:end])
-                if lm:
-                    errors.append(
-                        f"FiberSaver_Linux_Rust_Build.ipynb @keyframes {kname} animates layout property '{lm.group(1)}' "
-                        "(use transform/opacity only for 60fps frames)"
-                    )
+    if lsrc:
+        for req, label in [
+            ("prism-watermark", "Fiber Prism watermark brand signature"),
+            ("radial-gradient(", "optical dot-lattice / glow signature"),
+            ("repeating-linear-gradient(", "Fiber-Stream optical tick rail"),
+            ("barFlow", "Fiber-Stream barFlow motion keyframe"),
+            ("cubic-bezier(0.22, 1, 0.36, 1)", "design system settle easing curve"),
+            ("prefers-reduced-motion", "prefers-reduced-motion guard"),
+            ("prefers-color-scheme", "prefers-color-scheme dark mode support"),
+            ("tabular-nums", "tabular-nums numeric alignment"),
+            ("statusDot", "live state-driven statusDot element"),
+            ('dir="rtl"', "RTL Arabic layout support"),
+            ("ar-eg", "Egyptian Arabic dialect"),
+            ("ar-msa", "Modern Standard Arabic dialect"),
+            ("ar-gulf", "Gulf Arabic dialect"),
+            ("ar-lev", "Levantine Arabic dialect"),
+            ("ar-mag", "Maghrebi Arabic dialect"),
+        ]:
+            if req not in lsrc:
+                errors.append(f"{linux_label} missing {label}")
+        for m in re.finditer(r"@keyframes\s+([A-Za-z0-9_-]+)\s*\{", lsrc):
+            kname = m.group(1)
+            start = m.end() - 1
+            depth = 0
+            end = start
+            for i in range(start, len(lsrc)):
+                if lsrc[i] == "{":
+                    depth += 1
+                elif lsrc[i] == "}":
+                    depth -= 1
+                    if depth == 0:
+                        end = i
+                        break
+            lm = KEYFRAMES_LAYOUT_PROP_RE.search(lsrc[start:end])
+            if lm:
+                errors.append(
+                    f"{linux_label} @keyframes {kname} animates layout property '{lm.group(1)}' "
+                    "(use transform/opacity only for 60fps frames)"
+                )
 
     android_nb = root / "FiberSaver_Android_Build.ipynb"
     if android_nb.is_file():
@@ -842,6 +864,7 @@ def main() -> int:
             "apple/Sources/FiberSaverCore/Config.swift",
             "docs/DESIGN_SYSTEM.md",
             "FiberSaver_Linux_Rust_Build.ipynb",
+            "linux/src/dashboard.rs",
             "FiberSaver_Android_Build.ipynb",
         } for p in staged_files):
             check_ui_craft(root, errors)
@@ -859,6 +882,8 @@ def main() -> int:
             "apple/Sources/FiberSaverCore/Config.swift",
             "apple/project.yml",
             "FiberSaver_Linux_Rust_Build.ipynb",
+            "linux/Cargo.toml",
+            "linux/src/https_client.rs",
         }
         if any(p.relative_to(root).as_posix() in preview_files for p in staged_files):
             check_preview_version_parity(root, args.expected_preview_version, errors)

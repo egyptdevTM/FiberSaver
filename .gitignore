@@ -1,6 +1,7 @@
 # Build artifacts and checksums
 bin/
 dist/
+linux/target/
 *.exe
 *.dll
 *.sys

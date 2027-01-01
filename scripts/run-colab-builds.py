@@ -93,7 +93,7 @@ def main() -> int:
     android_py = out_dir / "android_colab_run.py"
     android_setup = out_dir / "android_setup_keystore.py"
 
-    nb_to_py(REPO / "FiberSaver_Linux_Rust_Build.ipynb", linux_py, skip_cells={7})
+    nb_to_py(REPO / "FiberSaver_Linux_Rust_Build.ipynb", linux_py, skip_cells={3})
     nb_to_py(REPO / "FiberSaver_Android_Build.ipynb", android_py, skip_cells={5, 7})
 
     android_setup.write_text(
@@ -130,13 +130,18 @@ print('Configured persistent Drive keystore for Android {main_ver}.')
             subprocess.run(["colab", "exec", "--timeout", "900", "-s", "fs-linux", "-f", str(linux_py)], check=True)
             subprocess.run([
                 "colab", "download", "-s", "fs-linux",
-                f"/content/fibersaver_{prev_ver}_amd64.deb",
+                f"/content/FiberSaver/linux/dist/FiberSaver-Linux-Preview-{prev_ver}-x64.deb",
                 str(DIST / f"FiberSaver-Linux-Preview-{prev_ver}-x64.deb"),
             ], check=True)
             subprocess.run([
                 "colab", "download", "-s", "fs-linux",
-                f"/content/fibersaver-{prev_ver}-linux-x86_64.tar.gz",
+                f"/content/FiberSaver/linux/dist/FiberSaver-Linux-Preview-{prev_ver}-x64.tar.gz",
                 str(DIST / f"FiberSaver-Linux-Preview-{prev_ver}-x64.tar.gz"),
+            ], check=True)
+            subprocess.run([
+                "colab", "download", "-s", "fs-linux",
+                "/content/FiberSaver/linux/dist/SHA256SUMS-linux.txt",
+                str(DIST / "SHA256SUMS-linux.txt"),
             ], check=True)
         finally:
             subprocess.run(["colab", "stop", "-s", "fs-linux"], check=False)
