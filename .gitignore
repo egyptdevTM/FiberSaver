@@ -1,4 +1,4 @@
-# Build artifacts
+# Build artifacts and checksums
 bin/
 dist/
 *.exe
@@ -6,7 +6,13 @@ dist/
 *.sys
 *.zip
 *.apk
+*.deb
+*.tar.gz
+*.ipa
 *.log
+SHA256SUMS*.txt
+__pycache__/
+*.pyc
 
 # Local runtime state
 *.db
@@ -29,6 +35,7 @@ FiberSaver_source_bundle.md
 first_research.md
 second_research.md
 fibersaver_blueprint_explorer.html
+AI-Studio_*.md
 
 # Local secrets (never commit)
 .env.local

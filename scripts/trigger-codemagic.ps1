@@ -1,6 +1,5 @@
 param(
-    [string]$Branch = "main",
-    [string]$WorkflowId = "apple-preview-build"
+    [string]$Branch = "main"
 )
 
 $ErrorActionPreference = "Stop"
@@ -70,7 +69,7 @@ $headers = @{
     "User-Agent"        = "GitHub-Hookshot/fibersaver"
 }
 
-Write-Host "Sending GitHub push webhook for '$Branch' ($($head.Substring(0, 7))) to Codemagic ($WorkflowId)..."
+Write-Host "Sending GitHub push webhook for '$Branch' ($($head.Substring(0, 7))) to Codemagic (apple-preview-build)..."
 $bodyBytes = [System.Text.Encoding]::UTF8.GetBytes($payload)
 $resp = Invoke-RestMethod -Method Post -Uri $Webhook -Headers $headers -ContentType "application/json; charset=utf-8" -Body $bodyBytes
 if ($resp -and $resp.webhookEventId) {
