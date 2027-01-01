@@ -1,0 +1,9 @@
+<resources>
+    <style name="Theme.FiberSaver" parent="Theme.Material3.DayNight.NoActionBar">
+        <item name="colorPrimary">@color/fs_accent</item>
+        <item name="colorOnPrimary">@color/fs_on_accent</item>
+        <item name="android:windowBackground">@color/fs_bg</item>
+        <item name="android:statusBarColor">@color/fs_bg</item>
+        <item name="android:navigationBarColor">@color/fs_bg</item>
+    </style>
+</resources>

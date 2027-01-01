@@ -1,0 +1,121 @@
+name: Android (Kotlin)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "android/**"
+      - ".github/workflows/android.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "android/**"
+      - ".github/workflows/android.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: android
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup Android SDK (API 36)
+        uses: android-actions/setup-android@v3
+        with:
+          packages: "platforms;android-36 build-tools;36.0.0"
+
+      - name: Setup Gradle 8.11.1
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.11.1"
+
+      - name: Repo integrity and version parity check
+        working-directory: .
+        run: python3 scripts/check_repo.py
+
+      - name: Run Kotlin JUnit tests
+        run: gradle testDebugUnitTest --no-daemon
+
+      - name: Configure signing keystore (when GitHub Secrets are present)
+        id: signing
+        env:
+          KS_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
+          KS_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          set -euo pipefail
+          if [ -n "$KS_B64" ] && [ -n "$KS_PASS" ] && [ -n "$KS_ALIAS" ]; then
+            KS_FILE="${RUNNER_TEMP}/fibersaver-upload.jks"
+            printf '%s' "$KS_B64" | base64 --decode > "$KS_FILE"
+            chmod 600 "$KS_FILE"
+            esc() { printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/:/\\:/g' -e 's/=/\\=/g'; }
+            {
+              echo "storeFile=$(esc "$KS_FILE")"
+              echo "storePassword=$(esc "$KS_PASS")"
+              echo "keyAlias=$(esc "$KS_ALIAS")"
+              echo "keyPassword=$(esc "$KS_PASS")"
+            } > keystore.properties
+            chmod 600 keystore.properties
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            {
+              echo "### Android Build Note"
+              echo "Keystore secrets (\`ANDROID_KEYSTORE_BASE64\`, \`ANDROID_KEYSTORE_PASS\`, \`ANDROID_KEY_ALIAS\`) are not configured; built an **unsigned** release APK."
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Build release APK (R8 + shrinkResources) and verify
+        env:
+          SIGNED: ${{ steps.signing.outputs.signed }}
+        run: |
+          set -euo pipefail
+          VER="$(sed -n 's/.*versionName = "\([^"]*\)".*/\1/p' app/build.gradle.kts | head -n 1)"
+          test -n "$VER"
+          gradle assembleRelease --no-daemon
+          mkdir -p dist
+          BT="${ANDROID_HOME}/build-tools/36.0.0"
+          if [ "$SIGNED" = "true" ]; then
+            SRC="app/build/outputs/apk/release/app-release.apk"
+            OUT="dist/FiberSaver-Android-${VER}.apk"
+            test -f "$SRC"
+            cp -f "$SRC" "$OUT"
+            BADGING="$("${BT}/aapt2" dump badging "$OUT")"
+            printf '%s\n' "$BADGING" | sed -n '1,12p'
+            if printf '%s\n' "$BADGING" | grep -q "application-debuggable"; then
+              echo "ERROR: release APK unexpectedly has application-debuggable set!" >&2
+              exit 1
+            fi
+            "${BT}/apksigner" verify --print-certs "$OUT"
+          else
+            SRC="app/build/outputs/apk/release/app-release-unsigned.apk"
+            OUT="dist/FiberSaver-Android-${VER}-unsigned.apk"
+            test -f "$SRC"
+            cp -f "$SRC" "$OUT"
+          fi
+          (cd dist && sha256sum "$(basename "$OUT")" > SHA256SUMS-android.txt && cat SHA256SUMS-android.txt)
+
+      - name: Cleanup temporary keystore
+        if: always()
+        run: |
+          rm -f keystore.properties "${RUNNER_TEMP}/fibersaver-upload.jks"
+
+      - name: Upload Android APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: fibersaver-android
+          path: android/dist/*

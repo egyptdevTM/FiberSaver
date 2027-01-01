@@ -1,0 +1,31 @@
+<resources>
+    <string name="subtitle">حافظ على باقة النت تبعتك</string>
+    <string name="start_shield">شغّل التوفير</string>
+    <string name="stop_shield">طفّي التوفير</string>
+    <string name="pause_games">وقّف للألعاب</string>
+    <string name="resume_rules">كمّل التوفير</string>
+    <string name="status_saving">عم يوفّر</string>
+    <string name="status_paused">موقف للألعاب</string>
+    <string name="status_off">مطفّي</string>
+    <string name="estimated_saved">وفّرت تقريباً</string>
+    <string name="top_apps">أكثر التطبيقات عم تصرف</string>
+    <string name="isp_used_hint">صرف الشركة</string>
+    <string name="sync_isp">زامن</string>
+    <string name="pac_proxy_on">تنظيم الفيديو شغال</string>
+    <string name="pac_proxy_off">تنظيم الفيديو مطفّي</string>
+    <string name="boost_savings">قوّي التوفير</string>
+    <string name="saved_vs_used_fmt">الموفّر مقابل الصرف: ~%1$s / %2$s (%3$.1f%%)</string>
+    <string name="rate_warming">عم يقيس السرعة هلق...</string>
+    <string name="rate_idle_fmt">هادي (الحماية شغالة) · %1$s/دقيقة صرف · الإعلانات ممنوعة</string>
+    <string name="rate_live_fmt">السرعة: ~%1$s/دقيقة توفير مقابل %2$s/دقيقة صرف</string>
+    <string name="budget_slow">خفف شوي</string>
+    <string name="budget_hard">وفّر منيح</string>
+    <string name="waiting_usage">فعّل إذن الاستخدام مشان تشوف كل تطبيق قديش صرف.</string>
+    <string name="no_traffic_yet">لسا ما في صرف هاد الشهر.</string>
+    <string name="toast_saved">انحفظ تمام</string>
+    <string name="family_show">واي فاي البيت والراوتر</string>
+    <string name="family_other_delta_fmt">باقي أجهزة البيت صرفت تقريباً %1$s من آخر مزامنة</string>
+    <string name="family_other_total_fmt">باقي أجهزة البيت صرفت تقريباً %1$s (%2$.0f%% من الباقة)</string>
+    <string name="family_open_router">افتح الراوتر (192.168.1.1)</string>
+    <string name="family_default_hint">زامن صرف الشركة فوق مشان تعرف باقي أجهزة البيت قديش صرفت.</string>
+</resources>

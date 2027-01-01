@@ -1,0 +1,32 @@
+<resources>
+    <string name="subtitle">حافظ على الباقة ديال النت ديالك</string>
+    <string name="start_shield">شغّل التوفير</string>
+    <string name="stop_shield">وقّف التوفير</string>
+    <string name="pause_games">وقّف للعب</string>
+    <string name="resume_rules">كمّل التوفير</string>
+    <string name="status_saving">كيوفّر</string>
+    <string name="status_paused">متوقف للألعاب</string>
+    <string name="status_off">مسدود</string>
+    <string name="estimated_saved">وفّرتي تقريباً</string>
+    <string name="top_apps">أكثر التطبيقات كيتسهلكو</string>
+    <string name="renew_day_hint">نهار التجديد</string>
+    <string name="isp_used_hint">استهلاك الشركة</string>
+    <string name="sync_isp">زامن</string>
+    <string name="pac_proxy_on">تنظيم الفيديو خدام</string>
+    <string name="pac_proxy_off">تنظيم الفيديو مسدود</string>
+    <string name="boost_savings">زيد التوفير</string>
+    <string name="saved_vs_used_fmt">الموفّر مقابل المستهلك: ~%1$s / %2$s (%3$.1f%%)</string>
+    <string name="rate_warming">كيعبر السرعة دابا...</string>
+    <string name="rate_idle_fmt">هادي (الحماية خدامة) · %1$s/دقيقة استهلاك · الإعلانات تمنعات</string>
+    <string name="rate_live_fmt">السرعة: ~%1$s/دقيقة توفير مقابل %2$s/دقيقة استهلاك</string>
+    <string name="budget_slow">نقّص شوية</string>
+    <string name="budget_hard">وفّر بزاف</string>
+    <string name="waiting_usage">فعّل إذن الاستخدام باش تشوف كل تطبيق شحال استهلك.</string>
+    <string name="no_traffic_yet">مازال ما كاين استهلاك فهاد الشهر.</string>
+    <string name="toast_saved">تسجّل مزيان</string>
+    <string name="family_show">واي فاي الدار والروتور</string>
+    <string name="family_other_delta_fmt">الأجهزة اللخرى فالدار استهلكات تقريباً %1$s من آخر مزامنة</string>
+    <string name="family_other_total_fmt">الأجهزة اللخرى فالدار استهلكات تقريباً %1$s (%2$.0f%% من الباقة)</string>
+    <string name="family_open_router">فتح الروتور (192.168.1.1)</string>
+    <string name="family_default_hint">زامن استهلاك الشركة لفوق باش تعرف الأجهزة اللخرى فالدار شحال استهلكات.</string>
+</resources>

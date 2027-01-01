@@ -1,0 +1,2 @@
+-keep class dev.egyptdev.fibersaver.service.** { *; }
+-keep class dev.egyptdev.fibersaver.ui.** { *; }

@@ -379,22 +379,34 @@ def check_version_parity(root: Path, expected: str | None, errors: list[str]) ->
             else:
                 errors.append("version pattern not found in cmd/fibersaver/FiberSaver.manifest")
 
-    android_nb = root / "FiberSaver_Android_Build.ipynb"
-    if android_nb.is_file():
-        try:
-            nb = json.loads(android_nb.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as exc:
-            errors.append(f"invalid Android notebook JSON (FiberSaver_Android_Build.ipynb): {exc}")
+    android_gradle = root / "android/app/build.gradle.kts"
+    if android_gradle.is_file():
+        src = android_gradle.read_text(encoding="utf-8")
+        names = sorted(set(re.findall(r'versionName\s*=\s*"(\d+\.\d+\.\d+)"', src)))
+        codes = sorted(set(re.findall(r"versionCode\s*=\s*(\d+)", src)))
+        if len(names) != 1:
+            errors.append(f"android/app/build.gradle.kts versionName drift: {names}")
         else:
-            src = "\n".join("".join(c.get("source", [])) for c in nb.get("cells", []))
-            names = sorted(set(re.findall(r'versionName\s*=\s*"(\d+\.\d+\.\d+)"', src)))
-            codes = sorted(set(re.findall(r"versionCode\s*=\s*(\d+)", src)))
-            if len(names) != 1:
-                errors.append(f"Android notebook versionName drift: {names}")
+            found["android/app/build.gradle.kts"] = names[0]
+        if len(codes) != 1:
+            errors.append(f"android/app/build.gradle.kts versionCode drift: {codes}")
+    else:
+        android_nb = root / "FiberSaver_Android_Build.ipynb"
+        if android_nb.is_file():
+            try:
+                nb = json.loads(android_nb.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError) as exc:
+                errors.append(f"invalid Android notebook JSON (FiberSaver_Android_Build.ipynb): {exc}")
             else:
-                found["FiberSaver_Android_Build.ipynb"] = names[0]
-            if len(codes) != 1:
-                errors.append(f"Android notebook versionCode drift: {codes}")
+                src = "\n".join("".join(c.get("source", [])) for c in nb.get("cells", []))
+                names = sorted(set(re.findall(r'versionName\s*=\s*"(\d+\.\d+\.\d+)"', src)))
+                codes = sorted(set(re.findall(r"versionCode\s*=\s*(\d+)", src)))
+                if len(names) != 1:
+                    errors.append(f"Android notebook versionName drift: {names}")
+                else:
+                    found["FiberSaver_Android_Build.ipynb"] = names[0]
+                if len(codes) != 1:
+                    errors.append(f"Android notebook versionCode drift: {codes}")
 
     unique = sorted(set(found.values()))
     if len(unique) > 1:
@@ -781,38 +793,51 @@ def check_ui_craft(root: Path, errors: list[str]) -> None:
                     "(use transform/opacity only for 60fps frames)"
                 )
 
+    android_app = root / "android/app/src/main"
     android_nb = root / "FiberSaver_Android_Build.ipynb"
-    if android_nb.is_file():
+    if android_app.is_dir():
+        parts: list[str] = []
+        for p in sorted(android_app.rglob("*")):
+            if p.is_file() and p.suffix.lower() in {".kt", ".xml"}:
+                parts.append(p.relative_to(android_app).as_posix())
+                parts.append(p.read_text(encoding="utf-8"))
+        asrc = "\n".join(parts)
+        android_label = "android/app/src/main"
+    elif android_nb.is_file():
         try:
             anb = json.loads(android_nb.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError) as exc:
             errors.append(f"invalid Android notebook JSON (FiberSaver_Android_Build.ipynb): {exc}")
             anb = None
         asrc = "\n".join("".join(c.get("source", [])) for c in anb.get("cells", [])) if anb else ""
-        if anb:
-            for req, label in [
-                ("ic_fiber_prism", "Fiber Prism emblem drawable"),
-                ("ic_prism_watermark", "Fiber Prism hero watermark drawable"),
-                ("ic_fiber_diamond", "diamond kicker marker drawable"),
-                ("bg_fiber_trace_edge", "fiber-trace top hairline drawable"),
-                ("bg_fiber_rail_track", "Fiber-Stream progress rail track"),
-                ("buildOpticalLatticeDrawable", "optical dot-lattice canvas"),
-                ("viewStatusDot", "live state-driven status dot"),
-                ('android:fontFeatureSettings="tnum"', "tabular numeral alignment"),
-                ("areAnimatorsEnabled()", "reduced-motion animator guard"),
-                ("#14B8A6", "brand teal #14B8A6 token"),
-                ("#0F766E", "brand teal #0F766E token"),
-                ("values-ar/strings.xml", "Android MSA strings"),
-                ("values-ar-rEG/strings.xml", "Android Egyptian strings"),
-                ("values-ar-rSA/strings.xml", "Android Gulf strings"),
-                ("values-ar-rJO/strings.xml", "Android Levantine strings"),
-                ("values-ar-rMA/strings.xml", "Android Maghrebi strings"),
-                ("btnLang", "Android dialect picker button"),
-                ("btn1440p", "Android 2K/1440p quality button"),
-                ("btn2160p", "Android 4K/2160p quality button"),
-            ]:
-                if req not in asrc:
-                    errors.append(f"FiberSaver_Android_Build.ipynb missing {label}")
+        android_label = "FiberSaver_Android_Build.ipynb"
+    else:
+        asrc = ""
+        android_label = ""
+    if asrc:
+        for req, label in [
+            ("ic_fiber_prism", "Fiber Prism emblem drawable"),
+            ("ic_prism_watermark", "Fiber Prism hero watermark drawable"),
+            ("ic_fiber_diamond", "diamond kicker marker drawable"),
+            ("bg_fiber_trace_edge", "fiber-trace top hairline drawable"),
+            ("bg_fiber_rail_track", "Fiber-Stream progress rail track"),
+            ("buildOpticalLatticeDrawable", "optical dot-lattice canvas"),
+            ("viewStatusDot", "live state-driven status dot"),
+            ('android:fontFeatureSettings="tnum"', "tabular numeral alignment"),
+            ("areAnimatorsEnabled()", "reduced-motion animator guard"),
+            ("#14B8A6", "brand teal #14B8A6 token"),
+            ("#0F766E", "brand teal #0F766E token"),
+            ("values-ar/strings.xml", "Android MSA strings"),
+            ("values-ar-rEG/strings.xml", "Android Egyptian strings"),
+            ("values-ar-rSA/strings.xml", "Android Gulf strings"),
+            ("values-ar-rJO/strings.xml", "Android Levantine strings"),
+            ("values-ar-rMA/strings.xml", "Android Maghrebi strings"),
+            ("btnLang", "Android dialect picker button"),
+            ("btn1440p", "Android 2K/1440p quality button"),
+            ("btn2160p", "Android 4K/2160p quality button"),
+        ]:
+            if req not in asrc:
+                errors.append(f"{android_label} missing {label}")
 
 
 def main() -> int:
@@ -866,6 +891,7 @@ def main() -> int:
             "FiberSaver_Linux_Rust_Build.ipynb",
             "linux/src/dashboard.rs",
             "FiberSaver_Android_Build.ipynb",
+            "android/app/src/main/java/dev/egyptdev/fibersaver/ui/MainActivity.kt",
         } for p in staged_files):
             check_ui_craft(root, errors)
         # Check version parity if any version-bearing file is staged.
@@ -875,6 +901,7 @@ def main() -> int:
             "packaging/FiberSaver.iss",
             "internal/core/listfetch/fetch.go",
             "FiberSaver_Android_Build.ipynb",
+            "android/app/build.gradle.kts",
         }
         if any(p.relative_to(root).as_posix() in version_files for p in staged_files):
             check_version_parity(root, args.expected_version, errors)

@@ -2,6 +2,13 @@
 bin/
 dist/
 linux/target/
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/keystore.properties
+*.jks
+*.keystore
 *.exe
 *.dll
 *.sys

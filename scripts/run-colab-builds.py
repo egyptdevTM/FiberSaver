@@ -94,7 +94,7 @@ def main() -> int:
     android_setup = out_dir / "android_setup_keystore.py"
 
     nb_to_py(REPO / "FiberSaver_Linux_Rust_Build.ipynb", linux_py, skip_cells={3})
-    nb_to_py(REPO / "FiberSaver_Android_Build.ipynb", android_py, skip_cells={5, 7})
+    nb_to_py(REPO / "FiberSaver_Android_Build.ipynb", android_py, skip_cells={3, 5})
 
     android_setup.write_text(
         f"""import os, pathlib
@@ -104,7 +104,7 @@ if not ks_path.exists():
 ks_pass = os.environ.get('FS_KS_PASS', '').strip()
 if len(ks_pass) < 6:
     raise SystemExit('FS_KS_PASS env var missing or too short.')
-props = pathlib.Path('/content/fibersaver-android/keystore.properties')
+props = pathlib.Path('/content/fibersaver-keystore.properties')
 def esc(s):
     return s.replace('\\\\', '\\\\\\\\').replace(':', '\\\\:').replace('=', '\\\\=')
 props.parent.mkdir(parents=True, exist_ok=True)
@@ -161,7 +161,7 @@ print('Configured persistent Drive keystore for Android {main_ver}.')
             subprocess.run(["colab", "exec", "--timeout", "900", "-s", "fs-android", "-f", str(android_py)], check=True)
             subprocess.run([
                 "colab", "download", "-s", "fs-android",
-                f"/content/FiberSaver-Android-{main_ver}.apk",
+                f"/content/FiberSaver/android/dist/FiberSaver-Android-{main_ver}.apk",
                 str(DIST / f"FiberSaver-Android-{main_ver}.apk"),
             ], check=True)
         finally:

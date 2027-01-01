@@ -1,0 +1,20 @@
+<resources>
+    <color name="fs_bg">#F4F7F7</color>
+    <color name="fs_card">#FFFFFF</color>
+    <color name="fs_hero">#E6F4F2</color>
+    <color name="fs_hero_stroke">#B8E0DA</color>
+    <color name="fs_stroke">#D6E2E1</color>
+    <color name="fs_text">#0F2121</color>
+    <color name="fs_muted">#4B6362</color>
+    <color name="fs_accent">#0F766E</color>
+    <color name="fs_accent_bright">#14B8A6</color>
+    <color name="fs_mint_core">#5EEAD4</color>
+    <color name="fs_on_accent">#FFFFFF</color>
+    <color name="fs_ok">#047857</color>
+    <color name="fs_ok_soft">#D1FAE5</color>
+    <color name="fs_warn">#B45309</color>
+    <color name="fs_warn_soft">#FEF3C7</color>
+    <color name="fs_danger">#B91C1C</color>
+    <color name="fs_danger_soft">#FEE2E2</color>
+    <color name="fs_track">#DCE7E6</color>
+</resources>
