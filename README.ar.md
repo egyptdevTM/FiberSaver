@@ -17,13 +17,13 @@
 6. عايز تلغي كل التغييرات في أي وقت؟ كليك يمين على الأيقونة جنب الساعة واختار **Revert Policies** أو **Uninstall Service**.
 
 ## تطبيق أندرويد (`0.16.0`، بدون روت)
-حمّل `FiberSaver-Android-0.16.0.apk` من [إصدارات GitHub](https://github.com/egyptdevTM/FiberSaver/releases)، أو ابنيه من Google Colab باستخدام [FiberSaver_Android_Build.ipynb](FiberSaver_Android_Build.ipynb).
+حمّل `FiberSaver-Android-0.16.0.apk` من [إصدارات GitHub](https://github.com/egyptdevTM/FiberSaver/releases) بعد النشر، أو ابنيه من [android/](android/) عبر [`.github/workflows/android.yml`](.github/workflows/android.yml) (أو الغلاف الخفيف لـ Colab [FiberSaver_Android_Build.ipynb](FiberSaver_Android_Build.ipynb)).
 - تصميم **Fiber Prism** الجديد بأرقام ثابتة ونقطة حالة حية وتوافق كامل مع الوضع الفاتح والداكن و RTL المصري.
 - **وضع البيت (`FamilyGuard`):** زامن رقم My WE أو Ana Vodafone عشان تعرف باقي أجهزة البيت سحبت كام، وتخفيض تلقائي لـ `360p` لو الباقي أقل من `5 GB/day`.
 - منع إعلانات محلي (`hagezi-pro-plus`) + DoH مشفّر (`https://8.8.8.8/dns-query`) + تنظيم فيديو محلي لأندرويد 10+ وزر Quick Settings.
 
 ## نسخة لينكس التجريبية (`v0.1.3`، Rust)
-حمّل `FiberSaver-Linux-Preview-0.1.3-x64.deb` و `FiberSaver-Linux-Preview-0.1.3-x64.tar.gz` و `SHA256SUMS-linux.txt` من [إصدارات GitHub](https://github.com/egyptdevTM/FiberSaver/releases)، أو ابنيها على Colab من [FiberSaver_Linux_Rust_Build.ipynb](FiberSaver_Linux_Rust_Build.ipynb).
+حمّل `FiberSaver-Linux-Preview-0.1.3-x64.deb` و `FiberSaver-Linux-Preview-0.1.3-x64.tar.gz` و `SHA256SUMS-linux.txt` من [إصدارات GitHub](https://github.com/egyptdevTM/FiberSaver/releases)، أو ابنيها من [linux/](linux/) عبر [`.github/workflows/linux.yml`](.github/workflows/linux.yml) (أو الغلاف الخفيف لـ Colab [FiberSaver_Linux_Rust_Build.ipynb](FiberSaver_Linux_Rust_Build.ipynb)).
 - التثبيت على Debian/Ubuntu: <bdi dir="ltr">`sudo dpkg -i FiberSaver-Linux-Preview-0.1.3-x64.deb && sudo systemctl enable --now fibersaver`</bdi>
 - التراجع الكامل في أي وقت: <bdi dir="ltr">`sudo fibersaver recover`</bdi>
 

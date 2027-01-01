@@ -18,7 +18,7 @@ Stretch your home or mobile internet quota on Windows and Android (`v0.16.0`, Bu
 7. Want to undo everything? Right-click the tray icon and choose **Revert Policies** or **Uninstall Service**.
 
 ## Android App (Kotlin, No Root)
-Build the native Kotlin Android APK (`dev.egyptdev.fibersaver` `0.16.0`, `versionCode 160`) on Google Colab using [FiberSaver_Android_Build.ipynb](FiberSaver_Android_Build.ipynb), or grab the latest APK from [GitHub Releases](https://github.com/egyptdevTM/FiberSaver/releases). Includes:
+Build the native Kotlin Android APK (`dev.egyptdev.fibersaver` `0.16.0`, `versionCode 160`, API 36) from [android/](android/) via [`.github/workflows/android.yml`](.github/workflows/android.yml) (or the thin Colab wrapper [FiberSaver_Android_Build.ipynb](FiberSaver_Android_Build.ipynb)), or grab the latest published APK from [GitHub Releases](https://github.com/egyptdevTM/FiberSaver/releases). Includes:
 - English and light Egyptian Arabic RTL (`values-ar`) with Android 15 edge-to-edge (`WindowCompat` + `WindowInsetsControllerCompat`) and IME keyboard insets
 - **Family Mode (`FamilyGuard`):** Sync your WE/Vodafone GB total on a canonical combined scope (unaffected by `TOP APPS` filters) to track how much other home Wi-Fi devices burn, auto-tightens video to `360p` under `5 GB/day` left (including `0 GB/day`), sorts clock-skewed snapshots safely, and shows a collapsible **Family Wi-Fi & Router** checklist with one-tap **Open Router** (`http://192.168.1.1`)
 - **Per-network usage clarity:** Separate **All / Wi-Fi / Mobile** `TOP APPS` filter, `TAG_NONE` duplicate-row guard, `24h:` and `W ... / M ...` breakdown per app row, background `usageExec` reads, and in-memory UID label caching
@@ -30,7 +30,7 @@ Build the native Kotlin Android APK (`dev.egyptdev.fibersaver` `0.16.0`, `versio
 ## Linux Preview (Needs Testing, Pure Rust)
 > **Linux Preview:** Early build (`fibersaver` `0.1.3`) that has passed unit tests and `selftest` in Colab, **not yet field-tested on daily desktop/router Linux setups**. Expect rough edges and report issues.
 
-Grab `FiberSaver-Linux-Preview-0.1.3-x64.deb`, `FiberSaver-Linux-Preview-0.1.3-x64.tar.gz`, and `SHA256SUMS-linux.txt` from [GitHub Releases](https://github.com/egyptdevTM/FiberSaver/releases), or rebuild from source on Google Colab using [FiberSaver_Linux_Rust_Build.ipynb](FiberSaver_Linux_Rust_Build.ipynb). Verified: `9/9` Rust unit tests (`0.02s`), `2.6M` release binary, `selftest OK`.
+Grab `FiberSaver-Linux-Preview-0.1.3-x64.deb`, `FiberSaver-Linux-Preview-0.1.3-x64.tar.gz`, and `SHA256SUMS-linux.txt` from [GitHub Releases](https://github.com/egyptdevTM/FiberSaver/releases), or build from [linux/](linux/) via [`.github/workflows/linux.yml`](.github/workflows/linux.yml) (or the thin Colab wrapper [FiberSaver_Linux_Rust_Build.ipynb](FiberSaver_Linux_Rust_Build.ipynb)). Verified: `9/9` Rust unit tests (`0.02s`), `2.6M` release binary, `selftest OK`.
 - Quick install (Debian/Ubuntu): `sudo dpkg -i FiberSaver-Linux-Preview-0.1.3-x64.deb && sudo systemctl enable --now fibersaver` (undo anytime with `sudo fibersaver recover`)
 - Pure Rust TLS (`rustls` 0.23 + `webpki-roots` 0.26, zero OpenSSL) with IP-literal SAN verification on `https://8.8.8.8/dns-query` DoH upstreams
 - Bundled SQLite WAL quota ledger (`rusqlite` `0.32`) tracking `/proc/net/dev` hardware WAN counters (skipping loopback, Docker, WSL, VM, and VPN interfaces) with 90-day auto-prune and `TRUNCATE` checkpoints
@@ -85,7 +85,11 @@ One executable (`FiberSaver.exe`) provides every mode:
 - `internal/core/`: OS-agnostic logic across 25 packages (`accounting`, `appcover`, `autocover`, `bucket`, `budget`, `burst`, `config`, `debuglog`, `dnsfilter`, `dnsproxy`, `etwparse`, `familyguard`, `games`, `hourly`, `lansync`, `ledger`, `listfetch`, `pacproxy`, `policy`, `savings`, `schedule`, `selftest`, `sni`, `tier2`, `updater`; 32 total tested packages including `dashboard`, `ipc`, `service`, `store/sqlite`, `winapi`, and `cmd/fibersaver`).
 - `internal/store/sqlite/`: Pure-Go SQLite WAL (`modernc.org/sqlite`) rollup store.
 - `internal/winapi/`: Win32 adapters (`GetIfTable2`, `GetExtendedTcpTable` service ownership, ETW, dynamic WFP + sublayer, 64-bit registry, `DusmSvc` / `netsh` metering, Chrome/Edge/Brave `ProxySettings`, WinINet `AutoConfigURL`, Firefox `distribution/policies.json`, anti-cheat/launcher detection, report-only port-conflict detector, Defender read-only check, Authenticode + PE padding, `runtime.KeepAlive` GC pinning on `LazyProc.Call`, opt-in dynamic `WinDivert 2.2.2` loader with IPv4+IPv6 WAN filter, receive-first shutdown, and compile-time ABI assertions).
-- `docs/`: `how_savings_work.md`, `DESIGN_SYSTEM.md`, `win32_contracts.md`, `tier15_pac_spec.md`, `router_setup_egypt.md`, `release_signing.md`, `THIRD_PARTY_NOTICES.md`, plus full Arabic localization (`ar-eg`, `ar-msa`, `ar-gulf`, `ar-lev`, `ar-mag`) in `docs/ar/` (see `docs/ar/dialects.md`) and `README.ar.md`.
+- `android/`: Native Kotlin Gradle project (`compileSdk`/`targetSdk = 36`, AGP `8.9.1`, `.github/workflows/android.yml`); `FiberSaver_Android_Build.ipynb` is a thin community Colab wrapper.
+- `linux/`: Pure-Rust Cargo crate (`linux/scripts/package.sh`, `.github/workflows/linux.yml`); `FiberSaver_Linux_Rust_Build.ipynb` is a thin community Colab wrapper.
+- `apple/`: Pure-Swift iOS 16+ / macOS 13+ package (`apple/project.yml`, `codemagic.yaml`, manual `.github/workflows/apple.yml`).
+- `scripts/`: `check_repo.py` (+ `test_check_repo.py`), `rebuild.ps1`, `build-dev.ps1`, `install-hooks.ps1`, `trigger-codemagic.ps1`, `run-colab-builds.py` (downloads into `dist/`).
+- `docs/`: `how_savings_work.md`, `DESIGN_SYSTEM.md`, `win32_contracts.md`, `tier15_pac_spec.md`, `router_setup_egypt.md`, `release_signing.md`, `CODE_SIGNING_POLICY.md`, `THIRD_PARTY_NOTICES.md`, plus full Arabic localization (`ar-eg`, `ar-msa`, `ar-gulf`, `ar-lev`, `ar-mag`) in `docs/ar/` (see `docs/ar/dialects.md`) and `README.ar.md`.
 
 ## Build & Quick Start
 ```powershell
